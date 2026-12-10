@@ -1,0 +1,17 @@
+{
+  "subsonic-response": {
+    "status": "ok",
+    "version": "1.16.1",
+    "playlists": {
+      "playlist": [
+        {
+          "id": "pl-1",
+          "name": "自建无损精选",
+          "owner": "admin",
+          "songCount": 12,
+          "coverArt": "pl-1"
+        }
+      ]
+    }
+  }
+}

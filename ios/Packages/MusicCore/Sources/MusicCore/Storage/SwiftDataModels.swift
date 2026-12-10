@@ -158,3 +158,100 @@ public final class DownloadedTrackRecord {
         try? JSONDecoder().decode(Track.self, from: trackJSON)
     }
 }
+
+@Model
+public final class LocalTrackRecord {
+    @Attribute(.unique) public var trackId: String
+    public var bookmarkData: Data
+    public var title: String
+    public var artist: String
+    public var album: String?
+    public var duration: TimeInterval?
+    public var artworkFileName: String?
+    public var addedAt: Date
+
+    public init(
+        trackId: String = UUID().uuidString,
+        bookmarkData: Data,
+        title: String,
+        artist: String,
+        album: String? = nil,
+        duration: TimeInterval? = nil,
+        artworkFileName: String? = nil,
+        addedAt: Date = Date()
+    ) {
+        self.trackId = trackId
+        self.bookmarkData = bookmarkData
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.duration = duration
+        self.artworkFileName = artworkFileName
+        self.addedAt = addedAt
+    }
+}
+
+@Model
+public final class LocalFolderRecord {
+    @Attribute(.unique) public var folderId: String
+    public var name: String
+    public var bookmarkData: Data
+    public var lastScannedAt: Date
+
+    public init(
+        folderId: String = UUID().uuidString,
+        name: String,
+        bookmarkData: Data,
+        lastScannedAt: Date = Date()
+    ) {
+        self.folderId = folderId
+        self.name = name
+        self.bookmarkData = bookmarkData
+        self.lastScannedAt = lastScannedAt
+    }
+}
+
+@Model
+public final class RemoteSourceRecord {
+    @Attribute(.unique) public var sourceId: String
+    public var name: String
+    public var kindRaw: String
+    public var baseURLString: String
+    public var basePath: String
+    public var username: String
+    public var createdAt: Date
+
+    public init(
+        sourceId: String = UUID().uuidString,
+        name: String,
+        kind: RemoteSourceKind,
+        baseURLString: String,
+        basePath: String = "/",
+        username: String = "",
+        createdAt: Date = Date()
+    ) {
+        self.sourceId = sourceId
+        self.name = name
+        self.kindRaw = kind.rawValue
+        self.baseURLString = baseURLString
+        self.basePath = basePath
+        self.username = username
+        self.createdAt = createdAt
+    }
+
+    public var kind: RemoteSourceKind {
+        RemoteSourceKind(rawValue: kindRaw) ?? .webdav
+    }
+
+    public func toConfig() -> RemoteSourceConfig? {
+        guard let url = URL(string: baseURLString) else { return nil }
+        return RemoteSourceConfig(
+            id: sourceId,
+            name: name,
+            kind: kind,
+            baseURL: url,
+            basePath: basePath,
+            username: username
+        )
+    }
+}

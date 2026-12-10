@@ -1,0 +1,18 @@
+{
+  "subsonic-response": {
+    "status": "ok",
+    "version": "1.16.1",
+    "lyricsList": {
+      "structuredLyrics": [
+        {
+          "synced": true,
+          "lang": "zh",
+          "line": [
+            { "start": 1200, "value": "窗外的麻雀 在电线杆上多嘴" },
+            { "start": 5500, "value": "你说这一句 很有夏天的感觉" }
+          ]
+        }
+      ]
+    }
+  }
+}

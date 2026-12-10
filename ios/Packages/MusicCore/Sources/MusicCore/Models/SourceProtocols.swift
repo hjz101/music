@@ -106,6 +106,57 @@ public struct LyricPayload: Equatable, Sendable {
     }
 }
 
+public enum BrowseItem: Equatable, Hashable, Identifiable, Sendable {
+    case directory(id: String, name: String, path: String)
+    case track(Track)
+    case playlist(RemotePlaylist)
+
+    public var id: String {
+        switch self {
+        case .directory(let id, _, _): return "dir::\(id)"
+        case .track(let track): return "track::\(track.sourceId)::\(track.id)"
+        case .playlist(let pl): return "playlist::\(pl.sourceId)::\(pl.id)"
+        }
+    }
+}
+
+public enum RemoteSourceKind: String, Codable, CaseIterable, Sendable {
+    case webdav
+    case opensubsonic
+
+    public var displayName: String {
+        switch self {
+        case .webdav: return "WebDAV"
+        case .opensubsonic: return "OpenSubsonic"
+        }
+    }
+}
+
+public struct RemoteSourceConfig: Codable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let kind: RemoteSourceKind
+    public let baseURL: URL
+    public let basePath: String
+    public let username: String
+
+    public init(
+        id: String,
+        name: String,
+        kind: RemoteSourceKind,
+        baseURL: URL,
+        basePath: String = "/",
+        username: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.baseURL = baseURL
+        self.basePath = basePath
+        self.username = username
+    }
+}
+
 public protocol MusicSourceProvider: Sendable {
     var sourceId: String { get }
     var displayName: String { get }
@@ -118,6 +169,7 @@ public protocol MusicSourceProvider: Sendable {
     func searchSheets(query: String, page: Int) async throws -> PlaylistSearchPage
     func fetchPlaylistDetail(sheet: RemotePlaylist, page: Int) async throws -> PlaylistDetailPage
     func importPlaylist(urlOrText: String) async throws -> ImportedPlaylist?
+    func browse(path: String?) async throws -> [BrowseItem]
 }
 
 public extension MusicSourceProvider {
@@ -130,6 +182,10 @@ public extension MusicSourceProvider {
     }
 
     func importPlaylist(urlOrText: String) async throws -> ImportedPlaylist? {
+        throw PluginError.unsupportedCapability
+    }
+
+    func browse(path: String?) async throws -> [BrowseItem] {
         throw PluginError.unsupportedCapability
     }
 }

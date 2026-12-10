@@ -14,7 +14,7 @@ public enum LogRedactor {
         let specs: [(String, String)] = [
             // Query or unquoted assignment secrets: ?key=val, &token=val, key=val
             (#"((?:[?&\s]|^)(?:key|apiKey|api_key|vkey|token|sign|mask|password|passwd)=)(?:"[^"]*"|'[^']*'|[^&\s"'}\]]*)"#, "$1<redacted>"),
-            (#"([?&]p=)[^&\s"'}\]]*"#, "$1<redacted>"),
+            (#"([?&](?:p|t|s)=)[^&\s"'}\]]*"#, "$1<redacted>"),
             // JSON / quoted key-value secrets: "X-API-Key":"val", "Authorization":"Bearer val", "apiKey":"val"
             (#"(["']?(?:x-api-key|x-request-key|authorization|cookie|set-cookie|x-auth-token|apiKey|api_key|vkey|token|sign|mask|password|passwd|key)["']?\s*[:=]\s*["']?(?:Bearer\s+)?)[^"'\s,}\]]+"#, "$1<redacted>"),
             // Paid source key prefix

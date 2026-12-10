@@ -1,0 +1,19 @@
+{
+  "subsonic-response": {
+    "status": "ok",
+    "version": "1.16.1",
+    "searchResult3": {
+      "song": [
+        {
+          "id": "sub-song-1",
+          "title": "七里香",
+          "artist": "周杰伦",
+          "album": "七里香",
+          "duration": 299,
+          "coverArt": "al-100",
+          "suffix": "flac"
+        }
+      ]
+    }
+  }
+}
