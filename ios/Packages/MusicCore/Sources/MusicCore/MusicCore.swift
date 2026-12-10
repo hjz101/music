@@ -1,0 +1,1 @@
+// MusicCore module anchor

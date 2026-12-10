@@ -11,3 +11,12 @@
 *.swo
 *~
 *.tmp
+
+# Xcode & SwiftPM
+ios/Config/LocalSigning.xcconfig
+*.xcuserstate
+DerivedData/
+.build/
+.swiftpm/
+.superpowers/
+
