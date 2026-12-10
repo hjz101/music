@@ -53,4 +53,41 @@ public struct Track: Codable, Hashable, Identifiable, Sendable {
         }
         return id
     }
+
+    /// Strips ephemeral or credential-bearing artwork URLs (e.g. OpenSubsonic salted `t`/`s` tokens) before writing to SwiftData.
+    public func sanitizedForPersistence() -> Track {
+        guard let artworkURL else { return self }
+        if artworkURL.user != nil || artworkURL.password != nil {
+            return Track(
+                id: id,
+                sourceId: sourceId,
+                sourceKind: sourceKind,
+                platformCode: platformCode,
+                title: title,
+                artist: artist,
+                album: album,
+                artworkURL: nil,
+                duration: duration,
+                rawPayload: rawPayload
+            )
+        }
+        if let queryItems = URLComponents(url: artworkURL, resolvingAgainstBaseURL: false)?.queryItems {
+            let sensitiveKeys: Set<String> = ["t", "s", "p", "token", "key", "apikey", "api_key", "vkey", "sign", "mask", "password", "passwd"]
+            if queryItems.contains(where: { sensitiveKeys.contains($0.name.lowercased()) }) {
+                return Track(
+                    id: id,
+                    sourceId: sourceId,
+                    sourceKind: sourceKind,
+                    platformCode: platformCode,
+                    title: title,
+                    artist: artist,
+                    album: album,
+                    artworkURL: nil,
+                    duration: duration,
+                    rawPayload: rawPayload
+                )
+            }
+        }
+        return self
+    }
 }

@@ -100,7 +100,9 @@ struct NowPlayingView: View {
                         Spacer()
                         if let track {
                             HStack(spacing: 16) {
-                                downloadButton(for: track)
+                                if track.sourceKind != .local {
+                                    downloadButton(for: track)
+                                }
                                 Button {
                                     env.libraryStore.toggleFavorite(track)
                                 } label: {
@@ -207,8 +209,17 @@ struct NowPlayingView: View {
                     Spacer()
                     if let resolverId = player.activeResolverId {
                         let sourceLabel: String = {
+                            if resolverId == "local" { return "本地文件" }
                             if resolverId == "offline" { return "本地离线" }
                             if resolverId == "cache" { return "本地缓存" }
+                            if resolverId.hasPrefix("webdav.") {
+                                let id = String(resolverId.dropFirst("webdav.".count))
+                                return env.remoteLibraryManager.sources.first(where: { $0.sourceId == id })?.name ?? "WebDAV"
+                            }
+                            if resolverId.hasPrefix("opensubsonic.") {
+                                let id = String(resolverId.dropFirst("opensubsonic.".count))
+                                return env.remoteLibraryManager.sources.first(where: { $0.sourceId == id })?.name ?? "OpenSubsonic"
+                            }
                             return env.pluginManager.installedPlugins.first(where: { $0.pluginId == resolverId })?.name ?? resolverId
                         }()
                         Text("音源：\(sourceLabel)")

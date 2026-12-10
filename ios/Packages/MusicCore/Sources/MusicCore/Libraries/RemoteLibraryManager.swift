@@ -32,10 +32,7 @@ public final class RemoteLibraryManager {
         username: String = "",
         password: String = ""
     ) throws -> RemoteSourceRecord {
-        let scheme = (baseURL.scheme ?? "").lowercased()
-        guard scheme == "http" || scheme == "https" else {
-            throw WebDAVError.invalidURL
-        }
+        try Self.validateBaseURL(baseURL)
 
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = RemoteSourceRecord(
@@ -72,6 +69,7 @@ public final class RemoteLibraryManager {
         username: String = "",
         password: String = ""
     ) async throws {
+        try Self.validateBaseURL(baseURL)
         let tempId = "temp-test-\(UUID().uuidString)"
         let tempSecrets = InMemorySecretStore()
         if !password.isEmpty {
@@ -147,5 +145,14 @@ public final class RemoteLibraryManager {
 
     private static func secretKey(for sourceId: String) -> String {
         "remote.\(sourceId).password"
+    }
+
+    private static func validateBaseURL(_ url: URL) throws {
+        let scheme = (url.scheme ?? "").lowercased()
+        guard scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil else {
+            throw WebDAVError.invalidURL
+        }
     }
 }

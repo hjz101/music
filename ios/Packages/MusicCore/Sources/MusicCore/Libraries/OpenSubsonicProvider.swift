@@ -110,18 +110,17 @@ public final class OpenSubsonicProvider: MusicSourceProvider, @unchecked Sendabl
         if trimmed.isEmpty || trimmed == "/" {
             var items: [BrowseItem] = []
 
-            if let playlistsPage = try? await searchSheets(query: "", page: 1) {
-                items.append(contentsOf: playlistsPage.playlists.map { .playlist($0) })
-            }
+            let playlistsPage = try await searchSheets(query: "", page: 1)
+            items.append(contentsOf: playlistsPage.playlists.map { .playlist($0) })
 
-            if let albumsResponse = try? await requestJSON(
+            let albumsResponse = try await requestJSON(
                 endpoint: "getAlbumList2.view",
                 query: [
                     URLQueryItem(name: "type", value: "newest"),
                     URLQueryItem(name: "size", value: "\(Self.pageSize)")
                 ]
-            ),
-               let listDict = albumsResponse["albumList2"] as? [String: Any],
+            )
+            if let listDict = albumsResponse["albumList2"] as? [String: Any],
                let rawAlbums = listDict["album"] as? [[String: Any]] {
                 for album in rawAlbums {
                     guard let id = stringValue(album["id"]), !id.isEmpty else { continue }
@@ -201,7 +200,9 @@ public final class OpenSubsonicProvider: MusicSourceProvider, @unchecked Sendabl
 
     private func buildEndpointURL(_ endpoint: String, extraQuery: [URLQueryItem] = []) throws -> URL {
         let scheme = (config.baseURL.scheme ?? "").lowercased()
-        guard scheme == "http" || scheme == "https" else {
+        guard scheme == "http" || scheme == "https",
+              let host = config.baseURL.host, !host.isEmpty,
+              config.baseURL.user == nil, config.baseURL.password == nil else {
             throw OpenSubsonicError.invalidURL
         }
         guard var components = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false) else {

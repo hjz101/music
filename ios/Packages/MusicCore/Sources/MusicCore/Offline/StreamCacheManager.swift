@@ -44,7 +44,14 @@ public final class StreamCacheManager: @unchecked Sendable {
     }
 
     public func cacheKey(for track: Track, quality: AudioQuality) -> String {
-        let raw = "\(track.sourceId)::\(track.id)::\(quality.rawValue)"
+        let qualityTag: String
+        switch track.sourceKind {
+        case .webdav, .opensubsonic:
+            qualityTag = "native"
+        case .plugin, .local:
+            qualityTag = quality.rawValue
+        }
+        let raw = "\(track.sourceId)::\(track.id)::\(qualityTag)"
         return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 

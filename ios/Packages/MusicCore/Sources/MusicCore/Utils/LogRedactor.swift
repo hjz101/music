@@ -12,6 +12,8 @@ public enum LogRedactor {
 
     private static let patterns: [(NSRegularExpression, String)] = {
         let specs: [(String, String)] = [
+            // URL embedded credentials: https://user:pass@host
+            (#"((?:https?|davs?)://)[^/\s@]+@"#, "$1<redacted>@"),
             // Query or unquoted assignment secrets: ?key=val, &token=val, key=val
             (#"((?:[?&\s]|^)(?:key|apiKey|api_key|vkey|token|sign|mask|password|passwd)=)(?:"[^"]*"|'[^']*'|[^&\s"'}\]]*)"#, "$1<redacted>"),
             (#"([?&](?:p|t|s)=)[^&\s"'}\]]*"#, "$1<redacted>"),

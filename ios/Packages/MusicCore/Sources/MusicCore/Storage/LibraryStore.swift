@@ -41,7 +41,7 @@ public final class LibraryStore {
         )
         if let existing = (try? modelContext.fetch(descriptor))?.first {
             modelContext.delete(existing)
-        } else if let data = try? JSONEncoder().encode(track) {
+        } else if let data = try? JSONEncoder().encode(track.sanitizedForPersistence()) {
             modelContext.insert(FavoriteTrackRecord(trackKey: key, trackJSON: data))
         }
         try? modelContext.save()
@@ -65,7 +65,7 @@ public final class LibraryStore {
         for track in tracks {
             let key = Self.trackKey(track)
             if seen.insert(key).inserted {
-                unique.append(track)
+                unique.append(track.sanitizedForPersistence())
             }
         }
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,7 +98,7 @@ public final class LibraryStore {
         guard let record = findPlaylist(id: playlistId) else { return }
         var list = record.decodedTracks()
         if !list.contains(where: { Self.trackKey($0) == Self.trackKey(track) }) {
-            list.append(track)
+            list.append(track.sanitizedForPersistence())
             if let data = try? JSONEncoder().encode(list) {
                 record.tracksJSON = data
                 record.updatedAt = Date()
@@ -122,7 +122,14 @@ public final class LibraryStore {
     }
 
     public func savePlaybackSnapshot(_ snapshot: PlaybackSnapshot) {
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        let sanitizedSnapshot = PlaybackSnapshot(
+            queue: snapshot.queue.map { $0.sanitizedForPersistence() },
+            currentIndex: snapshot.currentIndex,
+            playMode: snapshot.playMode,
+            positionSeconds: snapshot.positionSeconds,
+            preferredQuality: snapshot.preferredQuality
+        )
+        guard let data = try? JSONEncoder().encode(sanitizedSnapshot) else { return }
         let descriptor = FetchDescriptor<PlaybackStateRecord>(
             predicate: #Predicate { $0.key == "default" }
         )

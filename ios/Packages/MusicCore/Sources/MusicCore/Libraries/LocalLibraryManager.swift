@@ -111,10 +111,27 @@ public final class AVFoundationMetadataReader: AudioMetadataReader {
 public protocol UbiquitousFileChecker: Sendable {
     /// Returns `true` when the file is locally readable; triggers an iCloud download and returns `false` when evicted.
     func ensureLocalOrTriggerDownload(url: URL) throws -> Bool
+    /// Non-downloading inspection used while listing/scanning folders so evicted iCloud files aren't implicitly fetched.
+    func isEvictedICloudItem(url: URL) -> Bool
+}
+
+public extension UbiquitousFileChecker {
+    func isEvictedICloudItem(url: URL) -> Bool { false }
 }
 
 public final class FileManagerUbiquitousChecker: UbiquitousFileChecker {
     public init() {}
+
+    public func isEvictedICloudItem(url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [
+            .isUbiquitousItemKey,
+            .ubiquitousItemDownloadingStatusKey
+        ]) else {
+            return false
+        }
+        return values.isUbiquitousItem == true
+            && values.ubiquitousItemDownloadingStatus == .notDownloaded
+    }
 
     public func ensureLocalOrTriggerDownload(url: URL) throws -> Bool {
         let values = try url.resourceValues(forKeys: [
@@ -137,11 +154,11 @@ private final class SecurityScopeHolder: @unchecked Sendable {
     private var activeURL: URL?
 
     func replace(with newURL: URL?) {
-        if activeURL == newURL { return }
-        if let old = activeURL {
+        let old = activeURL
+        activeURL = newURL
+        if let old {
             old.stopAccessingSecurityScopedResource()
         }
-        activeURL = newURL
     }
 
     deinit {
@@ -256,21 +273,30 @@ public final class LocalLibraryManager {
 
     public func refreshFolders() async {
         reloadRecords()
-        for folder in folders {
+        let snapshotFolders = folders
+        for folder in snapshotFolders {
+            guard folders.contains(where: { $0.folderId == folder.folderId }) else {
+                continue
+            }
             guard let resolved = try? Self.resolveBookmark(folder.bookmarkData) else {
                 continue
             }
             let didStart = resolved.url.startAccessingSecurityScopedResource()
             defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
 
+            let scanned = await scanFolderRecursive(
+                folderId: folder.folderId,
+                rootURL: resolved.url
+            )
+            // Re-verify the folder was not deleted while scanning asynchronously.
+            guard folders.contains(where: { $0.folderId == folder.folderId }) else {
+                continue
+            }
             if resolved.isStale, let refreshed = try? Self.makeBookmark(for: resolved.url) {
                 folder.bookmarkData = refreshed
             }
             folder.lastScannedAt = Date()
-            folderTracksById[folder.folderId] = await scanFolderRecursive(
-                folderId: folder.folderId,
-                rootURL: resolved.url
-            )
+            folderTracksById[folder.folderId] = scanned
         }
         try? modelContext.save()
     }
@@ -288,6 +314,11 @@ public final class LocalLibraryManager {
 
         let didStart = resolved.url.startAccessingSecurityScopedResource()
         defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
+
+        if resolved.isStale, let refreshed = try? Self.makeBookmark(for: resolved.url) {
+            folder.bookmarkData = refreshed
+            try? modelContext.save()
+        }
 
         let targetDir = try Self.safeDescendantURL(root: resolved.url, relativePath: subpath)
         let children: [URL]
@@ -310,7 +341,7 @@ public final class LocalLibraryManager {
             if isDir {
                 directories.append(.directory(id: "\(folderId)::\(relPath)", name: child.lastPathComponent, path: relPath))
             } else if Self.supportedExtensions.contains(child.pathExtension.lowercased()) {
-                let metadata = await metadataReader.readMetadata(from: child)
+                let metadata = await readMetadataSafely(from: child)
                 let track = makeFolderTrack(
                     folderId: folderId,
                     relativePath: relPath,
@@ -333,6 +364,7 @@ public final class LocalLibraryManager {
             do {
                 resolved = try Self.resolveBookmark(record.bookmarkData)
             } catch {
+                scopeHolder.replace(with: nil)
                 throw LocalLibraryError.bookmarkStale
             }
 
@@ -345,10 +377,12 @@ public final class LocalLibraryManager {
                 let isLocal = try ubiquitousChecker.ensureLocalOrTriggerDownload(url: resolved.url)
                 guard isLocal else {
                     if didStart { resolved.url.stopAccessingSecurityScopedResource() }
+                    scopeHolder.replace(with: nil)
                     throw LocalLibraryError.downloadingFromICloud
                 }
                 guard FileManager.default.fileExists(atPath: resolved.url.path) else {
                     if didStart { resolved.url.stopAccessingSecurityScopedResource() }
+                    scopeHolder.replace(with: nil)
                     throw LocalLibraryError.fileUnavailable
                 }
                 scopeHolder.replace(with: didStart ? resolved.url : nil)
@@ -363,6 +397,7 @@ public final class LocalLibraryManager {
                 throw error
             } catch {
                 if didStart { resolved.url.stopAccessingSecurityScopedResource() }
+                scopeHolder.replace(with: nil)
                 throw LocalLibraryError.fileUnavailable
             }
         }
@@ -374,19 +409,26 @@ public final class LocalLibraryManager {
             do {
                 resolvedFolder = try Self.resolveBookmark(folder.bookmarkData)
             } catch {
+                scopeHolder.replace(with: nil)
                 throw LocalLibraryError.bookmarkStale
             }
 
             let didStart = resolvedFolder.url.startAccessingSecurityScopedResource()
             do {
+                if resolvedFolder.isStale, let refreshed = try? Self.makeBookmark(for: resolvedFolder.url) {
+                    folder.bookmarkData = refreshed
+                    try? modelContext.save()
+                }
                 let fileURL = try Self.safeDescendantURL(root: resolvedFolder.url, relativePath: relPath)
                 let isLocal = try ubiquitousChecker.ensureLocalOrTriggerDownload(url: fileURL)
                 guard isLocal else {
                     if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
+                    scopeHolder.replace(with: nil)
                     throw LocalLibraryError.downloadingFromICloud
                 }
                 guard FileManager.default.fileExists(atPath: fileURL.path) else {
                     if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
+                    scopeHolder.replace(with: nil)
                     throw LocalLibraryError.fileUnavailable
                 }
                 scopeHolder.replace(with: didStart ? resolvedFolder.url : nil)
@@ -401,10 +443,12 @@ public final class LocalLibraryManager {
                 throw error
             } catch {
                 if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
+                scopeHolder.replace(with: nil)
                 throw LocalLibraryError.fileUnavailable
             }
         }
 
+        scopeHolder.replace(with: nil)
         throw LocalLibraryError.fileUnavailable
     }
 
@@ -505,11 +549,24 @@ public final class LocalLibraryManager {
 
         var results: [Track] = []
         for fileURL in audioURLs {
-            let metadata = await metadataReader.readMetadata(from: fileURL)
+            let metadata = await readMetadataSafely(from: fileURL)
             let relPath = Self.relativePath(of: fileURL, from: rootURL)
             results.append(makeFolderTrack(folderId: folderId, relativePath: relPath, metadata: metadata))
         }
         return results
+    }
+
+    private func readMetadataSafely(from url: URL) async -> LocalAudioMetadata {
+        if ubiquitousChecker.isEvictedICloudItem(url: url) {
+            return LocalAudioMetadata(
+                title: url.deletingPathExtension().lastPathComponent,
+                artist: "iCloud 云端",
+                album: nil,
+                duration: nil,
+                artworkData: nil
+            )
+        }
+        return await metadataReader.readMetadata(from: url)
     }
 
     private static func makeBookmark(for url: URL) throws -> Data {

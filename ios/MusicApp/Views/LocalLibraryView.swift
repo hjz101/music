@@ -129,19 +129,23 @@ struct LocalLibraryView: View {
                 }
             }
         }
-        .fileImporter(
-            isPresented: $showAudioImporter,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: true
-        ) { result in
-            Task { await handleAudioImport(result) }
-        }
-        .fileImporter(
-            isPresented: $showFolderImporter,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            Task { await handleFolderImport(result) }
+        .background {
+            Color.clear
+                .fileImporter(
+                    isPresented: $showAudioImporter,
+                    allowedContentTypes: [.audio],
+                    allowsMultipleSelection: true
+                ) { result in
+                    Task { await handleAudioImport(result) }
+                }
+            Color.clear
+                .fileImporter(
+                    isPresented: $showFolderImporter,
+                    allowedContentTypes: [.folder],
+                    allowsMultipleSelection: false
+                ) { result in
+                    Task { await handleFolderImport(result) }
+                }
         }
         .task {
             if !env.localLibraryManager.folders.isEmpty && env.localLibraryManager.folderTracksById.isEmpty {

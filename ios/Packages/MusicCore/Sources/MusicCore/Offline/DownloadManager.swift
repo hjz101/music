@@ -391,7 +391,7 @@ public final class DownloadManager {
 
                 let attrs = try? FileManager.default.attributesOfItem(atPath: finalURL.path)
                 let size = (attrs?[.size] as? NSNumber)?.int64Value ?? downloadResult.expectedLength ?? 0
-                let trackJSON = try JSONEncoder().encode(item.track)
+                let trackJSON = try JSONEncoder().encode(item.track.sanitizedForPersistence())
 
                 await MainActor.run { [weak self] in
                     guard let self, self.runningTaskTokens[key] == attemptToken else {

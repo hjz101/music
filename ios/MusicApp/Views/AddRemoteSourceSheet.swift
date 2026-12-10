@@ -21,7 +21,8 @@ struct AddRemoteSourceSheet: View {
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
-              url.host != nil else {
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil else {
             return nil
         }
         return url
