@@ -134,7 +134,8 @@ struct RemotePlaylistDetailView: View {
 
     private func loadNextPage() async {
         guard !isLoading,
-              let provider = env.pluginManager.catalogProvider(forPluginId: playlist.sourceId) else { return }
+              let provider = env.pluginManager.catalogProvider(forPluginId: playlist.sourceId)
+                ?? env.remoteLibraryManager.provider(forSourceId: playlist.sourceId) else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }

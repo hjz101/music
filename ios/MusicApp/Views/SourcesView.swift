@@ -11,6 +11,7 @@ struct SourcesView: View {
     @State private var isImporting = false
     @State private var importFeedback: String?
     @State private var selectedPluginForConfig: InstalledPluginRecord?
+    @State private var showAddRemoteSource = false
     @State private var cacheUsageBytes: Int64 = 0
     @State private var cacheCapMB: Int = 1024
 
@@ -101,6 +102,48 @@ struct SourcesView: View {
                 } header: {
                     Text("直链解析源（LX / QT，按顺序优先尝试）")
                 }
+
+                Section {
+                    if env.remoteLibraryManager.sources.isEmpty {
+                        Text("暂无远端曲库，可添加 WebDAV（NAS/网盘）或 OpenSubsonic（Navidrome/Jellyfin）")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(env.remoteLibraryManager.sources, id: \.sourceId) { source in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(source.name)
+                                            .font(.body)
+                                        Text(source.kind.displayName)
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.15))
+                                            .clipShape(Capsule())
+                                    }
+                                    Text(source.baseURLString)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            .swipeActions {
+                                Button("删除", role: .destructive) {
+                                    try? env.remoteLibraryManager.deleteSource(id: source.sourceId)
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        showAddRemoteSource = true
+                    } label: {
+                        Label("添加 WebDAV / OpenSubsonic 曲库", systemImage: "plus.circle")
+                    }
+                } header: {
+                    Text("远端曲库（WebDAV / OpenSubsonic）")
+                }
             }
             .contentMargins(.bottom, env.playerService.currentTrack == nil ? 0 : 72, for: .scrollContent)
             .navigationTitle("源管理")
@@ -120,6 +163,11 @@ struct SourcesView: View {
                             showFileImporter = true
                         } label: {
                             Label("导入本地 .js 文件", systemImage: "doc")
+                        }
+                        Button {
+                            showAddRemoteSource = true
+                        } label: {
+                            Label("添加 WebDAV / OpenSubsonic", systemImage: "server.rack")
                         }
                     } label: {
                         if isImporting {
@@ -148,6 +196,10 @@ struct SourcesView: View {
             }
             .sheet(item: $selectedPluginForConfig) { plugin in
                 PluginConfigSheet(plugin: plugin)
+                    .environment(env)
+            }
+            .sheet(isPresented: $showAddRemoteSource) {
+                AddRemoteSourceSheet()
                     .environment(env)
             }
             .onAppear {

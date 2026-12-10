@@ -14,6 +14,48 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("本地与远端曲库") {
+                    NavigationLink {
+                        LocalLibraryView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.fill.badge.plus")
+                                .foregroundStyle(.tint)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("本地音乐")
+                                    .font(.body)
+                                let folderTrackCount = env.localLibraryManager.folderTracksById.values.reduce(0) { $0 + $1.count }
+                                let totalLocal = env.localLibraryManager.singleTracks.count + folderTrackCount
+                                Text("\(totalLocal) 首音频 · \(env.localLibraryManager.folders.count) 个文件夹")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    ForEach(env.remoteLibraryManager.sources, id: \.sourceId) { source in
+                        NavigationLink {
+                            RemoteLibraryBrowserView(
+                                sourceId: source.sourceId,
+                                title: source.name,
+                                path: nil
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: source.kind == .webdav ? "externaldrive.connected.to.line.below" : "server.rack")
+                                    .foregroundStyle(.tint)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(source.name)
+                                        .font(.body)
+                                    Text(source.kind.displayName)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if !env.downloadManager.activeTasks.isEmpty {
                     Section("正在下载") {
                         ForEach(env.downloadManager.activeTasks) { item in

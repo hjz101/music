@@ -88,7 +88,7 @@ public final class AudioPlayerService {
     private var playbackResolver: PlaybackResolver
     private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
     private let resolversProvider: @MainActor () -> [any MediaURLResolver]
-    private let localMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)?
+    private let localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)?
     private let cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)?
     private let onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)?
 
@@ -103,7 +103,7 @@ public final class AudioPlayerService {
         playbackResolver: PlaybackResolver = PlaybackResolver(),
         originProviderLookup: @escaping @MainActor (String) -> (any MusicSourceProvider)?,
         resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
-        localMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)? = nil,
+        localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)? = nil,
         cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)? = nil,
         onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)? = nil
     ) {
@@ -290,7 +290,13 @@ public final class AudioPlayerService {
         let origin = originProviderLookup(track.sourceId)
         let quality = preferredQuality
         let resolverEngine = playbackResolver
-        let cachedOrOffline = localMediaLookup?(track, quality)
+        let cachedOrOffline: ResolvedMediaSource?
+        do {
+            cachedOrOffline = try localMediaLookup?(track, quality)
+        } catch {
+            status = .failed(LogRedactor.redact(error.localizedDescription))
+            return
+        }
         let cacheKey = cacheKeyProvider?(track, quality)
 
         if let localSource = cachedOrOffline {

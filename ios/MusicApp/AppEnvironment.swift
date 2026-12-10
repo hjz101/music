@@ -9,6 +9,8 @@ final class AppEnvironment {
     let modelContainer: ModelContainer
     let libraryStore: LibraryStore
     let pluginManager: PluginManager
+    let localLibraryManager: LocalLibraryManager
+    let remoteLibraryManager: RemoteLibraryManager
     let streamCacheManager: StreamCacheManager
     let downloadManager: DownloadManager
     let playerService: AudioPlayerService
@@ -22,7 +24,10 @@ final class AppEnvironment {
             FavoriteTrackRecord.self,
             UserPlaylistRecord.self,
             PlaybackStateRecord.self,
-            DownloadedTrackRecord.self
+            DownloadedTrackRecord.self,
+            LocalTrackRecord.self,
+            LocalFolderRecord.self,
+            RemoteSourceRecord.self
         ])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         do {
@@ -38,27 +43,45 @@ final class AppEnvironment {
 
         let pluginsDir = supportDir.appendingPathComponent("Plugins", isDirectory: true)
         let downloadsDir = supportDir.appendingPathComponent("Downloads", isDirectory: true)
+        let localArtworkDir = supportDir.appendingPathComponent("LocalArtwork", isDirectory: true)
         let streamCacheDir = cachesDir.appendingPathComponent("StreamCache", isDirectory: true)
+
+        let secretStore = KeychainSecretStore()
+        let httpClient = URLSessionHTTPBridgeClient()
 
         let libStore = LibraryStore(modelContext: modelContainer.mainContext)
         let plugManager = PluginManager(
             modelContext: modelContainer.mainContext,
             pluginsDirectory: pluginsDir,
-            secretStore: KeychainSecretStore(),
-            httpClient: URLSessionHTTPBridgeClient()
+            secretStore: secretStore,
+            httpClient: httpClient
         )
+        let localManager = LocalLibraryManager(
+            modelContext: modelContainer.mainContext,
+            artworkDirectory: localArtworkDir
+        )
+        let remoteManager = RemoteLibraryManager(
+            modelContext: modelContainer.mainContext,
+            secretStore: secretStore,
+            httpClient: httpClient
+        )
+
         let savedCap = Int64(UserDefaults.standard.integer(forKey: Self.streamCacheCapKey))
         let initialCacheBytes: Int64 = savedCap > 0 ? savedCap : 1_073_741_824
         let cacheManager = StreamCacheManager(directory: streamCacheDir, maxBytes: initialCacheBytes)
+
+        let providerLookup: @MainActor (String) -> (any MusicSourceProvider)? = { sourceId in
+            plugManager.catalogProvider(forPluginId: sourceId)
+                ?? remoteManager.provider(forSourceId: sourceId)
+        }
+
         let dlManager = DownloadManager(
             modelContext: modelContainer.mainContext,
             downloadsDirectory: downloadsDir,
             maxConcurrentDownloads: 2,
             transport: URLSessionFileDownloadTransport(),
             playbackResolver: PlaybackResolver(preferExternalResolvers: true),
-            originProviderLookup: { sourceId in
-                plugManager.catalogProvider(forPluginId: sourceId)
-            },
+            originProviderLookup: providerLookup,
             resolversProvider: {
                 plugManager.enabledMediaResolvers()
             }
@@ -66,19 +89,23 @@ final class AppEnvironment {
 
         self.libraryStore = libStore
         self.pluginManager = plugManager
+        self.localLibraryManager = localManager
+        self.remoteLibraryManager = remoteManager
         self.streamCacheManager = cacheManager
         self.downloadManager = dlManager
         self.playerService = AudioPlayerService(
             backend: AVAudioPlayerBackend(streamCacheManager: cacheManager),
             playbackResolver: PlaybackResolver(preferExternalResolvers: true),
-            originProviderLookup: { sourceId in
-                plugManager.catalogProvider(forPluginId: sourceId)
-            },
+            originProviderLookup: providerLookup,
             resolversProvider: {
                 plugManager.enabledMediaResolvers()
             },
             localMediaLookup: { track, quality in
-                dlManager.localMediaSource(for: track)
+                if track.sourceKind == .local {
+                    return try localManager.resolveLocalMediaSource(for: track)
+                }
+                localManager.releaseActiveScopedAccess()
+                return dlManager.localMediaSource(for: track)
                     ?? cacheManager.completeCachedSource(for: track, quality: quality)
             },
             cacheKeyProvider: { track, quality in
@@ -94,6 +121,7 @@ final class AppEnvironment {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
         await pluginManager.loadAllEnabledPlugins()
+        await localLibraryManager.refreshFolders()
         if let snapshot = libraryStore.loadPlaybackSnapshot() {
             playerService.restore(snapshot: snapshot)
         }

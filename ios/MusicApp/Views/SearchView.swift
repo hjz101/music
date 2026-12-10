@@ -18,7 +18,7 @@ struct SearchView: View {
     @State private var searchGeneration: UInt64 = 0
 
     private var providers: [any MusicSourceProvider] {
-        env.pluginManager.enabledCatalogProviders()
+        env.pluginManager.enabledCatalogProviders() + env.remoteLibraryManager.enabledSearchProviders()
     }
 
     private var activeProvider: (any MusicSourceProvider)? {
@@ -73,9 +73,9 @@ struct SearchView: View {
 
                 if providers.isEmpty {
                     ContentUnavailableView(
-                        "尚未导入目录插件",
+                        "尚未配置可搜索源",
                         systemImage: "puzzlepiece.extension",
-                        description: Text("请先到「源管理」导入至少一个 MusicFree 搜索插件（LX/QT 脚本用于解析高音质播放直链）")
+                        description: Text("请先到「源管理」导入 MusicFree 搜索插件，或添加 OpenSubsonic 远端曲库")
                     )
                 } else {
                     List {
