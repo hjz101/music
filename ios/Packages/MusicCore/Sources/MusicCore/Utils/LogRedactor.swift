@@ -12,7 +12,8 @@ public enum LogRedactor {
 
     private static let patterns: [(NSRegularExpression, String)] = {
         let specs: [(String, String)] = [
-            (#"([?&](?:key|apiKey|api_key|vkey|token|sign|mask|password|passwd|p)=)[^&\s"'}\]]*"#, "$1<redacted>"),
+            (#"((?:[?&\s]|^)(?:key|apiKey|api_key|vkey|token|sign|mask|password|passwd)=)[^&\s"'}\]]*"#, "$1<redacted>"),
+            (#"([?&]p=)[^&\s"'}\]]*"#, "$1<redacted>"),
             (#"((?:X-API-Key|X-Request-Key|Authorization|Cookie)\s*[:=]\s*(?:Bearer\s+)?)[^\s,"'}\]]+"#, "$1<redacted>"),
             (#"CERU_KEY-[A-Za-z0-9-]+"#, "<redacted>")
         ]

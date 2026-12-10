@@ -1,0 +1,164 @@
+import Foundation
+
+public struct PlaybackResolutionAttempt: Equatable, Sendable {
+    public let resolverId: String
+    public let quality: AudioQuality
+    public let errorDescription: String
+
+    public init(resolverId: String, quality: AudioQuality, errorDescription: String) {
+        self.resolverId = resolverId
+        self.quality = quality
+        self.errorDescription = errorDescription
+    }
+}
+
+public enum PlaybackResolutionError: Error, LocalizedError, Sendable {
+    case allSourcesFailed([PlaybackResolutionAttempt])
+
+    public var errorDescription: String? {
+        switch self {
+        case .allSourcesFailed(let attempts):
+            if attempts.isEmpty {
+                return "没有可用的音源或解析器来播放此曲目"
+            }
+            let summary = attempts
+                .prefix(3)
+                .map { "\($0.resolverId)(\($0.quality.rawValue)): \($0.errorDescription)" }
+                .joined(separator: "; ")
+            return "所有可用音源均解析失败：\(summary)"
+        }
+    }
+}
+
+public struct PlaybackResolver: Sendable {
+    public var preferExternalResolvers: Bool
+
+    public init(preferExternalResolvers: Bool = true) {
+        self.preferExternalResolvers = preferExternalResolvers
+    }
+
+    public func resolve(
+        track: Track,
+        preferredQuality: AudioQuality,
+        resolvers: [any MediaURLResolver],
+        originProvider: (any MusicSourceProvider)?
+    ) async throws -> ResolvedMediaSource {
+        var attempts: [PlaybackResolutionAttempt] = []
+
+        if preferExternalResolvers {
+            if let hit = try await tryExternalResolvers(
+                track: track,
+                preferredQuality: preferredQuality,
+                resolvers: resolvers,
+                attempts: &attempts
+            ) {
+                return hit
+            }
+            if let hit = try await tryOriginProvider(
+                track: track,
+                preferredQuality: preferredQuality,
+                originProvider: originProvider,
+                attempts: &attempts
+            ) {
+                return hit
+            }
+        } else {
+            if let hit = try await tryOriginProvider(
+                track: track,
+                preferredQuality: preferredQuality,
+                originProvider: originProvider,
+                attempts: &attempts
+            ) {
+                return hit
+            }
+            if let hit = try await tryExternalResolvers(
+                track: track,
+                preferredQuality: preferredQuality,
+                resolvers: resolvers,
+                attempts: &attempts
+            ) {
+                return hit
+            }
+        }
+
+        throw PlaybackResolutionError.allSourcesFailed(attempts)
+    }
+
+    private func tryExternalResolvers(
+        track: Track,
+        preferredQuality: AudioQuality,
+        resolvers: [any MediaURLResolver],
+        attempts: inout [PlaybackResolutionAttempt]
+    ) async throws -> ResolvedMediaSource? {
+        guard let platform = track.platformCode else { return nil }
+        let chain = preferredQuality.fallbackChain()
+
+        for resolver in resolvers {
+            try Task.checkCancellation()
+            guard let supported = resolver.supportedQualitiesByPlatform[platform], !supported.isEmpty else {
+                continue
+            }
+            let supportedSet = Set(supported)
+            var candidates = chain.filter { supportedSet.contains($0) }
+            if candidates.isEmpty, let highest = supported.max() {
+                candidates = [highest]
+            }
+
+            for quality in candidates {
+                try Task.checkCancellation()
+                do {
+                    return try await resolver.resolveURL(platform: platform, track: track, quality: quality)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    attempts.append(
+                        PlaybackResolutionAttempt(
+                            resolverId: resolver.resolverId,
+                            quality: quality,
+                            errorDescription: LogRedactor.redact(error.localizedDescription)
+                        )
+                    )
+                }
+            }
+        }
+        return nil
+    }
+
+    private func tryOriginProvider(
+        track: Track,
+        preferredQuality: AudioQuality,
+        originProvider: (any MusicSourceProvider)?,
+        attempts: inout [PlaybackResolutionAttempt]
+    ) async throws -> ResolvedMediaSource? {
+        guard let originProvider, originProvider.capabilities.contains(.resolveMedia) else {
+            return nil
+        }
+
+        // Deduplicate by musicFreeKey to avoid redundant calls for higher tiers mapping to the same key
+        var seenKeys: Set<String> = []
+        var candidates: [AudioQuality] = []
+        for q in preferredQuality.fallbackChain() {
+            if seenKeys.insert(q.musicFreeKey).inserted {
+                candidates.append(q)
+            }
+        }
+
+        for quality in candidates {
+            try Task.checkCancellation()
+            do {
+                return try await originProvider.resolveMedia(track: track, quality: quality)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                attempts.append(
+                    PlaybackResolutionAttempt(
+                        resolverId: originProvider.sourceId,
+                        quality: quality,
+                        errorDescription: LogRedactor.redact(error.localizedDescription)
+                    )
+                )
+            }
+        }
+        return nil
+    }
+}
