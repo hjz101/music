@@ -162,7 +162,13 @@ public final class DownloadManager {
     private let resolversProvider: @MainActor () -> [any MediaURLResolver]
 
     private var runningSwiftTasks: [String: Task<Void, Never>] = [:]
+    private var runningTaskTokens: [String: UUID] = [:]
     private var downloadedByKey: [String: DownloadedTrackRecord] = [:]
+
+    public var preferExternalResolvers: Bool {
+        get { playbackResolver.preferExternalResolvers }
+        set { playbackResolver.preferExternalResolvers = newValue }
+    }
 
     public init(
         modelContext: ModelContext,
@@ -239,6 +245,7 @@ public final class DownloadManager {
     public func pause(trackKey key: String) {
         runningSwiftTasks[key]?.cancel()
         runningSwiftTasks.removeValue(forKey: key)
+        runningTaskTokens.removeValue(forKey: key)
         if let idx = activeTasks.firstIndex(where: { $0.id == key }) {
             activeTasks[idx].status = .paused
         }
@@ -255,6 +262,7 @@ public final class DownloadManager {
     public func cancel(trackKey key: String) {
         runningSwiftTasks[key]?.cancel()
         runningSwiftTasks.removeValue(forKey: key)
+        runningTaskTokens.removeValue(forKey: key)
         activeTasks.removeAll { $0.id == key }
         pumpQueue()
     }
@@ -267,6 +275,7 @@ public final class DownloadManager {
             }
         }
         runningSwiftTasks.removeAll()
+        runningTaskTokens.removeAll()
         for idx in activeTasks.indices where activeTasks[idx].status == .queued {
             activeTasks[idx].status = .paused
         }
@@ -314,6 +323,9 @@ public final class DownloadManager {
 
     private func startDownload(item: DownloadTaskItem) {
         let key = item.id
+        let attemptToken = UUID()
+        runningTaskTokens[key] = attemptToken
+
         let resolvers = resolversProvider()
         let origin = originProviderLookup(item.track.sourceId)
         let resolverEngine = playbackResolver
@@ -323,6 +335,7 @@ public final class DownloadManager {
         let progressCallback: @Sendable (Double) -> Void = { [weak self] progress in
             Task { @MainActor [weak self] in
                 guard let self,
+                      self.runningTaskTokens[key] == attemptToken,
                       let idx = self.activeTasks.firstIndex(where: { $0.id == key }),
                       case .downloading = self.activeTasks[idx].status else { return }
                 self.activeTasks[idx].status = .downloading(progress)
@@ -381,8 +394,12 @@ public final class DownloadManager {
                 let trackJSON = try JSONEncoder().encode(item.track)
 
                 await MainActor.run { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.runningTaskTokens[key] == attemptToken else {
+                        try? FileManager.default.removeItem(at: finalURL)
+                        return
+                    }
                     self.runningSwiftTasks.removeValue(forKey: key)
+                    self.runningTaskTokens.removeValue(forKey: key)
                     if let existing = self.downloadedByKey[key] {
                         self.modelContext.delete(existing)
                     }
@@ -407,17 +424,15 @@ public final class DownloadManager {
                     }
                     self.pumpQueue()
                 }
-            } catch is CancellationError {
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    self.runningSwiftTasks.removeValue(forKey: key)
-                    self.pumpQueue()
-                }
             } catch {
+                let isCancelled = Task.isCancelled
+                    || error is CancellationError
+                    || (error as? URLError)?.code == .cancelled
                 await MainActor.run { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.runningTaskTokens[key] == attemptToken else { return }
                     self.runningSwiftTasks.removeValue(forKey: key)
-                    if let idx = self.activeTasks.firstIndex(where: { $0.id == key }) {
+                    self.runningTaskTokens.removeValue(forKey: key)
+                    if !isCancelled, let idx = self.activeTasks.firstIndex(where: { $0.id == key }) {
                         self.activeTasks[idx].status = .failed(LogRedactor.redact(error.localizedDescription))
                     }
                     self.pumpQueue()
@@ -427,7 +442,7 @@ public final class DownloadManager {
         runningSwiftTasks[key] = task
     }
 
-    private nonisolated static func inferExtension(url: URL, contentType: String?, quality: AudioQuality) -> String {
+    internal nonisolated static func inferExtension(url: URL, contentType: String?, quality: AudioQuality) -> String {
         let allowed: Set<String> = ["mp3", "flac", "m4a", "aac", "wav", "aiff", "aif", "mp4"]
         let pathExt = url.pathExtension.lowercased()
         if allowed.contains(pathExt) {

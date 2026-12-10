@@ -31,7 +31,16 @@ struct SourcesView: View {
                             Text(quality.displayName).tag(quality)
                         }
                     }
-                    Toggle("优先使用独立解析源（LX / QT）", isOn: Bindable(env.playerService).preferExternalResolvers)
+                    Toggle(
+                        "优先使用独立解析源（LX / QT）",
+                        isOn: Binding(
+                            get: { env.playerService.preferExternalResolvers },
+                            set: { newValue in
+                                env.playerService.preferExternalResolvers = newValue
+                                env.downloadManager.preferExternalResolvers = newValue
+                            }
+                        )
+                    )
                 }
 
                 Section("离线与播放缓存") {
@@ -43,7 +52,9 @@ struct SourcesView: View {
                         Text("2 GB").tag(2048)
                     }
                     .onChange(of: cacheCapMB) { _, newMB in
-                        env.streamCacheManager.maxBytes = Int64(newMB) * 1024 * 1024
+                        let bytes = Int64(newMB) * 1024 * 1024
+                        UserDefaults.standard.set(Int(bytes), forKey: AppEnvironment.streamCacheCapKey)
+                        env.streamCacheManager.maxBytes = bytes
                         cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
                     }
                     Button("清空播放缓存", role: .destructive) {

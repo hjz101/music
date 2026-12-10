@@ -28,9 +28,7 @@ public final class StreamCacheManager: @unchecked Sendable {
 
     public var maxBytes: Int64 {
         get { lock.withLock { _maxBytes } }
-        set {
-            setMaxBytes(newValue, excludingKey: activeKey)
-        }
+        set { setMaxBytes(newValue, excludingKey: activeKey) }
     }
 
     public func setMaxBytes(_ bytes: Int64, excludingKey: String? = nil) {
@@ -104,13 +102,53 @@ public final class StreamCacheManager: @unchecked Sendable {
         let ext = fileExtension.isEmpty ? "mp3" : fileExtension.lowercased()
         let fileName = "\(key).\(ext)"
         let fileURL = directory.appendingPathComponent(fileName)
+        let oldFileName: String? = lock.withLock { entries[key]?.fileName }
         try data.write(to: fileURL, options: [.atomic])
+        if let oldFileName, oldFileName != fileName {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(oldFileName))
+        }
 
         lock.withLock {
             entries[key] = CacheEntry(
                 key: key,
                 fileName: fileName,
                 byteSize: Int64(data.count),
+                contentType: contentType,
+                qualityRaw: quality.rawValue,
+                lastAccessedAt: Date()
+            )
+            saveIndexLocked()
+        }
+        evictIfNeeded(excludingKey: key)
+    }
+
+    public func storeCompleteFile(
+        from tempFileURL: URL,
+        byteSize: Int64,
+        forKey key: String,
+        fileExtension: String,
+        contentType: String?,
+        quality: AudioQuality
+    ) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ext = fileExtension.isEmpty ? "mp3" : fileExtension.lowercased()
+        let fileName = "\(key).\(ext)"
+        let fileURL = directory.appendingPathComponent(fileName)
+        let oldFileName: String? = lock.withLock { entries[key]?.fileName }
+
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
+        }
+        try FileManager.default.moveItem(at: tempFileURL, to: fileURL)
+        if let oldFileName, oldFileName != fileName {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(oldFileName))
+        }
+
+        lock.withLock {
+            entries[key] = CacheEntry(
+                key: key,
+                fileName: fileName,
+                byteSize: byteSize,
                 contentType: contentType,
                 qualityRaw: quality.rawValue,
                 lastAccessedAt: Date()
@@ -131,9 +169,12 @@ public final class StreamCacheManager: @unchecked Sendable {
             var total = entries.values.reduce(0) { $0 + $1.byteSize }
             guard total > _maxBytes else { return }
 
-            let protected = excludingKey ?? _activeKey
+            var protectedKeys: Set<String> = []
+            if let k = excludingKey { protectedKeys.insert(k) }
+            if let a = _activeKey { protectedKeys.insert(a) }
+
             let sortedOldest = entries.values
-                .filter { $0.key != protected }
+                .filter { !protectedKeys.contains($0.key) }
                 .sorted { $0.lastAccessedAt < $1.lastAccessedAt }
 
             for entry in sortedOldest {
@@ -182,7 +223,35 @@ public final class StreamCacheManager: @unchecked Sendable {
     }
 }
 
-public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
+public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate, @unchecked Sendable {
+    private final class TaskContext {
+        let loadingRequest: AVAssetResourceLoadingRequest
+        let upstreamURL: URL
+        let requestedOffset: Int64
+        let requestedLength: Int
+        let requestsAllToEnd: Bool
+
+        var statusCode: Int = 200
+        var contentType: String?
+        var totalLength: Int64?
+        var streamCursor: Int64 = 0
+        var isFullFileResponse = false
+
+        init(
+            loadingRequest: AVAssetResourceLoadingRequest,
+            upstreamURL: URL,
+            requestedOffset: Int64,
+            requestedLength: Int,
+            requestsAllToEnd: Bool
+        ) {
+            self.loadingRequest = loadingRequest
+            self.upstreamURL = upstreamURL
+            self.requestedOffset = requestedOffset
+            self.requestedLength = requestedLength
+            self.requestsAllToEnd = requestsAllToEnd
+        }
+    }
+
     private let originalURL: URL
     private let headers: [String: String]
     private let cacheKey: String
@@ -191,8 +260,12 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
     private let cacheManager: StreamCacheManager
 
     private let lock = NSLock()
-    private var activeTasks: [ObjectIdentifier: URLSessionDataTask] = [:]
-    private var fullBuffer: Data?
+    private var taskContexts: [Int: TaskContext] = [:]
+    private var tasksByRequestId: [ObjectIdentifier: URLSessionDataTask] = [:]
+
+    // Disk-backed progressive cache state (zero giant RAM buffer)
+    private var tempCacheFileURL: URL?
+    private var tempCacheHandle: FileHandle?
     private var expectedTotalLength: Int64?
     private var detectedContentType: String?
     private var cacheBypassed = false
@@ -202,7 +275,7 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 30
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }()
 
     public init(
@@ -224,13 +297,55 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
 
     deinit {
         session.invalidateAndCancel()
+        cleanupTempCacheFile()
     }
+
+    // MARK: - Testable Helpers
+
+    public static func resolveUpstreamURL(requestURL: URL?, fallbackOriginalURL: URL) -> URL {
+        guard let requestURL,
+              var components = URLComponents(url: requestURL, resolvingAgainstBaseURL: false) else {
+            return fallbackOriginalURL
+        }
+        if components.scheme == StreamCacheManager.cacheScheme {
+            components.scheme = fallbackOriginalURL.scheme ?? "https"
+            return components.url ?? fallbackOriginalURL
+        }
+        return requestURL
+    }
+
+    public static func sliceBytesForDelivery(
+        chunk: Data,
+        streamOffsetBeforeChunk: Int64,
+        requestedOffset: Int64,
+        requestedLength: Int,
+        requestsAllToEnd: Bool
+    ) -> Data? {
+        let chunkStart = streamOffsetBeforeChunk
+        let chunkEnd = chunkStart + Int64(chunk.count)
+        let reqStart = requestedOffset
+        let reqEnd: Int64 = requestsAllToEnd ? Int64.max : (requestedOffset + Int64(max(0, requestedLength)))
+
+        let overlapStart = max(chunkStart, reqStart)
+        let overlapEnd = min(chunkEnd, reqEnd)
+        guard overlapEnd > overlapStart else { return nil }
+
+        let localStart = Int(overlapStart - chunkStart)
+        let localEnd = Int(overlapEnd - chunkStart)
+        return chunk.subdata(in: localStart..<localEnd)
+    }
+
+    // MARK: - AVAssetResourceLoaderDelegate
 
     public func resourceLoader(
         _ resourceLoader: AVAssetResourceLoader,
         shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
     ) -> Bool {
-        var req = URLRequest(url: originalURL)
+        let upstreamURL = Self.resolveUpstreamURL(
+            requestURL: loadingRequest.request.url,
+            fallbackOriginalURL: originalURL
+        )
+        var req = URLRequest(url: upstreamURL)
         req.httpMethod = "GET"
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)
@@ -249,55 +364,19 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
             }
         }
 
+        let task = session.dataTask(with: req)
+        let ctx = TaskContext(
+            loadingRequest: loadingRequest,
+            upstreamURL: upstreamURL,
+            requestedOffset: requestedOffset,
+            requestedLength: requestedLength,
+            requestsAllToEnd: requestsAll
+        )
         let reqId = ObjectIdentifier(loadingRequest)
-        let task = session.dataTask(with: req) { [weak self] data, response, error in
-            guard let self else { return }
-            self.lock.withLock { _ = self.activeTasks.removeValue(forKey: reqId) }
-
-            if let error {
-                if !loadingRequest.isCancelled {
-                    loadingRequest.finishLoading(with: error)
-                }
-                return
-            }
-
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  let data else {
-                if !loadingRequest.isCancelled {
-                    loadingRequest.finishLoading(with: DownloadError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? -1))
-                }
-                return
-            }
-
-            let contentType = http.value(forHTTPHeaderField: "Content-Type")
-            let totalLength = Self.parseTotalLength(from: http)
-
-            if let infoReq = loadingRequest.contentInformationRequest {
-                infoReq.isByteRangeAccessSupported = (http.statusCode == 206) || (http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() == "bytes")
-                if let totalLength {
-                    infoReq.contentLength = totalLength
-                } else {
-                    infoReq.contentLength = Int64(data.count)
-                }
-                infoReq.contentType = Self.utiString(from: contentType, url: self.originalURL)
-            }
-
-            if !loadingRequest.isCancelled {
-                loadingRequest.dataRequest?.respond(with: data)
-                loadingRequest.finishLoading()
-            }
-
-            self.recordChunk(
-                data: data,
-                offset: requestedOffset,
-                requestedLength: requestedLength,
-                totalLength: totalLength,
-                contentType: contentType
-            )
+        lock.withLock {
+            taskContexts[task.taskIdentifier] = ctx
+            tasksByRequestId[reqId] = task
         }
-
-        lock.withLock { activeTasks[reqId] = task }
         task.resume()
         return true
     }
@@ -307,72 +386,202 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
         didCancel loadingRequest: AVAssetResourceLoadingRequest
     ) {
         let reqId = ObjectIdentifier(loadingRequest)
-        let task = lock.withLock { activeTasks.removeValue(forKey: reqId) }
-        task?.cancel()
+        let task = lock.withLock { tasksByRequestId.removeValue(forKey: reqId) }
+        if let task {
+            lock.withLock { _ = taskContexts.removeValue(forKey: task.taskIdentifier) }
+            task.cancel()
+        }
     }
 
-    private func recordChunk(
+    // MARK: - URLSessionDataDelegate (Incremental Streaming)
+
+    public func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let ctx = lock.withLock({ taskContexts[dataTask.taskIdentifier] }) else {
+            completionHandler(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            if !ctx.loadingRequest.isCancelled {
+                ctx.loadingRequest.finishLoading(with: DownloadError.httpStatus(code))
+            }
+            completionHandler(.cancel)
+            return
+        }
+
+        ctx.statusCode = http.statusCode
+        ctx.contentType = http.value(forHTTPHeaderField: "Content-Type")
+        ctx.totalLength = Self.parseTotalLength(from: http)
+        ctx.isFullFileResponse = (http.statusCode == 200)
+        ctx.streamCursor = http.statusCode == 206 ? Self.parseRangeStart(from: http) ?? ctx.requestedOffset : 0
+
+        let isHLS = URLSessionFileDownloadTransport.isHLSContentType(ctx.contentType)
+            || URLSessionFileDownloadTransport.isHLSURL(ctx.upstreamURL)
+
+        if isHLS || ctx.totalLength == nil {
+            bypassCache()
+        }
+
+        if let infoReq = ctx.loadingRequest.contentInformationRequest {
+            let supportsRange = (http.statusCode == 206) || (http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() == "bytes")
+            infoReq.isByteRangeAccessSupported = supportsRange && (ctx.totalLength != nil)
+            // Never set a truncated 2-byte contentLength when server omits Content-Length
+            if let total = ctx.totalLength {
+                infoReq.contentLength = total
+            }
+            infoReq.contentType = Self.utiString(from: ctx.contentType, url: ctx.upstreamURL)
+        }
+
+        completionHandler(.allow)
+    }
+
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let ctx = lock.withLock({ taskContexts[dataTask.taskIdentifier] }) else { return }
+        let chunkOffset = ctx.streamCursor
+        ctx.streamCursor += Int64(data.count)
+
+        if !ctx.loadingRequest.isCancelled {
+            if ctx.isFullFileResponse && ctx.requestedOffset > 0 {
+                if let slice = Self.sliceBytesForDelivery(
+                    chunk: data,
+                    streamOffsetBeforeChunk: chunkOffset,
+                    requestedOffset: ctx.requestedOffset,
+                    requestedLength: ctx.requestedLength,
+                    requestsAllToEnd: ctx.requestsAllToEnd
+                ) {
+                    ctx.loadingRequest.dataRequest?.respond(with: slice)
+                }
+            } else {
+                ctx.loadingRequest.dataRequest?.respond(with: data)
+            }
+        }
+
+        if ctx.upstreamURL == originalURL {
+            writeChunkToDiskCache(
+                data: data,
+                offset: chunkOffset,
+                totalLength: ctx.totalLength,
+                contentType: ctx.contentType
+            )
+        }
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let ctx = lock.withLock { () -> TaskContext? in
+            let removed = taskContexts.removeValue(forKey: task.taskIdentifier)
+            if let req = removed?.loadingRequest {
+                tasksByRequestId.removeValue(forKey: ObjectIdentifier(req))
+            }
+            return removed
+        }
+        guard let ctx, !ctx.loadingRequest.isCancelled else { return }
+        if let error {
+            ctx.loadingRequest.finishLoading(with: error)
+        } else {
+            ctx.loadingRequest.finishLoading()
+        }
+    }
+
+    // MARK: - Disk-Backed Progressive Cache
+
+    private func bypassCache() {
+        lock.withLock {
+            cacheBypassed = true
+            try? tempCacheHandle?.close()
+            tempCacheHandle = nil
+            if let tmp = tempCacheFileURL {
+                try? FileManager.default.removeItem(at: tmp)
+                tempCacheFileURL = nil
+            }
+        }
+    }
+
+    private func cleanupTempCacheFile() {
+        lock.withLock {
+            try? tempCacheHandle?.close()
+            tempCacheHandle = nil
+            if let tmp = tempCacheFileURL {
+                try? FileManager.default.removeItem(at: tmp)
+                tempCacheFileURL = nil
+            }
+        }
+    }
+
+    private func writeChunkToDiskCache(
         data: Data,
         offset: Int64,
-        requestedLength: Int,
         totalLength: Int64?,
         contentType: String?
     ) {
-        let readyToPersist: (Data, String?)? = lock.withLock {
+        let readyToPersist: (URL, Int64, String?)? = lock.withLock {
             guard !cacheBypassed, !didPersistCache else { return nil }
             if URLSessionFileDownloadTransport.isHLSContentType(contentType) {
                 cacheBypassed = true
-                fullBuffer = nil
                 return nil
             }
             guard let total = totalLength, total > 0, total <= cacheManager.maxBytes else {
-                // Chunked stream without Content-Length or larger than cache cap -> bypass caching
                 cacheBypassed = true
-                fullBuffer = nil
                 return nil
             }
+            guard offset >= 0, offset + Int64(data.count) <= total else { return nil }
 
             if expectedTotalLength == nil {
                 expectedTotalLength = total
                 detectedContentType = contentType
-                fullBuffer = Data(count: Int(total))
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("sc-part-\(UUID().uuidString).tmp")
+                FileManager.default.createFile(atPath: tmp.path, contents: nil)
+                guard let handle = try? FileHandle(forWritingTo: tmp) else {
+                    cacheBypassed = true
+                    return nil
+                }
+                tempCacheFileURL = tmp
+                tempCacheHandle = handle
             }
 
-            guard expectedTotalLength == total,
-                  offset >= 0,
-                  offset + Int64(data.count) <= total,
-                  var buf = fullBuffer else {
+            guard expectedTotalLength == total, let handle = tempCacheHandle else { return nil }
+            do {
+                try handle.seek(toOffset: UInt64(offset))
+                try handle.write(contentsOf: data)
+            } catch {
+                cacheBypassed = true
                 return nil
             }
-
-            let startIdx = Int(offset)
-            buf.replaceSubrange(startIdx..<(startIdx + data.count), with: data)
-            fullBuffer = buf
 
             receivedRanges.append(offset..<(offset + Int64(data.count)))
             receivedRanges = Self.mergeRanges(receivedRanges)
 
             if receivedRanges.count == 1,
                receivedRanges[0].lowerBound == 0,
-               receivedRanges[0].upperBound == total {
+               receivedRanges[0].upperBound == total,
+               let tmp = tempCacheFileURL {
+                try? handle.close()
+                tempCacheHandle = nil
+                tempCacheFileURL = nil
                 didPersistCache = true
-                let finalData = buf
-                fullBuffer = nil
-                return (finalData, detectedContentType)
+                return (tmp, total, detectedContentType)
             }
             return nil
         }
 
-        if let (finalData, ctype) = readyToPersist {
-            let ext = originalURL.pathExtension.isEmpty ? (quality >= .flac ? "flac" : "mp3") : originalURL.pathExtension
-            try? cacheManager.storeComplete(
-                data: finalData,
-                forKey: cacheKey,
-                fileExtension: ext,
-                contentType: ctype,
-                quality: quality,
-                resolverId: resolverId
-            )
+        if let (tmpURL, total, ctype) = readyToPersist {
+            let ext = DownloadManager.inferExtension(url: originalURL, contentType: ctype, quality: quality)
+            do {
+                try cacheManager.storeCompleteFile(
+                    from: tmpURL,
+                    byteSize: total,
+                    forKey: cacheKey,
+                    fileExtension: ext,
+                    contentType: ctype,
+                    quality: quality
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: tmpURL)
+            }
         }
     }
 
@@ -380,7 +589,7 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
         if let contentRange = response.value(forHTTPHeaderField: "Content-Range"),
            let slash = contentRange.lastIndex(of: "/") {
             let totalStr = String(contentRange[contentRange.index(after: slash)...]).trimmingCharacters(in: .whitespaces)
-            if let total = Int64(totalStr), total > 0 {
+            if totalStr != "*", let total = Int64(totalStr), total > 0 {
                 return total
             }
         }
@@ -390,6 +599,16 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
             return len
         }
         return nil
+    }
+
+    private static func parseRangeStart(from response: HTTPURLResponse) -> Int64? {
+        guard let contentRange = response.value(forHTTPHeaderField: "Content-Range"),
+              let bytesRange = contentRange.range(of: "bytes "),
+              let dash = contentRange.firstIndex(of: "-"),
+              bytesRange.upperBound < dash else {
+            return nil
+        }
+        return Int64(contentRange[bytesRange.upperBound..<dash].trimmingCharacters(in: .whitespaces))
     }
 
     private static func utiString(from mimeType: String?, url: URL) -> String {

@@ -199,15 +199,22 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
         }
     }
 
+    private func nonEmpty(_ value: JSONValue?) -> String? {
+        guard let str = value?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty else {
+            return nil
+        }
+        return str
+    }
+
     private func parseTrack(from value: JSONValue) -> Track? {
         guard case .object(let raw) = value else { return nil }
-        let id = raw["id"]?.stringValue ?? raw["songmid"]?.stringValue ?? UUID().uuidString
-        let title = raw["title"]?.stringValue ?? raw["name"]?.stringValue ?? "未知曲目"
-        let artist = raw["artist"]?.stringValue ?? raw["singer"]?.stringValue ?? "未知歌手"
-        let album = raw["album"]?.stringValue
-        let artwork = raw["artwork"]?.stringValue.flatMap(URL.init(string:))
+        let id = nonEmpty(raw["id"]) ?? nonEmpty(raw["songmid"]) ?? nonEmpty(raw["hash"]) ?? UUID().uuidString
+        let title = nonEmpty(raw["title"]) ?? nonEmpty(raw["name"]) ?? "未知曲目"
+        let artist = nonEmpty(raw["artist"]) ?? nonEmpty(raw["singer"]) ?? "未知歌手"
+        let album = nonEmpty(raw["album"])
+        let artwork = nonEmpty(raw["artwork"]).flatMap(URL.init(string:))
         let duration = raw["duration"]?.doubleValue
-        let rawPlatform = raw["platform"]?.stringValue ?? metadata.platformName ?? metadata.name
+        let rawPlatform = nonEmpty(raw["platform"]) ?? metadata.platformName ?? metadata.name
         return Track(
             id: id,
             sourceId: sourceId,
@@ -224,14 +231,14 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
 
     private func parseRemotePlaylist(from value: JSONValue) -> RemotePlaylist? {
         guard case .object(let raw) = value else { return nil }
-        guard let id = raw["id"]?.stringValue, !id.isEmpty else { return nil }
-        let title = raw["title"]?.stringValue ?? raw["name"]?.stringValue ?? "未知歌单"
-        let artist = raw["artist"]?.stringValue ?? raw["author"]?.stringValue
-        let artwork = (raw["artwork"]?.stringValue ?? raw["coverImg"]?.stringValue).flatMap(URL.init(string:))
+        guard let id = nonEmpty(raw["id"]) else { return nil }
+        let title = nonEmpty(raw["title"]) ?? nonEmpty(raw["name"]) ?? "未知歌单"
+        let artist = nonEmpty(raw["artist"]) ?? nonEmpty(raw["author"])
+        let artwork = (nonEmpty(raw["artwork"]) ?? nonEmpty(raw["coverImg"])).flatMap(URL.init(string:))
         let playCount = raw["playCount"]?.doubleValue.map(Int.init)
         let worksNum = raw["worksNum"]?.doubleValue.map(Int.init)
-        let desc = raw["description"]?.stringValue
-        let rawPlatform = raw["platform"]?.stringValue ?? metadata.platformName ?? metadata.name
+        let desc = nonEmpty(raw["description"])
+        let rawPlatform = nonEmpty(raw["platform"]) ?? metadata.platformName ?? metadata.name
         return RemotePlaylist(
             id: id,
             sourceId: sourceId,

@@ -13,6 +13,7 @@ final class AppEnvironment {
     let downloadManager: DownloadManager
     let playerService: AudioPlayerService
 
+    static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
     private var hasBootstrapped = false
 
     init() {
@@ -46,7 +47,9 @@ final class AppEnvironment {
             secretStore: KeychainSecretStore(),
             httpClient: URLSessionHTTPBridgeClient()
         )
-        let cacheManager = StreamCacheManager(directory: streamCacheDir)
+        let savedCap = Int64(UserDefaults.standard.integer(forKey: Self.streamCacheCapKey))
+        let initialCacheBytes: Int64 = savedCap > 0 ? savedCap : 1_073_741_824
+        let cacheManager = StreamCacheManager(directory: streamCacheDir, maxBytes: initialCacheBytes)
         let dlManager = DownloadManager(
             modelContext: modelContainer.mainContext,
             downloadsDirectory: downloadsDir,

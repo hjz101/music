@@ -118,6 +118,12 @@ struct NowPlayingView: View {
                             .foregroundStyle(.red)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if let track, case .failed(let dlError) = env.downloadManager.taskStatus(for: track) {
+                        Text("下载失败：\(dlError)")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .padding(.horizontal)
 
