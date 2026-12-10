@@ -1,0 +1,574 @@
+import AVFoundation
+import Foundation
+import Observation
+import SwiftData
+
+public enum LocalLibraryError: Error, LocalizedError, Equatable, Sendable {
+    case unsupportedAudioFormat
+    case bookmarkStale
+    case downloadingFromICloud
+    case fileUnavailable
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedAudioFormat:
+            return "不支持的本地音频格式"
+        case .bookmarkStale:
+            return "本地文件授权已失效，请重新导入"
+        case .downloadingFromICloud:
+            return "正在从 iCloud 下载音频文件，请稍后重试"
+        case .fileUnavailable:
+            return "本地音频文件不可用或已被移动"
+        }
+    }
+}
+
+public struct LocalAudioMetadata: Equatable, Sendable {
+    public let title: String
+    public let artist: String
+    public let album: String?
+    public let duration: TimeInterval?
+    public let artworkData: Data?
+
+    public init(
+        title: String,
+        artist: String,
+        album: String? = nil,
+        duration: TimeInterval? = nil,
+        artworkData: Data? = nil
+    ) {
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.duration = duration
+        self.artworkData = artworkData
+    }
+}
+
+public protocol AudioMetadataReader: Sendable {
+    func readMetadata(from url: URL) async -> LocalAudioMetadata
+}
+
+public final class AVFoundationMetadataReader: AudioMetadataReader {
+    public init() {}
+
+    public func readMetadata(from url: URL) async -> LocalAudioMetadata {
+        let fallbackTitle = url.deletingPathExtension().lastPathComponent
+        let asset = AVURLAsset(url: url)
+
+        var title = fallbackTitle
+        var artist = "未知歌手"
+        var album: String?
+        var artworkData: Data?
+        var duration: TimeInterval?
+
+        if let cmDuration = try? await asset.load(.duration), cmDuration.isNumeric {
+            let seconds = cmDuration.seconds
+            if seconds.isFinite, seconds > 0 {
+                duration = seconds
+            }
+        }
+
+        if let items = try? await asset.load(.commonMetadata) {
+            for item in items {
+                guard let key = item.commonKey else { continue }
+                switch key {
+                case .commonKeyTitle:
+                    if let value = try? await item.load(.stringValue),
+                       !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        title = value
+                    }
+                case .commonKeyArtist:
+                    if let value = try? await item.load(.stringValue),
+                       !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        artist = value
+                    }
+                case .commonKeyAlbumName:
+                    if let value = try? await item.load(.stringValue),
+                       !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        album = value
+                    }
+                case .commonKeyArtwork:
+                    if artworkData == nil, let data = try? await item.load(.dataValue), !data.isEmpty {
+                        artworkData = data
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        return LocalAudioMetadata(
+            title: title,
+            artist: artist,
+            album: album,
+            duration: duration,
+            artworkData: artworkData
+        )
+    }
+}
+
+public protocol UbiquitousFileChecker: Sendable {
+    /// Returns `true` when the file is locally readable; triggers an iCloud download and returns `false` when evicted.
+    func ensureLocalOrTriggerDownload(url: URL) throws -> Bool
+}
+
+public final class FileManagerUbiquitousChecker: UbiquitousFileChecker {
+    public init() {}
+
+    public func ensureLocalOrTriggerDownload(url: URL) throws -> Bool {
+        let values = try url.resourceValues(forKeys: [
+            .isUbiquitousItemKey,
+            .ubiquitousItemDownloadingStatusKey
+        ])
+        guard values.isUbiquitousItem == true else {
+            return true
+        }
+        if values.ubiquitousItemDownloadingStatus == .notDownloaded {
+            try FileManager.default.startDownloadingUbiquitousItem(at: url)
+            return false
+        }
+        return true
+    }
+}
+
+/// Holds security-scoped access for the active local URL so deallocation always releases it.
+private final class SecurityScopeHolder: @unchecked Sendable {
+    private var activeURL: URL?
+
+    func replace(with newURL: URL?) {
+        if activeURL == newURL { return }
+        if let old = activeURL {
+            old.stopAccessingSecurityScopedResource()
+        }
+        activeURL = newURL
+    }
+
+    deinit {
+        if let old = activeURL {
+            old.stopAccessingSecurityScopedResource()
+        }
+    }
+}
+
+@Observable
+@MainActor
+public final class LocalLibraryManager {
+    public static let supportedExtensions: Set<String> = [
+        "mp3", "m4a", "aac", "flac", "alac", "wav", "aiff", "aif"
+    ]
+
+    public private(set) var singleTracks: [Track] = []
+    public private(set) var folders: [LocalFolderRecord] = []
+    public private(set) var folderTracksById: [String: [Track]] = [:]
+
+    private let modelContext: ModelContext
+    private let artworkDirectory: URL
+    private let metadataReader: AudioMetadataReader
+    private let ubiquitousChecker: UbiquitousFileChecker
+    private let scopeHolder = SecurityScopeHolder()
+    private var trackRecordsById: [String: LocalTrackRecord] = [:]
+
+    public init(
+        modelContext: ModelContext,
+        artworkDirectory: URL,
+        metadataReader: AudioMetadataReader = AVFoundationMetadataReader(),
+        ubiquitousChecker: UbiquitousFileChecker = FileManagerUbiquitousChecker()
+    ) {
+        self.modelContext = modelContext
+        self.artworkDirectory = artworkDirectory
+        self.metadataReader = metadataReader
+        self.ubiquitousChecker = ubiquitousChecker
+
+        try? FileManager.default.createDirectory(at: artworkDirectory, withIntermediateDirectories: true)
+        reloadRecords()
+    }
+
+    public func importFile(url: URL) async throws -> Track {
+        let ext = url.pathExtension.lowercased()
+        guard Self.supportedExtensions.contains(ext) else {
+            throw LocalLibraryError.unsupportedAudioFormat
+        }
+
+        let didStart = url.startAccessingSecurityScopedResource()
+        defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+
+        let bookmark = try Self.makeBookmark(for: url)
+        let metadata = await metadataReader.readMetadata(from: url)
+
+        let trackId = UUID().uuidString
+        var artworkFileName: String?
+        if let artData = metadata.artworkData, !artData.isEmpty {
+            let fileName = "\(trackId).img"
+            let dest = artworkDirectory.appendingPathComponent(fileName)
+            try FileManager.default.createDirectory(at: artworkDirectory, withIntermediateDirectories: true)
+            try artData.write(to: dest, options: .atomic)
+            artworkFileName = fileName
+        }
+
+        let record = LocalTrackRecord(
+            trackId: trackId,
+            bookmarkData: bookmark,
+            title: metadata.title,
+            artist: metadata.artist,
+            album: metadata.album,
+            duration: metadata.duration,
+            artworkFileName: artworkFileName
+        )
+        modelContext.insert(record)
+        do {
+            try modelContext.save()
+        } catch {
+            if let fileName = artworkFileName {
+                try? FileManager.default.removeItem(at: artworkDirectory.appendingPathComponent(fileName))
+            }
+            throw error
+        }
+
+        reloadRecords()
+        return makeTrack(from: record)
+    }
+
+    public func importFolder(url: URL) async throws -> LocalFolderRecord {
+        let didStart = url.startAccessingSecurityScopedResource()
+        defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
+        guard values?.isDirectory == true else {
+            throw LocalLibraryError.fileUnavailable
+        }
+
+        let bookmark = try Self.makeBookmark(for: url)
+        let folderName = url.lastPathComponent.isEmpty ? "本地文件夹" : url.lastPathComponent
+        let record = LocalFolderRecord(
+            name: folderName,
+            bookmarkData: bookmark,
+            lastScannedAt: Date()
+        )
+        modelContext.insert(record)
+        try modelContext.save()
+
+        reloadRecords()
+        let scanned = await scanFolderRecursive(folderId: record.folderId, rootURL: url)
+        folderTracksById[record.folderId] = scanned
+        return record
+    }
+
+    public func refreshFolders() async {
+        reloadRecords()
+        for folder in folders {
+            guard let resolved = try? Self.resolveBookmark(folder.bookmarkData) else {
+                continue
+            }
+            let didStart = resolved.url.startAccessingSecurityScopedResource()
+            defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
+
+            if resolved.isStale, let refreshed = try? Self.makeBookmark(for: resolved.url) {
+                folder.bookmarkData = refreshed
+            }
+            folder.lastScannedAt = Date()
+            folderTracksById[folder.folderId] = await scanFolderRecursive(
+                folderId: folder.folderId,
+                rootURL: resolved.url
+            )
+        }
+        try? modelContext.save()
+    }
+
+    public func browseFolder(folderId: String, subpath: String?) async throws -> [BrowseItem] {
+        guard let folder = folders.first(where: { $0.folderId == folderId }) else {
+            throw LocalLibraryError.fileUnavailable
+        }
+        let resolved: (url: URL, isStale: Bool)
+        do {
+            resolved = try Self.resolveBookmark(folder.bookmarkData)
+        } catch {
+            throw LocalLibraryError.bookmarkStale
+        }
+
+        let didStart = resolved.url.startAccessingSecurityScopedResource()
+        defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
+
+        let targetDir = try Self.safeDescendantURL(root: resolved.url, relativePath: subpath)
+        let children: [URL]
+        do {
+            children = try FileManager.default.contentsOfDirectory(
+                at: targetDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+        } catch {
+            throw LocalLibraryError.fileUnavailable
+        }
+
+        var directories: [BrowseItem] = []
+        var tracks: [BrowseItem] = []
+
+        for child in children.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
+            let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let relPath = Self.relativePath(of: child, from: resolved.url)
+            if isDir {
+                directories.append(.directory(id: "\(folderId)::\(relPath)", name: child.lastPathComponent, path: relPath))
+            } else if Self.supportedExtensions.contains(child.pathExtension.lowercased()) {
+                let metadata = await metadataReader.readMetadata(from: child)
+                let track = makeFolderTrack(
+                    folderId: folderId,
+                    relativePath: relPath,
+                    metadata: metadata
+                )
+                tracks.append(.track(track))
+            }
+        }
+
+        return directories + tracks
+    }
+
+    public func resolveLocalMediaSource(for track: Track) throws -> ResolvedMediaSource {
+        guard track.sourceKind == .local else {
+            throw LocalLibraryError.fileUnavailable
+        }
+
+        if let record = trackRecordsById[track.id] {
+            let resolved: (url: URL, isStale: Bool)
+            do {
+                resolved = try Self.resolveBookmark(record.bookmarkData)
+            } catch {
+                throw LocalLibraryError.bookmarkStale
+            }
+
+            let didStart = resolved.url.startAccessingSecurityScopedResource()
+            do {
+                if resolved.isStale, let refreshed = try? Self.makeBookmark(for: resolved.url) {
+                    record.bookmarkData = refreshed
+                    try? modelContext.save()
+                }
+                let isLocal = try ubiquitousChecker.ensureLocalOrTriggerDownload(url: resolved.url)
+                guard isLocal else {
+                    if didStart { resolved.url.stopAccessingSecurityScopedResource() }
+                    throw LocalLibraryError.downloadingFromICloud
+                }
+                guard FileManager.default.fileExists(atPath: resolved.url.path) else {
+                    if didStart { resolved.url.stopAccessingSecurityScopedResource() }
+                    throw LocalLibraryError.fileUnavailable
+                }
+                scopeHolder.replace(with: didStart ? resolved.url : nil)
+                return ResolvedMediaSource(
+                    url: resolved.url,
+                    headers: [:],
+                    quality: Self.inferredQuality(for: resolved.url),
+                    isLocalFile: true,
+                    resolverId: "local"
+                )
+            } catch let error as LocalLibraryError {
+                throw error
+            } catch {
+                if didStart { resolved.url.stopAccessingSecurityScopedResource() }
+                throw LocalLibraryError.fileUnavailable
+            }
+        }
+
+        if let folderId = track.rawPayload?["folderId"]?.stringValue,
+           let relPath = track.rawPayload?["relativePath"]?.stringValue,
+           let folder = folders.first(where: { $0.folderId == folderId }) {
+            let resolvedFolder: (url: URL, isStale: Bool)
+            do {
+                resolvedFolder = try Self.resolveBookmark(folder.bookmarkData)
+            } catch {
+                throw LocalLibraryError.bookmarkStale
+            }
+
+            let didStart = resolvedFolder.url.startAccessingSecurityScopedResource()
+            do {
+                let fileURL = try Self.safeDescendantURL(root: resolvedFolder.url, relativePath: relPath)
+                let isLocal = try ubiquitousChecker.ensureLocalOrTriggerDownload(url: fileURL)
+                guard isLocal else {
+                    if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
+                    throw LocalLibraryError.downloadingFromICloud
+                }
+                guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                    if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
+                    throw LocalLibraryError.fileUnavailable
+                }
+                scopeHolder.replace(with: didStart ? resolvedFolder.url : nil)
+                return ResolvedMediaSource(
+                    url: fileURL,
+                    headers: [:],
+                    quality: Self.inferredQuality(for: fileURL),
+                    isLocalFile: true,
+                    resolverId: "local"
+                )
+            } catch let error as LocalLibraryError {
+                throw error
+            } catch {
+                if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
+                throw LocalLibraryError.fileUnavailable
+            }
+        }
+
+        throw LocalLibraryError.fileUnavailable
+    }
+
+    public func removeTrack(id: String) throws {
+        guard let record = trackRecordsById[id] else { return }
+        if let fileName = record.artworkFileName {
+            try? FileManager.default.removeItem(at: artworkDirectory.appendingPathComponent(fileName))
+        }
+        modelContext.delete(record)
+        try modelContext.save()
+        reloadRecords()
+    }
+
+    public func removeFolder(id: String) throws {
+        guard let folder = folders.first(where: { $0.folderId == id }) else { return }
+        modelContext.delete(folder)
+        try modelContext.save()
+        folderTracksById.removeValue(forKey: id)
+        reloadRecords()
+    }
+
+    public func releaseActiveScopedAccess() {
+        scopeHolder.replace(with: nil)
+    }
+
+    // MARK: - Private
+
+    private func reloadRecords() {
+        let trackDesc = FetchDescriptor<LocalTrackRecord>(
+            sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
+        )
+        let fetchedTracks = (try? modelContext.fetch(trackDesc)) ?? []
+        trackRecordsById = Dictionary(uniqueKeysWithValues: fetchedTracks.map { ($0.trackId, $0) })
+        singleTracks = fetchedTracks.map { makeTrack(from: $0) }
+
+        let folderDesc = FetchDescriptor<LocalFolderRecord>(
+            sortBy: [SortDescriptor(\.name, order: .forward)]
+        )
+        folders = (try? modelContext.fetch(folderDesc)) ?? []
+    }
+
+    private func makeTrack(from record: LocalTrackRecord) -> Track {
+        let artURL: URL? = record.artworkFileName.map { artworkDirectory.appendingPathComponent($0) }
+        return Track(
+            id: record.trackId,
+            sourceId: "local.single",
+            sourceKind: .local,
+            platformCode: nil,
+            title: record.title,
+            artist: record.artist,
+            album: record.album,
+            artworkURL: artURL,
+            duration: record.duration,
+            rawPayload: ["localKind": .string("single")]
+        )
+    }
+
+    private func makeFolderTrack(
+        folderId: String,
+        relativePath: String,
+        metadata: LocalAudioMetadata
+    ) -> Track {
+        Track(
+            id: "\(folderId)::\(relativePath)",
+            sourceId: "local.folder.\(folderId)",
+            sourceKind: .local,
+            platformCode: nil,
+            title: metadata.title,
+            artist: metadata.artist,
+            album: metadata.album,
+            artworkURL: nil,
+            duration: metadata.duration,
+            rawPayload: [
+                "localKind": .string("folder"),
+                "folderId": .string(folderId),
+                "relativePath": .string(relativePath)
+            ]
+        )
+    }
+
+    private func scanFolderRecursive(folderId: String, rootURL: URL) async -> [Track] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: rootURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        var audioURLs: [URL] = []
+        while let element = enumerator.nextObject() as? URL {
+            let isDir = (try? element.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if !isDir, Self.supportedExtensions.contains(element.pathExtension.lowercased()) {
+                audioURLs.append(element)
+            }
+        }
+        audioURLs.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+
+        var results: [Track] = []
+        for fileURL in audioURLs {
+            let metadata = await metadataReader.readMetadata(from: fileURL)
+            let relPath = Self.relativePath(of: fileURL, from: rootURL)
+            results.append(makeFolderTrack(folderId: folderId, relativePath: relPath, metadata: metadata))
+        }
+        return results
+    }
+
+    private static func makeBookmark(for url: URL) throws -> Data {
+        #if os(iOS)
+        return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        #else
+        return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        #endif
+    }
+
+    private static func resolveBookmark(_ data: Data) throws -> (url: URL, isStale: Bool) {
+        var isStale = false
+        let url = try URL(
+            resolvingBookmarkData: data,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        )
+        return (url, isStale)
+    }
+
+    private static func safeDescendantURL(root: URL, relativePath: String?) throws -> URL {
+        let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath()
+        guard let raw = relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, raw != "/" else {
+            return canonicalRoot
+        }
+        let segments = raw.split(separator: "/").map(String.init)
+        if segments.contains("..") || segments.contains(".") {
+            throw LocalLibraryError.fileUnavailable
+        }
+        var target = canonicalRoot
+        for segment in segments {
+            target.appendPathComponent(segment)
+        }
+        let canonicalTarget = target.standardizedFileURL.resolvingSymlinksInPath()
+        let rootPrefix = canonicalRoot.path.hasSuffix("/") ? canonicalRoot.path : canonicalRoot.path + "/"
+        guard canonicalTarget.path == canonicalRoot.path || canonicalTarget.path.hasPrefix(rootPrefix) else {
+            throw LocalLibraryError.fileUnavailable
+        }
+        return canonicalTarget
+    }
+
+    private static func relativePath(of child: URL, from root: URL) -> String {
+        let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
+        let childPath = child.standardizedFileURL.resolvingSymlinksInPath().path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        if childPath.hasPrefix(prefix) {
+            return String(childPath.dropFirst(prefix.count))
+        }
+        return child.lastPathComponent
+    }
+
+    private static func inferredQuality(for url: URL) -> AudioQuality {
+        switch url.pathExtension.lowercased() {
+        case "flac", "alac", "wav", "aiff", "aif":
+            return .flac
+        default:
+            return .q320k
+        }
+    }
+}

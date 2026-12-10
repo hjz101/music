@@ -1,0 +1,171 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import MusicCore
+
+private struct StubMetadataReader: AudioMetadataReader {
+    let artworkData: Data?
+    func readMetadata(from url: URL) async -> LocalAudioMetadata {
+        LocalAudioMetadata(
+            title: url.deletingPathExtension().lastPathComponent,
+            artist: "Local Artist",
+            album: "Local Album",
+            duration: 180,
+            artworkData: artworkData
+        )
+    }
+}
+
+private struct StubUbiquitousChecker: UbiquitousFileChecker {
+    let evictedFilenames: Set<String>
+    func ensureLocalOrTriggerDownload(url: URL) throws -> Bool {
+        !evictedFilenames.contains(url.lastPathComponent)
+    }
+}
+
+@MainActor
+private func makeLocalContainer() throws -> ModelContainer {
+    try ModelContainer(
+        for: LocalTrackRecord.self, LocalFolderRecord.self,
+        configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+    )
+}
+
+@Suite("LocalLibraryManager")
+struct LocalLibraryTests {
+    @Test @MainActor func importsSingleAudioFileExtractsMetadataAndRejectsNonAudio() async throws {
+        let container = try makeLocalContainer()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("loc-single-\(UUID().uuidString)")
+        let artDir = root.appendingPathComponent("art")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let flacURL = root.appendingPathComponent("晴天.flac")
+        let txtURL = root.appendingPathComponent("notes.txt")
+        try Data("FAKE_FLAC".utf8).write(to: flacURL)
+        try Data("hello".utf8).write(to: txtURL)
+
+        let manager = LocalLibraryManager(
+            modelContext: container.mainContext,
+            artworkDirectory: artDir,
+            metadataReader: StubMetadataReader(artworkData: Data("JPEGDATA".utf8)),
+            ubiquitousChecker: StubUbiquitousChecker(evictedFilenames: [])
+        )
+
+        let track = try await manager.importFile(url: flacURL)
+        #expect(track.sourceKind == .local)
+        #expect(track.title == "晴天")
+        #expect(track.artist == "Local Artist")
+        #expect(track.artworkURL != nil)
+        #expect(FileManager.default.fileExists(atPath: track.artworkURL!.path))
+
+        let resolved = try manager.resolveLocalMediaSource(for: track)
+        #expect(resolved.isLocalFile == true)
+        #expect(resolved.url.lastPathComponent == "晴天.flac")
+
+        await #expect(throws: LocalLibraryError.unsupportedAudioFormat) {
+            _ = try await manager.importFile(url: txtURL)
+        }
+    }
+
+    @Test @MainActor func liveFolderReflectsAddedAndDeletedFilesAndBrowsesSubdirectories() async throws {
+        let container = try makeLocalContainer()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("loc-folder-\(UUID().uuidString)")
+        let folder = root.appendingPathComponent("MyMusic")
+        let sub = folder.appendingPathComponent("Albums")
+        let artDir = root.appendingPathComponent("art")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let aFlac = folder.appendingPathComponent("a.flac")
+        let bMp3 = sub.appendingPathComponent("b.mp3")
+        let ignored = folder.appendingPathComponent("readme.md")
+        try Data("A".utf8).write(to: aFlac)
+        try Data("B".utf8).write(to: bMp3)
+        try Data("MD".utf8).write(to: ignored)
+
+        let manager = LocalLibraryManager(
+            modelContext: container.mainContext,
+            artworkDirectory: artDir,
+            metadataReader: StubMetadataReader(artworkData: nil),
+            ubiquitousChecker: StubUbiquitousChecker(evictedFilenames: [])
+        )
+
+        let folderRec = try await manager.importFolder(url: folder)
+        #expect(folderRec.name == "MyMusic")
+
+        let rootItems = try await manager.browseFolder(folderId: folderRec.folderId, subpath: nil)
+        let dirNames = rootItems.compactMap { item -> String? in
+            if case .directory(_, let name, _) = item { return name }
+            return nil
+        }
+        let trackTitles = rootItems.compactMap { item -> String? in
+            if case .track(let t) = item { return t.title }
+            return nil
+        }
+        #expect(dirNames == ["Albums"])
+        #expect(trackTitles == ["a"])
+
+        let subItems = try await manager.browseFolder(folderId: folderRec.folderId, subpath: "Albums")
+        #expect(subItems.count == 1)
+
+        // Live mutation on disk: delete a.flac, add c.m4a
+        try FileManager.default.removeItem(at: aFlac)
+        try Data("C".utf8).write(to: folder.appendingPathComponent("c.m4a"))
+        await manager.refreshFolders()
+
+        let refreshedTitles = (manager.folderTracksById[folderRec.folderId] ?? []).map(\.title).sorted()
+        #expect(refreshedTitles == ["b", "c"])
+    }
+
+    @Test @MainActor func evictedICloudFileTriggersDownloadAndThrowsDownloadingStatus() async throws {
+        let container = try makeLocalContainer()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("loc-icloud-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cloudFile = root.appendingPathComponent("evicted.flac")
+        try Data("".utf8).write(to: cloudFile)
+
+        let manager = LocalLibraryManager(
+            modelContext: container.mainContext,
+            artworkDirectory: root.appendingPathComponent("art"),
+            metadataReader: StubMetadataReader(artworkData: nil),
+            ubiquitousChecker: StubUbiquitousChecker(evictedFilenames: ["evicted.flac"])
+        )
+        let track = try await manager.importFile(url: cloudFile)
+
+        #expect(throws: LocalLibraryError.downloadingFromICloud) {
+            _ = try manager.resolveLocalMediaSource(for: track)
+        }
+    }
+
+    @Test @MainActor func removeTrackAndFolderDeletesRecordsAndCleansArtwork() async throws {
+        let container = try makeLocalContainer()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("loc-rm-\(UUID().uuidString)")
+        let artDir = root.appendingPathComponent("art")
+        let folder = root.appendingPathComponent("Dir")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let f1 = root.appendingPathComponent("song.mp3")
+        try Data("MP3".utf8).write(to: f1)
+
+        let manager = LocalLibraryManager(
+            modelContext: container.mainContext,
+            artworkDirectory: artDir,
+            metadataReader: StubMetadataReader(artworkData: Data("IMG".utf8)),
+            ubiquitousChecker: StubUbiquitousChecker(evictedFilenames: [])
+        )
+        let track = try await manager.importFile(url: f1)
+        let folderRec = try await manager.importFolder(url: folder)
+        let artPath = try #require(track.artworkURL?.path)
+
+        try manager.removeTrack(id: track.id)
+        #expect(manager.singleTracks.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: artPath))
+
+        try manager.removeFolder(id: folderRec.folderId)
+        #expect(manager.folders.isEmpty)
+    }
+}
