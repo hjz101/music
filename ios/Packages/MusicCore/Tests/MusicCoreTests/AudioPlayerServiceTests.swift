@@ -1,0 +1,200 @@
+import Foundation
+import Testing
+@testable import MusicCore
+
+@MainActor
+private final class MockAudioPlayerBackend: AudioPlayerBackend {
+    var onTimeUpdate: (@MainActor (TimeInterval) -> Void)?
+    var onDurationUpdate: (@MainActor (TimeInterval) -> Void)?
+    var onDidPlayToEnd: (@MainActor () -> Void)?
+    var onPlaybackFailed: (@MainActor (String) -> Void)?
+    var onRemoteCommand: (@MainActor (RemotePlaybackCommand) -> Void)?
+
+    var loadedSources: [ResolvedMediaSource] = []
+    var isPlaying = false
+    var seekedTimes: [TimeInterval] = []
+    var lastNowPlayingTrack: Track?
+
+    func load(source: ResolvedMediaSource) {
+        loadedSources.append(source)
+    }
+
+    func play() { isPlaying = true }
+    func pause() { isPlaying = false }
+    func seek(to time: TimeInterval) { seekedTimes.append(time) }
+
+    func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float) {
+        lastNowPlayingTrack = track
+    }
+}
+
+private struct DelayedResolver: MediaURLResolver {
+    let resolverId: String
+    let displayName: String = "Delayed"
+    let supportedQualitiesByPlatform: [PlatformCode: [AudioQuality]] = [.tx: [.q128k, .q320k, .flac]]
+    let handler: @Sendable (Track, AudioQuality) async throws -> ResolvedMediaSource
+
+    func resolveURL(platform: PlatformCode, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+        try await handler(track, quality)
+    }
+}
+
+private func makeTrack(_ id: String) -> Track {
+    Track(id: id, sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "Song \(id)", artist: "Artist")
+}
+
+@Suite("AudioPlayerService")
+struct AudioPlayerServiceTests {
+    @Test @MainActor func playTracksResolvesForwardsHeadersAndStartsPlayback() async throws {
+        let backend = MockAudioPlayerBackend()
+        let resolver = DelayedResolver(resolverId: "lx-1") { track, q in
+            ResolvedMediaSource(
+                url: URL(string: "https://cdn.test/\(track.id).flac")!,
+                headers: ["Referer": "https://ref.test", "User-Agent": "MusicApp"],
+                quality: q,
+                resolverId: "lx-1"
+            )
+        }
+        let service = AudioPlayerService(
+            backend: backend,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        service.play(tracks: [makeTrack("A")], startIndex: 0)
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        #expect(service.status == .playing)
+        #expect(backend.isPlaying == true)
+        #expect(backend.loadedSources.count == 1)
+        #expect(backend.loadedSources[0].url.absoluteString == "https://cdn.test/A.flac")
+        #expect(backend.loadedSources[0].headers["Referer"] == "https://ref.test")
+        #expect(backend.lastNowPlayingTrack?.id == "A")
+    }
+
+    @Test @MainActor func playModesControlNextPreviousAndAutoAdvance() async throws {
+        let backend = MockAudioPlayerBackend()
+        let resolver = DelayedResolver(resolverId: "lx-1") { track, q in
+            ResolvedMediaSource(url: URL(string: "https://cdn.test/\(track.id).mp3")!, quality: q, resolverId: "lx-1")
+        }
+        let service = AudioPlayerService(
+            backend: backend,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        let tracks = [makeTrack("1"), makeTrack("2"), makeTrack("3")]
+        service.play(tracks: tracks, startIndex: 2)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // Sequential stops at end
+        service.playMode = .sequential
+        backend.onDidPlayToEnd?()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(service.currentIndex == 2)
+        #expect(service.status == .paused)
+
+        // LoopAll wraps to 0
+        service.playMode = .loopAll
+        backend.onDidPlayToEnd?()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(service.currentIndex == 0)
+
+        // LoopOne replays index 0
+        service.playMode = .loopOne
+        let countBefore = backend.loadedSources.count
+        backend.onDidPlayToEnd?()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(service.currentIndex == 0)
+        #expect(backend.loadedSources.count >= countBefore)
+
+        // Shuffle moves to valid index
+        service.playMode = .shuffle
+        service.next()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(service.currentIndex != nil && (0..<3).contains(service.currentIndex!))
+    }
+
+    @Test @MainActor func rapidSkipCancelsStaleInFlightResolution() async throws {
+        let backend = MockAudioPlayerBackend()
+        let resolver = DelayedResolver(resolverId: "lx-1") { track, q in
+            if track.id == "slowA" {
+                try await Task.sleep(nanoseconds: 250_000_000)
+            } else {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return ResolvedMediaSource(url: URL(string: "https://cdn.test/\(track.id).mp3")!, quality: q, resolverId: "lx-1")
+        }
+        let service = AudioPlayerService(
+            backend: backend,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        service.play(tracks: [makeTrack("slowA"), makeTrack("fastB")], startIndex: 0)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        service.next()
+        try await Task.sleep(nanoseconds: 350_000_000)
+
+        #expect(service.currentTrack?.id == "fastB")
+        #expect(backend.loadedSources.last?.url.absoluteString == "https://cdn.test/fastB.mp3")
+        #expect(backend.loadedSources.allSatisfy { $0.url.absoluteString != "https://cdn.test/slowA.mp3" })
+    }
+
+    @Test @MainActor func snapshotRoundTripRestoresQueueAndPosition() async throws {
+        let backend = MockAudioPlayerBackend()
+        let service = AudioPlayerService(
+            backend: backend,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [] }
+        )
+        service.playMode = .loopAll
+        service.preferredQuality = .hires
+        service.restore(snapshot: PlaybackSnapshot(
+            queue: [makeTrack("X"), makeTrack("Y")],
+            currentIndex: 1,
+            playMode: .loopOne,
+            positionSeconds: 42.5,
+            preferredQuality: .flac
+        ))
+        let snap = service.makeSnapshot()
+        #expect(snap.queue.map(\.id) == ["X", "Y"])
+        #expect(snap.currentIndex == 1)
+        #expect(snap.playMode == .loopOne)
+        #expect(abs(snap.positionSeconds - 42.5) < 0.01)
+        #expect(snap.preferredQuality == .flac)
+    }
+
+    @Test @MainActor func resolutionFailureSetsFailedStatusWithoutCrashing() async throws {
+        let backend = MockAudioPlayerBackend()
+        let resolver = DelayedResolver(resolverId: "lx-1") { track, q in
+            if track.id == "bad" {
+                throw PluginError.executionFailed("boom")
+            }
+            return ResolvedMediaSource(url: URL(string: "https://cdn.test/ok.mp3")!, quality: q, resolverId: "lx-1")
+        }
+        let service = AudioPlayerService(
+            backend: backend,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        service.play(tracks: [makeTrack("bad"), makeTrack("good")], startIndex: 0)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        if case .failed = service.status {
+            // expected
+        } else {
+            Issue.record("Expected failed status, got \(service.status)")
+        }
+
+        service.next()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        #expect(service.status == .playing)
+        #expect(service.currentTrack?.id == "good")
+    }
+}

@@ -1,0 +1,274 @@
+import AVFoundation
+import Foundation
+import MediaPlayer
+#if os(iOS)
+import UIKit
+#endif
+
+public enum RemotePlaybackCommand: Sendable {
+    case play
+    case pause
+    case togglePlayPause
+    case next
+    case previous
+    case seek(TimeInterval)
+}
+
+@MainActor
+public protocol AudioPlayerBackend: AnyObject {
+    var onTimeUpdate: (@MainActor (TimeInterval) -> Void)? { get set }
+    var onDurationUpdate: (@MainActor (TimeInterval) -> Void)? { get set }
+    var onDidPlayToEnd: (@MainActor () -> Void)? { get set }
+    var onPlaybackFailed: (@MainActor (String) -> Void)? { get set }
+    var onRemoteCommand: (@MainActor (RemotePlaybackCommand) -> Void)? { get set }
+
+    func load(source: ResolvedMediaSource)
+    func play()
+    func pause()
+    func seek(to time: TimeInterval)
+    func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float)
+}
+
+@MainActor
+public final class AVAudioPlayerBackend: AudioPlayerBackend {
+    public var onTimeUpdate: (@MainActor (TimeInterval) -> Void)?
+    public var onDurationUpdate: (@MainActor (TimeInterval) -> Void)?
+    public var onDidPlayToEnd: (@MainActor () -> Void)?
+    public var onPlaybackFailed: (@MainActor (String) -> Void)?
+    public var onRemoteCommand: (@MainActor (RemotePlaybackCommand) -> Void)?
+
+    private let player = AVPlayer()
+    private var timeObserver: Any?
+    private var itemStatusObservation: NSKeyValueObservation?
+    private var endObserver: NSObjectProtocol?
+    private var failObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeObserver: NSObjectProtocol?
+    private var artworkTask: Task<Void, Never>?
+    private var cachedArtworkURL: URL?
+    #if os(iOS)
+    private var cachedArtwork: MPMediaItemArtwork?
+    #endif
+
+    public init() {
+        configureAudioSession()
+        configureRemoteCommands()
+        installTimeObserver()
+    }
+
+    public func load(source: ResolvedMediaSource) {
+        cleanupItemObservers()
+
+        let options: [String: Any]
+        if !source.headers.isEmpty {
+            options = ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
+        } else {
+            options = [:]
+        }
+        let asset = AVURLAsset(url: source.url, options: options)
+        let item = AVPlayerItem(asset: asset)
+
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch item.status {
+                case .readyToPlay:
+                    let seconds = item.duration.seconds
+                    if seconds.isFinite && seconds > 0 {
+                        self.onDurationUpdate?(seconds)
+                    }
+                case .failed:
+                    let msg = item.error?.localizedDescription ?? "音频加载失败"
+                    self.onPlaybackFailed?(LogRedactor.redact(msg))
+                default:
+                    break
+                }
+            }
+        }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onDidPlayToEnd?()
+            }
+        }
+
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] note in
+            let err = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "播放中断"
+            Task { @MainActor [weak self] in
+                self?.onPlaybackFailed?(LogRedactor.redact(err))
+            }
+        }
+
+        player.replaceCurrentItem(with: item)
+    }
+
+    public func play() {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+        player.play()
+    }
+
+    public func pause() {
+        player.pause()
+    }
+
+    public func seek(to time: TimeInterval) {
+        let clamped = max(0, time)
+        let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
+        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    public func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float) {
+        #if os(iOS)
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artist,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: rate
+        ]
+        if let album = track.album {
+            info[MPMediaItemPropertyAlbumTitle] = album
+        }
+        if duration.isFinite && duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+        }
+        if let url = track.artworkURL {
+            if cachedArtworkURL == url, let art = cachedArtwork {
+                info[MPMediaItemPropertyArtwork] = art
+            } else {
+                loadArtwork(url: url, baseInfo: info)
+            }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        #endif
+    }
+
+    private func installTimeObserver() {
+        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
+            let secs = cmTime.seconds
+            guard secs.isFinite else { return }
+            Task { @MainActor [weak self] in
+                self?.onTimeUpdate?(secs)
+            }
+        }
+    }
+
+    private func cleanupItemObservers() {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        if let failObserver {
+            NotificationCenter.default.removeObserver(failObserver)
+            self.failObserver = nil
+        }
+    }
+
+    private func configureAudioSession() {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] note in
+            guard let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+            let optionsVal = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsVal).contains(.shouldResume)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch type {
+                case .began:
+                    self.onRemoteCommand?(.pause)
+                case .ended:
+                    if shouldResume {
+                        self.onRemoteCommand?(.play)
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] note in
+            guard let reasonVal = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal),
+                  reason == .oldDeviceUnavailable else { return }
+            Task { @MainActor [weak self] in
+                self?.onRemoteCommand?(.pause)
+            }
+        }
+        #endif
+    }
+
+    private func configureRemoteCommands() {
+        #if os(iOS)
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.onRemoteCommand?(.play) }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.onRemoteCommand?(.pause) }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.onRemoteCommand?(.togglePlayPause) }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.onRemoteCommand?(.next) }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.onRemoteCommand?(.previous) }
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let pos = posEvent.positionTime
+            Task { @MainActor [weak self] in self?.onRemoteCommand?(.seek(pos)) }
+            return .success
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private func loadArtwork(url: URL, baseInfo: [String: Any]) {
+        artworkTask?.cancel()
+        cachedArtworkURL = url
+        artworkTask = Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  let image = UIImage(data: data),
+                  !Task.isCancelled else { return }
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            await MainActor.run { [weak self] in
+                guard let self, self.cachedArtworkURL == url else { return }
+                self.cachedArtwork = artwork
+                var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? baseInfo
+                updated[MPMediaItemPropertyArtwork] = artwork
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
+            }
+        }
+    }
+    #endif
+}

@@ -1,0 +1,409 @@
+import Foundation
+import Observation
+
+public enum PlayMode: String, Codable, CaseIterable, Sendable {
+    case sequential
+    case loopAll
+    case loopOne
+    case shuffle
+
+    public var displayName: String {
+        switch self {
+        case .sequential: return "顺序播放"
+        case .loopAll: return "列表循环"
+        case .loopOne: return "单曲循环"
+        case .shuffle: return "随机播放"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .sequential: return "text.line.first.and.arrowtriangle.forward"
+        case .loopAll: return "repeat"
+        case .loopOne: return "repeat.1"
+        case .shuffle: return "shuffle"
+        }
+    }
+}
+
+public enum PlaybackStatus: Equatable, Sendable {
+    case idle
+    case loading
+    case playing
+    case paused
+    case failed(String)
+}
+
+public struct PlaybackSnapshot: Codable, Equatable, Sendable {
+    public let queue: [Track]
+    public let currentIndex: Int?
+    public let playMode: PlayMode
+    public let positionSeconds: TimeInterval
+    public let preferredQuality: AudioQuality
+
+    public init(
+        queue: [Track],
+        currentIndex: Int?,
+        playMode: PlayMode,
+        positionSeconds: TimeInterval,
+        preferredQuality: AudioQuality
+    ) {
+        self.queue = queue
+        self.currentIndex = currentIndex
+        self.playMode = playMode
+        self.positionSeconds = positionSeconds
+        self.preferredQuality = preferredQuality
+    }
+}
+
+@Observable
+@MainActor
+public final class AudioPlayerService {
+    public private(set) var queue: [Track] = []
+    public private(set) var currentIndex: Int?
+    public private(set) var status: PlaybackStatus = .idle
+    public private(set) var currentTime: TimeInterval = 0
+    public private(set) var duration: TimeInterval = 0
+    public var playMode: PlayMode = .loopAll {
+        didSet { persistSnapshot() }
+    }
+    public var preferredQuality: AudioQuality = .flac {
+        didSet { persistSnapshot() }
+    }
+    public private(set) var activeQuality: AudioQuality?
+    public private(set) var activeResolverId: String?
+    public private(set) var lyrics: LyricDocument?
+
+    public var currentTrack: Track? {
+        guard let idx = currentIndex, queue.indices.contains(idx) else { return nil }
+        return queue[idx]
+    }
+
+    public var preferExternalResolvers: Bool {
+        get { playbackResolver.preferExternalResolvers }
+        set { playbackResolver.preferExternalResolvers = newValue }
+    }
+
+    private let backend: any AudioPlayerBackend
+    private var playbackResolver: PlaybackResolver
+    private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
+    private let resolversProvider: @MainActor () -> [any MediaURLResolver]
+    private let onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)?
+
+    private var playbackGeneration: UInt64 = 0
+    private var activeLoadTask: Task<Void, Never>?
+    private var activeLyricTask: Task<Void, Never>?
+    private var lastLoadedTrackKey: String?
+
+    public init(
+        backend: any AudioPlayerBackend,
+        playbackResolver: PlaybackResolver = PlaybackResolver(),
+        originProviderLookup: @escaping @MainActor (String) -> (any MusicSourceProvider)?,
+        resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
+        onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)? = nil
+    ) {
+        self.backend = backend
+        self.playbackResolver = playbackResolver
+        self.originProviderLookup = originProviderLookup
+        self.resolversProvider = resolversProvider
+        self.onSnapshotChanged = onSnapshotChanged
+        wireBackendCallbacks()
+    }
+
+    public func play(tracks: [Track], startIndex: Int = 0) {
+        guard !tracks.isEmpty else { return }
+        let safeIndex = max(0, min(startIndex, tracks.count - 1))
+        queue = tracks
+        loadAndPlay(index: safeIndex, seekTo: 0)
+    }
+
+    public func playTrackAt(index: Int) {
+        guard queue.indices.contains(index) else { return }
+        loadAndPlay(index: index, seekTo: 0)
+    }
+
+    public func enqueueNext(_ track: Track) {
+        if queue.isEmpty {
+            play(tracks: [track], startIndex: 0)
+            return
+        }
+        let insertIdx = min((currentIndex ?? 0) + 1, queue.count)
+        queue.insert(track, at: insertIdx)
+        persistSnapshot()
+    }
+
+    public func removeFromQueue(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        queue.remove(at: index)
+        if queue.isEmpty {
+            currentIndex = nil
+            status = .idle
+            backend.pause()
+            lyrics = nil
+        } else if let cur = currentIndex {
+            if index < cur {
+                currentIndex = cur - 1
+            } else if index == cur {
+                let nextIdx = min(cur, queue.count - 1)
+                loadAndPlay(index: nextIdx, seekTo: 0)
+                return
+            }
+        }
+        persistSnapshot()
+    }
+
+    public func togglePlayPause() {
+        switch status {
+        case .playing:
+            pause()
+        case .paused:
+            if let track = currentTrack, lastLoadedTrackKey != trackKey(track) {
+                loadAndPlay(index: currentIndex ?? 0, seekTo: currentTime)
+            } else {
+                backend.play()
+                status = .playing
+                syncNowPlaying()
+            }
+        case .idle, .failed:
+            if let idx = currentIndex, queue.indices.contains(idx) {
+                loadAndPlay(index: idx, seekTo: currentTime)
+            }
+        case .loading:
+            break
+        }
+    }
+
+    public func pause() {
+        backend.pause()
+        if status == .playing || status == .loading {
+            status = .paused
+            syncNowPlaying()
+            persistSnapshot()
+        }
+    }
+
+    public func next() {
+        advance(manual: true)
+    }
+
+    public func previous() {
+        guard !queue.isEmpty else { return }
+        if currentTime > 5 {
+            seek(to: 0)
+            return
+        }
+        let cur = currentIndex ?? 0
+        let prevIdx: Int
+        if playMode == .shuffle && queue.count > 1 {
+            prevIdx = randomIndex(excluding: cur)
+        } else {
+            prevIdx = cur > 0 ? cur - 1 : queue.count - 1
+        }
+        loadAndPlay(index: prevIdx, seekTo: 0)
+    }
+
+    public func seek(to time: TimeInterval) {
+        let clamped = max(0, duration > 0 ? min(time, duration) : time)
+        currentTime = clamped
+        backend.seek(to: clamped)
+        syncNowPlaying()
+    }
+
+    public func cyclePlayMode() {
+        let all = PlayMode.allCases
+        if let idx = all.firstIndex(of: playMode) {
+            playMode = all[(idx + 1) % all.count]
+        }
+    }
+
+    public func reloadCurrentWithQuality(_ quality: AudioQuality) {
+        preferredQuality = quality
+        guard let idx = currentIndex, queue.indices.contains(idx) else { return }
+        loadAndPlay(index: idx, seekTo: currentTime)
+    }
+
+    public func restore(snapshot: PlaybackSnapshot) {
+        queue = snapshot.queue
+        if let idx = snapshot.currentIndex, queue.indices.contains(idx) {
+            currentIndex = idx
+        } else {
+            currentIndex = queue.isEmpty ? nil : 0
+        }
+        playMode = snapshot.playMode
+        preferredQuality = snapshot.preferredQuality
+        currentTime = max(0, snapshot.positionSeconds)
+        duration = currentTrack?.duration ?? 0
+        status = currentTrack == nil ? .idle : .paused
+        lastLoadedTrackKey = nil
+    }
+
+    public func makeSnapshot() -> PlaybackSnapshot {
+        PlaybackSnapshot(
+            queue: queue,
+            currentIndex: currentIndex,
+            playMode: playMode,
+            positionSeconds: currentTime,
+            preferredQuality: preferredQuality
+        )
+    }
+
+    // MARK: - Private
+
+    private func loadAndPlay(index: Int, seekTo startPosition: TimeInterval) {
+        guard queue.indices.contains(index) else { return }
+
+        activeLoadTask?.cancel()
+        activeLyricTask?.cancel()
+        playbackGeneration &+= 1
+        let generation = playbackGeneration
+
+        currentIndex = index
+        let track = queue[index]
+        currentTime = startPosition
+        duration = track.duration ?? 0
+        activeQuality = nil
+        activeResolverId = nil
+        lyrics = nil
+        status = .loading
+        persistSnapshot()
+
+        let resolvers = resolversProvider()
+        let origin = originProviderLookup(track.sourceId)
+        let quality = preferredQuality
+        let resolverEngine = playbackResolver
+
+        activeLoadTask = Task { [weak self] in
+            do {
+                let resolved = try await resolverEngine.resolve(
+                    track: track,
+                    preferredQuality: quality,
+                    resolvers: resolvers,
+                    originProvider: origin
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self, self.playbackGeneration == generation else { return }
+                    self.activeQuality = resolved.quality
+                    self.activeResolverId = resolved.resolverId
+                    self.lastLoadedTrackKey = self.trackKey(track)
+                    self.backend.load(source: resolved)
+                    if startPosition > 0 {
+                        self.backend.seek(to: startPosition)
+                    }
+                    self.backend.play()
+                    self.status = .playing
+                    self.syncNowPlaying()
+                    self.persistSnapshot()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.playbackGeneration == generation else { return }
+                    self.status = .failed(LogRedactor.redact(error.localizedDescription))
+                }
+            }
+        }
+
+        if let origin, origin.capabilities.contains(.lyric) {
+            activeLyricTask = Task { [weak self] in
+                guard let payload = try? await origin.fetchLyric(track: track),
+                      !Task.isCancelled else { return }
+                let doc = LRCParser.parse(lyric: payload.rawLyric, translation: payload.translation)
+                await MainActor.run { [weak self] in
+                    guard let self, self.playbackGeneration == generation else { return }
+                    self.lyrics = doc
+                }
+            }
+        }
+    }
+
+    private func advance(manual: Bool) {
+        guard !queue.isEmpty else { return }
+        let cur = currentIndex ?? 0
+        switch playMode {
+        case .loopOne:
+            if manual {
+                loadAndPlay(index: (cur + 1) % queue.count, seekTo: 0)
+            } else {
+                loadAndPlay(index: cur, seekTo: 0)
+            }
+        case .sequential:
+            if cur + 1 < queue.count {
+                loadAndPlay(index: cur + 1, seekTo: 0)
+            } else if manual {
+                loadAndPlay(index: 0, seekTo: 0)
+            } else {
+                backend.pause()
+                status = .paused
+                syncNowPlaying()
+            }
+        case .loopAll:
+            loadAndPlay(index: (cur + 1) % queue.count, seekTo: 0)
+        case .shuffle:
+            let nextIdx = queue.count > 1 ? randomIndex(excluding: cur) : cur
+            loadAndPlay(index: nextIdx, seekTo: 0)
+        }
+    }
+
+    private func randomIndex(excluding current: Int) -> Int {
+        var candidate = Int.random(in: 0..<queue.count)
+        if candidate == current {
+            candidate = (current + 1) % queue.count
+        }
+        return candidate
+    }
+
+    private func wireBackendCallbacks() {
+        backend.onTimeUpdate = { [weak self] seconds in
+            guard let self else { return }
+            self.currentTime = seconds
+        }
+        backend.onDurationUpdate = { [weak self] secs in
+            guard let self else { return }
+            self.duration = secs
+            self.syncNowPlaying()
+        }
+        backend.onDidPlayToEnd = { [weak self] in
+            self?.advance(manual: false)
+        }
+        backend.onPlaybackFailed = { [weak self] message in
+            self?.status = .failed(message)
+        }
+        backend.onRemoteCommand = { [weak self] cmd in
+            guard let self else { return }
+            switch cmd {
+            case .play:
+                if self.status != .playing { self.togglePlayPause() }
+            case .pause:
+                self.pause()
+            case .togglePlayPause:
+                self.togglePlayPause()
+            case .next:
+                self.next()
+            case .previous:
+                self.previous()
+            case .seek(let time):
+                self.seek(to: time)
+            }
+        }
+    }
+
+    private func syncNowPlaying() {
+        guard let track = currentTrack else { return }
+        backend.updateNowPlaying(
+            track: track,
+            elapsed: currentTime,
+            duration: duration,
+            rate: status == .playing ? 1.0 : 0.0
+        )
+    }
+
+    private func persistSnapshot() {
+        onSnapshotChanged?(makeSnapshot())
+    }
+
+    private func trackKey(_ track: Track) -> String {
+        "\(track.sourceId)::\(track.id)::\(preferredQuality.rawValue)"
+    }
+}
