@@ -56,6 +56,7 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
             if capNames.contains("getMediaSource") { caps.insert(.resolveMedia) }
             if capNames.contains("getLyric") { caps.insert(.lyric) }
             if capNames.contains("importMusicSheet") { caps.insert(.importSheet) }
+            if capNames.contains("getMusicSheetInfo") { caps.insert(.sheetDetail) }
         }
 
         let platformCode = PlatformCode.normalize(platform)
@@ -100,33 +101,149 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
 
         var tracks: [Track] = []
         if case .array(let items) = dict["data"] {
-            for item in items {
-                guard case .object(let raw) = item else { continue }
-                let id = raw["id"]?.stringValue ?? raw["songmid"]?.stringValue ?? UUID().uuidString
-                let title = raw["title"]?.stringValue ?? raw["name"]?.stringValue ?? "未知曲目"
-                let artist = raw["artist"]?.stringValue ?? raw["singer"]?.stringValue ?? "未知歌手"
-                let album = raw["album"]?.stringValue
-                let artwork = raw["artwork"]?.stringValue.flatMap(URL.init(string:))
-                let duration = raw["duration"]?.doubleValue
-                let rawPlatform = raw["platform"]?.stringValue ?? metadata.platformName ?? metadata.name
-                tracks.append(
-                    Track(
-                        id: id,
-                        sourceId: sourceId,
-                        sourceKind: .plugin,
-                        platformCode: PlatformCode.normalize(rawPlatform),
-                        title: title,
-                        artist: artist,
-                        album: album,
-                        artworkURL: artwork,
-                        duration: duration,
-                        rawPayload: raw
-                    )
-                )
-            }
+            tracks = items.compactMap { parseTrack(from: $0) }
         }
 
         return SearchPage(tracks: tracks, isEnd: isEnd)
+    }
+
+    public func searchSheets(query: String, page: Int) async throws -> PlaylistSearchPage {
+        guard capabilities.contains(.search) else {
+            throw PluginError.unsupportedCapability
+        }
+        let args: [Any] = [query, page, SearchType.sheet.rawValue]
+        let argsData = try JSONSerialization.data(withJSONObject: args)
+        let argsJson = String(data: argsData, encoding: .utf8) ?? "[]"
+        let result = try await runtime.callAsyncFunction("__mfInvoke", argumentsPrefix: ["search", argsJson])
+
+        guard case .object(let dict) = result else {
+            throw PluginError.invalidResponse("sheet search 未返回对象")
+        }
+        let isEnd: Bool
+        if case .bool(let flag) = dict["isEnd"] {
+            isEnd = flag
+        } else {
+            isEnd = true
+        }
+        var playlists: [RemotePlaylist] = []
+        if case .array(let items) = dict["data"] {
+            playlists = items.compactMap { parseRemotePlaylist(from: $0) }
+        }
+        return PlaylistSearchPage(playlists: playlists, isEnd: isEnd)
+    }
+
+    public func fetchPlaylistDetail(sheet: RemotePlaylist, page: Int) async throws -> PlaylistDetailPage {
+        guard capabilities.contains(.sheetDetail) else {
+            throw PluginError.unsupportedCapability
+        }
+        var sheetObj: [String: Any] = [
+            "id": sheet.id,
+            "title": sheet.title,
+            "platform": metadata.platformName ?? metadata.name
+        ]
+        if let artist = sheet.artist { sheetObj["artist"] = artist }
+        if let artwork = sheet.artworkURL?.absoluteString { sheetObj["artwork"] = artwork }
+        if let raw = sheet.rawPayload {
+            for (k, v) in raw {
+                sheetObj[k] = v.toFoundationObject()
+            }
+        }
+        let args: [Any] = [sheetObj, page]
+        let argsData = try JSONSerialization.data(withJSONObject: args)
+        let argsJson = String(data: argsData, encoding: .utf8) ?? "[]"
+        let result = try await runtime.callAsyncFunction("__mfInvoke", argumentsPrefix: ["getMusicSheetInfo", argsJson])
+
+        guard case .object(let dict) = result else {
+            throw PluginError.invalidResponse("getMusicSheetInfo 未返回对象")
+        }
+        let isEnd: Bool
+        if case .bool(let flag) = dict["isEnd"] {
+            isEnd = flag
+        } else {
+            isEnd = true
+        }
+        let updatedSheet = dict["sheetItem"].flatMap { parseRemotePlaylist(from: $0) }
+        let listValue = dict["musicList"] ?? dict["tracks"] ?? dict["data"]
+        var tracks: [Track] = []
+        if case .array(let items) = listValue {
+            tracks = items.compactMap { parseTrack(from: $0) }
+        }
+        return PlaylistDetailPage(playlist: updatedSheet, tracks: tracks, isEnd: isEnd)
+    }
+
+    public func importPlaylist(urlOrText: String) async throws -> ImportedPlaylist? {
+        guard capabilities.contains(.importSheet) else {
+            throw PluginError.unsupportedCapability
+        }
+        let args: [Any] = [urlOrText]
+        let argsData = try JSONSerialization.data(withJSONObject: args)
+        let argsJson = String(data: argsData, encoding: .utf8) ?? "[]"
+        let result = try await runtime.callAsyncFunction("__mfInvoke", argumentsPrefix: ["importMusicSheet", argsJson])
+
+        switch result {
+        case .null:
+            return nil
+        case .array(let items):
+            let tracks = items.compactMap { parseTrack(from: $0) }
+            guard !tracks.isEmpty else { return nil }
+            return ImportedPlaylist(title: "\(displayName)导入歌单", tracks: tracks)
+        case .object(let dict):
+            let title = dict["title"]?.stringValue ?? dict["name"]?.stringValue ?? "\(displayName)导入歌单"
+            let listValue = dict["musicList"] ?? dict["tracks"] ?? dict["data"]
+            guard case .array(let items) = listValue else { return nil }
+            let tracks = items.compactMap { parseTrack(from: $0) }
+            guard !tracks.isEmpty else { return nil }
+            return ImportedPlaylist(title: title, tracks: tracks)
+        default:
+            throw PluginError.invalidResponse("importMusicSheet 返回格式不受支持")
+        }
+    }
+
+    private func parseTrack(from value: JSONValue) -> Track? {
+        guard case .object(let raw) = value else { return nil }
+        let id = raw["id"]?.stringValue ?? raw["songmid"]?.stringValue ?? UUID().uuidString
+        let title = raw["title"]?.stringValue ?? raw["name"]?.stringValue ?? "未知曲目"
+        let artist = raw["artist"]?.stringValue ?? raw["singer"]?.stringValue ?? "未知歌手"
+        let album = raw["album"]?.stringValue
+        let artwork = raw["artwork"]?.stringValue.flatMap(URL.init(string:))
+        let duration = raw["duration"]?.doubleValue
+        let rawPlatform = raw["platform"]?.stringValue ?? metadata.platformName ?? metadata.name
+        return Track(
+            id: id,
+            sourceId: sourceId,
+            sourceKind: .plugin,
+            platformCode: PlatformCode.normalize(rawPlatform),
+            title: title,
+            artist: artist,
+            album: album,
+            artworkURL: artwork,
+            duration: duration,
+            rawPayload: raw
+        )
+    }
+
+    private func parseRemotePlaylist(from value: JSONValue) -> RemotePlaylist? {
+        guard case .object(let raw) = value else { return nil }
+        guard let id = raw["id"]?.stringValue, !id.isEmpty else { return nil }
+        let title = raw["title"]?.stringValue ?? raw["name"]?.stringValue ?? "未知歌单"
+        let artist = raw["artist"]?.stringValue ?? raw["author"]?.stringValue
+        let artwork = (raw["artwork"]?.stringValue ?? raw["coverImg"]?.stringValue).flatMap(URL.init(string:))
+        let playCount = raw["playCount"]?.doubleValue.map(Int.init)
+        let worksNum = raw["worksNum"]?.doubleValue.map(Int.init)
+        let desc = raw["description"]?.stringValue
+        let rawPlatform = raw["platform"]?.stringValue ?? metadata.platformName ?? metadata.name
+        return RemotePlaylist(
+            id: id,
+            sourceId: sourceId,
+            platformCode: PlatformCode.normalize(rawPlatform),
+            title: title,
+            artist: artist,
+            artworkURL: artwork,
+            playCount: playCount,
+            worksNum: worksNum,
+            description: desc,
+            rawPayload: raw
+        )
     }
 
     public func resolveMedia(track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {

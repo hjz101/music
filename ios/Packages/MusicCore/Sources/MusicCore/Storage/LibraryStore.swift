@@ -58,6 +58,25 @@ public final class LibraryStore {
         return record
     }
 
+    @discardableResult
+    public func importPlaylist(name: String, tracks: [Track]) -> UserPlaylistRecord {
+        var seen: Set<String> = []
+        var unique: [Track] = []
+        for track in tracks {
+            let key = Self.trackKey(track)
+            if seen.insert(key).inserted {
+                unique.append(track)
+            }
+        }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let data = (try? JSONEncoder().encode(unique)) ?? Data("[]".utf8)
+        let record = UserPlaylistRecord(name: clean.isEmpty ? "导入歌单" : clean, tracksJSON: data)
+        modelContext.insert(record)
+        try? modelContext.save()
+        reload()
+        return record
+    }
+
     public func renamePlaylist(id: String, to newName: String) {
         guard let record = findPlaylist(id: id) else { return }
         let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)

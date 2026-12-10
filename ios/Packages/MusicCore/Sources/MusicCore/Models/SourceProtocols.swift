@@ -9,6 +9,7 @@ public struct SourceCapabilities: OptionSet, Sendable {
     public static let lyric = SourceCapabilities(rawValue: 1 << 2)
     public static let importSheet = SourceCapabilities(rawValue: 1 << 3)
     public static let browse = SourceCapabilities(rawValue: 1 << 4)
+    public static let sheetDetail = SourceCapabilities(rawValue: 1 << 5)
 }
 
 public enum SearchType: String, Codable, Sendable {
@@ -23,6 +24,75 @@ public struct SearchPage: Equatable, Sendable {
     public init(tracks: [Track], isEnd: Bool) {
         self.tracks = tracks
         self.isEnd = isEnd
+    }
+}
+
+public struct RemotePlaylist: Codable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let sourceId: String
+    public let platformCode: PlatformCode?
+    public let title: String
+    public let artist: String?
+    public let artworkURL: URL?
+    public let playCount: Int?
+    public let worksNum: Int?
+    public let description: String?
+    public let rawPayload: [String: JSONValue]?
+
+    public init(
+        id: String,
+        sourceId: String,
+        platformCode: PlatformCode? = nil,
+        title: String,
+        artist: String? = nil,
+        artworkURL: URL? = nil,
+        playCount: Int? = nil,
+        worksNum: Int? = nil,
+        description: String? = nil,
+        rawPayload: [String: JSONValue]? = nil
+    ) {
+        self.id = id
+        self.sourceId = sourceId
+        self.platformCode = platformCode
+        self.title = title
+        self.artist = artist
+        self.artworkURL = artworkURL
+        self.playCount = playCount
+        self.worksNum = worksNum
+        self.description = description
+        self.rawPayload = rawPayload
+    }
+}
+
+public struct PlaylistSearchPage: Equatable, Sendable {
+    public let playlists: [RemotePlaylist]
+    public let isEnd: Bool
+
+    public init(playlists: [RemotePlaylist], isEnd: Bool) {
+        self.playlists = playlists
+        self.isEnd = isEnd
+    }
+}
+
+public struct PlaylistDetailPage: Equatable, Sendable {
+    public let playlist: RemotePlaylist?
+    public let tracks: [Track]
+    public let isEnd: Bool
+
+    public init(playlist: RemotePlaylist? = nil, tracks: [Track], isEnd: Bool) {
+        self.playlist = playlist
+        self.tracks = tracks
+        self.isEnd = isEnd
+    }
+}
+
+public struct ImportedPlaylist: Equatable, Sendable {
+    public let title: String
+    public let tracks: [Track]
+
+    public init(title: String, tracks: [Track]) {
+        self.title = title
+        self.tracks = tracks
     }
 }
 
@@ -44,6 +114,24 @@ public protocol MusicSourceProvider: Sendable {
     func search(query: String, page: Int, type: SearchType) async throws -> SearchPage
     func resolveMedia(track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource
     func fetchLyric(track: Track) async throws -> LyricPayload?
+
+    func searchSheets(query: String, page: Int) async throws -> PlaylistSearchPage
+    func fetchPlaylistDetail(sheet: RemotePlaylist, page: Int) async throws -> PlaylistDetailPage
+    func importPlaylist(urlOrText: String) async throws -> ImportedPlaylist?
+}
+
+public extension MusicSourceProvider {
+    func searchSheets(query: String, page: Int) async throws -> PlaylistSearchPage {
+        throw PluginError.unsupportedCapability
+    }
+
+    func fetchPlaylistDetail(sheet: RemotePlaylist, page: Int) async throws -> PlaylistDetailPage {
+        throw PluginError.unsupportedCapability
+    }
+
+    func importPlaylist(urlOrText: String) async throws -> ImportedPlaylist? {
+        throw PluginError.unsupportedCapability
+    }
 }
 
 public protocol MediaURLResolver: Sendable {
