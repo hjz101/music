@@ -38,20 +38,19 @@ struct NowPlayingView: View {
                             .font(.title3.weight(.semibold))
                     }
                     Spacer()
-                    if let q = player.activeQuality {
-                        Menu {
-                            ForEach(AudioQuality.allCases, id: \.self) { quality in
-                                Button(quality.displayName) {
-                                    player.reloadCurrentWithQuality(quality)
-                                }
+                    let displayedQuality = player.activeQuality ?? player.preferredQuality
+                    Menu {
+                        ForEach(AudioQuality.allCases, id: \.self) { quality in
+                            Button(quality.displayName) {
+                                player.reloadCurrentWithQuality(quality)
                             }
-                        } label: {
-                            Text(q.rawValue.uppercased())
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.ultraThinMaterial, in: Capsule())
                         }
+                    } label: {
+                        Text(displayedQuality.rawValue.uppercased())
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.ultraThinMaterial, in: Capsule())
                     }
                 }
                 .padding(.horizontal)
@@ -100,12 +99,15 @@ struct NowPlayingView: View {
                         }
                         Spacer()
                         if let track {
-                            Button {
-                                env.libraryStore.toggleFavorite(track)
-                            } label: {
-                                Image(systemName: env.libraryStore.isFavorite(track) ? "heart.fill" : "heart")
-                                    .font(.title3)
-                                    .foregroundStyle(env.libraryStore.isFavorite(track) ? .red : .primary)
+                            HStack(spacing: 16) {
+                                downloadButton(for: track)
+                                Button {
+                                    env.libraryStore.toggleFavorite(track)
+                                } label: {
+                                    Image(systemName: env.libraryStore.isFavorite(track) ? "heart.fill" : "heart")
+                                        .font(.title3)
+                                        .foregroundStyle(env.libraryStore.isFavorite(track) ? .red : .primary)
+                                }
                             }
                         }
                     }
@@ -120,7 +122,7 @@ struct NowPlayingView: View {
                 .padding(.horizontal)
 
                 VStack(spacing: 4) {
-                    let maxDuration = max(player.duration, 1)
+                    let maxDuration = max(player.duration, player.currentTime, 1)
                     Slider(
                         value: Binding(
                             get: { isScrubbing ? scrubValue : player.currentTime },
@@ -197,9 +199,13 @@ struct NowPlayingView: View {
                             .font(.caption)
                     }
                     Spacer()
-                    if let resolverId = player.activeResolverId,
-                       let rec = env.pluginManager.installedPlugins.first(where: { $0.pluginId == resolverId }) {
-                        Text("音源：\(rec.name)")
+                    if let resolverId = player.activeResolverId {
+                        let sourceLabel: String = {
+                            if resolverId == "offline" { return "本地离线" }
+                            if resolverId == "cache" { return "本地缓存" }
+                            return env.pluginManager.installedPlugins.first(where: { $0.pluginId == resolverId })?.name ?? resolverId
+                        }()
+                        Text("音源：\(sourceLabel)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -219,5 +225,35 @@ struct NowPlayingView: View {
         guard seconds.isFinite && seconds >= 0 else { return "00:00" }
         let total = Int(seconds)
         return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    @ViewBuilder
+    private func downloadButton(for track: Track) -> some View {
+        let status = env.downloadManager.taskStatus(for: track)
+        switch status {
+        case .completed:
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.title3)
+                .foregroundStyle(.green)
+        case .downloading, .queued:
+            ProgressView()
+                .controlSize(.small)
+        case .failed:
+            Button {
+                env.downloadManager.enqueue(track: track, preferredQuality: env.playerService.preferredQuality)
+            } label: {
+                Image(systemName: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+            }
+        case .paused, .none:
+            Button {
+                env.downloadManager.enqueue(track: track, preferredQuality: env.playerService.preferredQuality)
+            } label: {
+                Image(systemName: "arrow.down.circle")
+                    .font(.title3)
+                    .foregroundStyle(.primary)
+            }
+        }
     }
 }

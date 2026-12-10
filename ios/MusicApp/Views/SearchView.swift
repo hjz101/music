@@ -5,8 +5,10 @@ struct SearchView: View {
     @Environment(AppEnvironment.self) private var env
 
     @State private var query = ""
+    @State private var searchMode: SearchType = .music
     @State private var selectedSourceId: String?
-    @State private var results: [Track] = []
+    @State private var trackResults: [Track] = []
+    @State private var sheetResults: [RemotePlaylist] = []
     @State private var page = 1
     @State private var isEnd = true
     @State private var isSearching = false
@@ -30,6 +32,19 @@ struct SearchView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if !providers.isEmpty {
+                    Picker("搜索类型", selection: $searchMode) {
+                        Text("单曲").tag(SearchType.music)
+                        Text("歌单").tag(SearchType.sheet)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                    .onChange(of: searchMode) { _, _ in
+                        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            startSearch(reset: true)
+                        }
+                    }
+
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(providers, id: \.sourceId) { provider in
@@ -70,36 +85,94 @@ struct SearchView: View {
                                 .font(.footnote)
                         }
 
-                        ForEach(Array(results.enumerated()), id: \.offset) { idx, track in
-                            Button {
-                                env.playerService.play(tracks: results, startIndex: idx)
-                            } label: {
-                                TrackRowContent(track: track)
+                        if searchMode == .music {
+                            ForEach(Array(trackResults.enumerated()), id: \.offset) { idx, track in
+                                Button {
+                                    env.playerService.play(tracks: trackResults, startIndex: idx)
+                                } label: {
+                                    HStack {
+                                        TrackRowContent(track: track)
+                                        if env.downloadManager.isDownloaded(track) {
+                                            Image(systemName: "arrow.down.circle.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(.green)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button {
+                                        env.playerService.enqueueNext(track)
+                                    } label: {
+                                        Label("下一首播放", systemImage: "text.insert")
+                                    }
+                                    Button {
+                                        env.libraryStore.toggleFavorite(track)
+                                    } label: {
+                                        Label(
+                                            env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏",
+                                            systemImage: env.libraryStore.isFavorite(track) ? "heart.slash" : "heart"
+                                        )
+                                    }
+                                    Button {
+                                        trackForPlaylist = track
+                                    } label: {
+                                        Label("加入歌单", systemImage: "text.badge.plus")
+                                    }
+                                    Button {
+                                        env.downloadManager.enqueue(
+                                            track: track,
+                                            preferredQuality: env.playerService.preferredQuality
+                                        )
+                                    } label: {
+                                        Label("离线下载", systemImage: "arrow.down.circle")
+                                    }
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button {
-                                    env.playerService.enqueueNext(track)
+                        } else {
+                            ForEach(Array(sheetResults.enumerated()), id: \.offset) { _, sheet in
+                                NavigationLink {
+                                    RemotePlaylistDetailView(playlist: sheet)
                                 } label: {
-                                    Label("下一首播放", systemImage: "text.insert")
-                                }
-                                Button {
-                                    env.libraryStore.toggleFavorite(track)
-                                } label: {
-                                    Label(
-                                        env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏",
-                                        systemImage: env.libraryStore.isFavorite(track) ? "heart.slash" : "heart"
-                                    )
-                                }
-                                Button {
-                                    trackForPlaylist = track
-                                } label: {
-                                    Label("加入歌单", systemImage: "text.badge.plus")
+                                    HStack(spacing: 12) {
+                                        AsyncImage(url: sheet.artworkURL) { phase in
+                                            if let image = phase.image {
+                                                image.resizable().scaledToFill()
+                                            } else {
+                                                ZStack {
+                                                    RoundedRectangle(cornerRadius: 8)
+                                                        .fill(Color.secondary.opacity(0.15))
+                                                    Image(systemName: "music.note.list")
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            }
+                                        }
+                                        .frame(width: 48, height: 48)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(sheet.title)
+                                                .font(.body)
+                                                .lineLimit(1)
+                                            HStack(spacing: 6) {
+                                                if let artist = sheet.artist, !artist.isEmpty {
+                                                    Text(artist)
+                                                }
+                                                if let count = sheet.worksNum {
+                                                    Text("· \(count) 首")
+                                                }
+                                            }
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        if !results.isEmpty && !isEnd {
+                        let hasItems = searchMode == .music ? !trackResults.isEmpty : !sheetResults.isEmpty
+                        if hasItems && !isEnd {
                             Button {
                                 startSearch(reset: false)
                             } label: {
@@ -118,14 +191,15 @@ struct SearchView: View {
                     .listStyle(.plain)
                     .contentMargins(.bottom, env.playerService.currentTrack == nil ? 0 : 72, for: .scrollContent)
                     .overlay {
-                        if isSearching && results.isEmpty {
+                        let empty = searchMode == .music ? trackResults.isEmpty : sheetResults.isEmpty
+                        if isSearching && empty {
                             ProgressView("搜索中...")
                         }
                     }
                 }
             }
             .navigationTitle("搜索")
-            .searchable(text: $query, prompt: "搜索歌曲或歌手")
+            .searchable(text: $query, prompt: searchMode == .music ? "搜索歌曲或歌手" : "搜索平台公开歌单")
             .onSubmit(of: .search) {
                 startSearch(reset: true)
             }
@@ -140,18 +214,19 @@ struct SearchView: View {
         searchTask?.cancel()
         searchGeneration &+= 1
         let gen = searchGeneration
+        let mode = searchMode
         searchTask = Task {
-            await performSearch(reset: reset, generation: gen)
+            await performSearch(reset: reset, mode: mode, generation: gen)
         }
     }
 
-    private func performSearch(reset: Bool, generation: UInt64) async {
+    private func performSearch(reset: Bool, mode: SearchType, generation: UInt64) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let provider = activeProvider else { return }
 
         let targetPage = reset ? 1 : page + 1
         if reset {
-            results = []
+            if mode == .music { trackResults = [] } else { sheetResults = [] }
             isEnd = true
         }
         errorMessage = nil
@@ -163,15 +238,19 @@ struct SearchView: View {
         }
 
         do {
-            let searchPage = try await provider.search(query: trimmed, page: targetPage, type: .music)
-            guard !Task.isCancelled, searchGeneration == generation else { return }
-            page = targetPage
-            if reset {
-                results = searchPage.tracks
+            if mode == .music {
+                let searchPage = try await provider.search(query: trimmed, page: targetPage, type: .music)
+                guard !Task.isCancelled, searchGeneration == generation else { return }
+                page = targetPage
+                if reset { trackResults = searchPage.tracks } else { trackResults.append(contentsOf: searchPage.tracks) }
+                isEnd = searchPage.isEnd
             } else {
-                results.append(contentsOf: searchPage.tracks)
+                let sheets = try await provider.searchSheets(query: trimmed, page: targetPage)
+                guard !Task.isCancelled, searchGeneration == generation else { return }
+                page = targetPage
+                if reset { sheetResults = sheets.playlists } else { sheetResults.append(contentsOf: sheets.playlists) }
+                isEnd = sheets.isEnd
             }
-            isEnd = searchPage.isEnd
         } catch is CancellationError {
             return
         } catch {

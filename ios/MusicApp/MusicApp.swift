@@ -15,8 +15,16 @@ struct MusicApp: App {
                     await env.bootstrapIfNeeded()
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase != .active {
+                    switch phase {
+                    case .active:
+                        env.downloadManager.resumeAll()
+                    case .background, .inactive:
                         env.libraryStore.savePlaybackSnapshot(env.playerService.makeSnapshot())
+                        if phase == .background {
+                            env.downloadManager.pauseAll()
+                        }
+                    @unknown default:
+                        break
                     }
                 }
         }

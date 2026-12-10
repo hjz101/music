@@ -11,6 +11,8 @@ struct SourcesView: View {
     @State private var isImporting = false
     @State private var importFeedback: String?
     @State private var selectedPluginForConfig: InstalledPluginRecord?
+    @State private var cacheUsageBytes: Int64 = 0
+    @State private var cacheCapMB: Int = 1024
 
     private var catalogPlugins: [InstalledPluginRecord] {
         env.pluginManager.installedPlugins.filter { $0.protocolKind == .musicFree }
@@ -30,6 +32,24 @@ struct SourcesView: View {
                         }
                     }
                     Toggle("优先使用独立解析源（LX / QT）", isOn: Bindable(env.playerService).preferExternalResolvers)
+                }
+
+                Section("离线与播放缓存") {
+                    LabeledContent("已下载离线曲目", value: "\(env.downloadManager.downloadedRecords.count) 首")
+                    LabeledContent("边播边存占用", value: formatByteSize(cacheUsageBytes))
+                    Picker("缓存容量上限", selection: $cacheCapMB) {
+                        Text("500 MB").tag(500)
+                        Text("1 GB").tag(1024)
+                        Text("2 GB").tag(2048)
+                    }
+                    .onChange(of: cacheCapMB) { _, newMB in
+                        env.streamCacheManager.maxBytes = Int64(newMB) * 1024 * 1024
+                        cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
+                    }
+                    Button("清空播放缓存", role: .destructive) {
+                        try? env.streamCacheManager.clearAll()
+                        cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
+                    }
                 }
 
                 if let importFeedback {
@@ -119,7 +139,15 @@ struct SourcesView: View {
                 PluginConfigSheet(plugin: plugin)
                     .environment(env)
             }
+            .onAppear {
+                cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
+                cacheCapMB = max(500, Int(env.streamCacheManager.maxBytes / (1024 * 1024)))
+            }
         }
+    }
+
+    private func formatByteSize(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     @ViewBuilder
