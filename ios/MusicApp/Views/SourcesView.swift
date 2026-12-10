@@ -25,132 +25,124 @@ struct SourcesView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("播放与解析偏好") {
-                    Picker("默认音质", selection: Bindable(env.playerService).preferredQuality) {
-                        ForEach(AudioQuality.allCases, id: \.self) { quality in
-                            Text(quality.displayName).tag(quality)
-                        }
-                    }
-                    Toggle(
-                        "优先使用独立解析源（LX / QT）",
-                        isOn: Binding(
-                            get: { env.playerService.preferExternalResolvers },
-                            set: { newValue in
-                                env.playerService.preferExternalResolvers = newValue
-                                env.downloadManager.preferExternalResolvers = newValue
-                            }
-                        )
-                    )
-                }
+            ZStack {
+                AuroraBackground(
+                    artworkURL: env.playerService.currentTrack?.artworkURL,
+                    artworkIntensity: 0.22
+                )
 
-                Section("离线与播放缓存") {
-                    LabeledContent("已下载离线曲目", value: "\(env.downloadManager.downloadedRecords.count) 首")
-                    LabeledContent("边播边存占用", value: formatByteSize(cacheUsageBytes))
-                    Picker("缓存容量上限", selection: $cacheCapMB) {
-                        Text("500 MB").tag(500)
-                        Text("1 GB").tag(1024)
-                        Text("2 GB").tag(2048)
-                    }
-                    .onChange(of: cacheCapMB) { _, newMB in
-                        let bytes = Int64(newMB) * 1024 * 1024
-                        UserDefaults.standard.set(Int(bytes), forKey: AppEnvironment.streamCacheCapKey)
-                        env.streamCacheManager.maxBytes = bytes
-                        cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
-                    }
-                    Button("清空播放缓存", role: .destructive) {
-                        try? env.streamCacheManager.clearAll()
-                        cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
-                    }
-                }
-
-                if let importFeedback {
-                    Section {
-                        Text(importFeedback)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Section {
-                    if catalogPlugins.isEmpty {
-                        Text("暂无目录插件（MusicFree 协议，提供搜歌与歌词）")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(catalogPlugins, id: \.pluginId) { plugin in
-                            pluginRow(plugin)
-                        }
-                    }
-                } header: {
-                    Text("目录 / 搜索插件（MusicFree）")
-                }
-
-                Section {
-                    if resolverPlugins.isEmpty {
-                        Text("暂无直链解析源（支持 LX Music / QT .js 脚本）")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(resolverPlugins, id: \.pluginId) { plugin in
-                            pluginRow(plugin)
-                        }
-                        .onMove { source, destination in
-                            env.pluginManager.moveResolver(fromOffsets: source, toOffset: destination)
-                        }
-                    }
-                } header: {
-                    Text("直链解析源（LX / QT，按顺序优先尝试）")
-                }
-
-                Section {
-                    if env.remoteLibraryManager.sources.isEmpty {
-                        Text("暂无远端曲库，可添加 WebDAV（NAS/网盘）或 OpenSubsonic（Navidrome/Jellyfin）")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(env.remoteLibraryManager.sources, id: \.sourceId) { source in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 22) {
+                        if let importFeedback {
                             HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(source.name)
-                                            .font(.body)
-                                        Text(source.kind.displayName)
-                                            .font(.caption2.bold())
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.accentColor.opacity(0.15))
-                                            .clipShape(Capsule())
-                                    }
-                                    Text(source.baseURLString)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
+                                Image(systemName: "info.circle.fill")
+                                    .foregroundStyle(AppTheme.accentSecondary)
+                                Text(importFeedback)
+                                    .font(.footnote)
+                                    .foregroundStyle(AppTheme.textPrimary)
                                 Spacer()
+                                Button {
+                                    self.importFeedback = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .swipeActions {
-                                Button("删除", role: .destructive) {
-                                    try? env.remoteLibraryManager.deleteSource(id: source.sourceId)
+                            .padding(14)
+                            .glassCard(cornerRadius: 16)
+                        }
+
+                        // Audio & Storage Dashboard
+                        playbackAndCacheSection
+
+                        // Catalog Plugins (MusicFree)
+                        VStack(alignment: .leading, spacing: 10) {
+                            GlassSectionHeader(
+                                title: "目录 / 搜索插件",
+                                subtitle: "MusicFree 协议，提供搜歌、歌单与歌词",
+                                actionTitle: "导入",
+                                action: { showFileImporter = true }
+                            )
+                            if catalogPlugins.isEmpty {
+                                emptyGlassHint("暂未导入目录插件，点击右上角 + 通过 URL 订阅或本地 .js 文件导入")
+                            } else {
+                                VStack(spacing: 10) {
+                                    ForEach(catalogPlugins, id: \.pluginId) { plugin in
+                                        pluginCard(plugin, resolverIndex: nil, resolverTotal: 0)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Media Resolvers (LX / QT)
+                        VStack(alignment: .leading, spacing: 10) {
+                            GlassSectionHeader(
+                                title: "直链解析源",
+                                subtitle: "LX Music / QT 协议，按顺序优先尝试高音质解析"
+                            )
+                            if resolverPlugins.isEmpty {
+                                emptyGlassHint("暂未导入直链解析源，导入 .js 脚本后即可自动接管无损与 Hi-Res 解析")
+                            } else {
+                                VStack(spacing: 10) {
+                                    ForEach(Array(resolverPlugins.enumerated()), id: \.element.pluginId) { idx, plugin in
+                                        pluginCard(plugin, resolverIndex: idx, resolverTotal: resolverPlugins.count)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Remote Libraries (WebDAV / OpenSubsonic)
+                        VStack(alignment: .leading, spacing: 10) {
+                            GlassSectionHeader(
+                                title: "远端曲库",
+                                subtitle: "WebDAV（NAS/网盘）与 OpenSubsonic（Navidrome/Jellyfin）",
+                                actionTitle: "添加",
+                                action: { showAddRemoteSource = true }
+                            )
+                            if env.remoteLibraryManager.sources.isEmpty {
+                                Button {
+                                    showAddRemoteSource = true
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "plus.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(AppTheme.accentSecondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("添加 WebDAV / OpenSubsonic 曲库")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(AppTheme.textPrimary)
+                                            Text("密码仅加密存储于系统 Keychain")
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.textSecondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(AppTheme.textTertiary)
+                                    }
+                                    .padding(14)
+                                    .glassCard(cornerRadius: 18)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                VStack(spacing: 10) {
+                                    ForEach(env.remoteLibraryManager.sources, id: \.sourceId) { source in
+                                        remoteSourceCard(source)
+                                    }
                                 }
                             }
                         }
                     }
-                    Button {
-                        showAddRemoteSource = true
-                    } label: {
-                        Label("添加 WebDAV / OpenSubsonic 曲库", systemImage: "plus.circle")
-                    }
-                } header: {
-                    Text("远端曲库（WebDAV / OpenSubsonic）")
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                 }
             }
-            .contentMargins(.bottom, env.playerService.currentTrack == nil ? 0 : 72, for: .scrollContent)
             .navigationTitle("源管理")
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    EditButton()
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
@@ -171,9 +163,11 @@ struct SourcesView: View {
                         }
                     } label: {
                         if isImporting {
-                            ProgressView()
+                            ProgressView().tint(AppTheme.textPrimary)
                         } else {
                             Image(systemName: "plus")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
                         }
                     }
                 }
@@ -197,10 +191,12 @@ struct SourcesView: View {
             .sheet(item: $selectedPluginForConfig) { plugin in
                 PluginConfigSheet(plugin: plugin)
                     .environment(env)
+                    .preferredColorScheme(.dark)
             }
             .sheet(isPresented: $showAddRemoteSource) {
                 AddRemoteSourceSheet()
                     .environment(env)
+                    .preferredColorScheme(.dark)
             }
             .onAppear {
                 cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
@@ -209,23 +205,120 @@ struct SourcesView: View {
         }
     }
 
-    private func formatByteSize(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    private var playbackAndCacheSection: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                // Default Quality Tile
+                Menu {
+                    ForEach(AudioQuality.allCases, id: \.self) { quality in
+                        Button {
+                            env.playerService.preferredQuality = quality
+                        } label: {
+                            if quality == env.playerService.preferredQuality {
+                                Label(quality.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(quality.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Image(systemName: "hifispeaker.fill")
+                                .foregroundStyle(AppTheme.accentSecondary)
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textTertiary)
+                        }
+                        Text("默认音质")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                        Text(env.playerService.preferredQuality.displayName)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .lineLimit(1)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassCard(cornerRadius: 18)
+                }
+
+                // Cache Usage Tile
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: "internaldrive.fill")
+                            .foregroundStyle(AppTheme.accentEmerald)
+                        Spacer()
+                        Menu {
+                            Button("上限 500 MB") { updateCacheCap(500) }
+                            Button("上限 1 GB") { updateCacheCap(1024) }
+                            Button("上限 2 GB") { updateCacheCap(2048) }
+                            Divider()
+                            Button("清空播放缓存", role: .destructive) {
+                                try? env.streamCacheManager.clearAll()
+                                cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    Text("离线 \(env.downloadManager.downloadedRecords.count) 首 · 缓存")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                    Text(formatByteSize(cacheUsageBytes))
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassCard(cornerRadius: 18)
+            }
+
+            // Resolver Preference Toggle
+            Toggle(
+                isOn: Binding(
+                    get: { env.playerService.preferExternalResolvers },
+                    set: { newValue in
+                        env.playerService.preferExternalResolvers = newValue
+                        env.downloadManager.preferExternalResolvers = newValue
+                    }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("优先使用独立解析源（LX / QT）")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("开启后优先走直链解析脚本，失败自动回退原目录源")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+            .padding(14)
+            .glassCard(cornerRadius: 18)
+        }
     }
 
-    @ViewBuilder
-    private func pluginRow(_ plugin: InstalledPluginRecord) -> some View {
+    private func pluginCard(
+        _ plugin: InstalledPluginRecord,
+        resolverIndex: Int?,
+        resolverTotal: Int
+    ) -> some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
                     Text(plugin.name)
-                        .font(.body)
-                    Text(plugin.protocolKind.displayBadge)
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.15))
-                        .clipShape(Capsule())
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+                    GlassBadge(
+                        text: plugin.protocolKind.displayBadge,
+                        tint: plugin.protocolKind == .musicFree ? AppTheme.accentSecondary : AppTheme.accentPrimary
+                    )
                 }
                 HStack(spacing: 6) {
                     Text("v\(plugin.version)")
@@ -235,18 +328,50 @@ struct SourcesView: View {
                     }
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AppTheme.textSecondary)
                 .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
+
+            if let idx = resolverIndex, resolverTotal > 1 {
+                HStack(spacing: 4) {
+                    Button {
+                        env.pluginManager.moveResolver(fromOffsets: IndexSet(integer: idx), toOffset: max(0, idx - 1))
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.caption2.bold())
+                            .foregroundStyle(idx > 0 ? AppTheme.textPrimary : AppTheme.textTertiary)
+                            .frame(width: 26, height: 26)
+                            .background(Color.white.opacity(0.08), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(idx == 0)
+
+                    Button {
+                        env.pluginManager.moveResolver(fromOffsets: IndexSet(integer: idx), toOffset: min(resolverTotal, idx + 2))
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.bold())
+                            .foregroundStyle(idx < resolverTotal - 1 ? AppTheme.textPrimary : AppTheme.textTertiary)
+                            .frame(width: 26, height: 26)
+                            .background(Color.white.opacity(0.08), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(idx >= resolverTotal - 1)
+                }
+            }
 
             Button {
                 selectedPluginForConfig = plugin
             } label: {
                 Image(systemName: "slider.horizontal.3")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .background(Color.white.opacity(0.08), in: Circle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
 
             Toggle("", isOn: Binding(
                 get: { plugin.isEnabled },
@@ -261,12 +386,88 @@ struct SourcesView: View {
                 }
             ))
             .labelsHidden()
+            .tint(AppTheme.accentPrimary)
         }
-        .swipeActions {
-            Button("删除", role: .destructive) {
+        .padding(14)
+        .glassCard(cornerRadius: 18)
+        .contextMenu {
+            Button {
+                selectedPluginForConfig = plugin
+            } label: {
+                Label("插件配置 / 变量", systemImage: "slider.horizontal.3")
+            }
+            Button(role: .destructive) {
                 try? env.pluginManager.deletePlugin(id: plugin.pluginId)
+            } label: {
+                Label("删除插件", systemImage: "trash")
             }
         }
+    }
+
+    private func remoteSourceCard(_ source: RemoteSourceRecord) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: source.kind == .webdav ? "externaldrive.connected.to.line.below" : "server.rack")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(
+                    source.kind == .webdav ? AppTheme.emeraldGradient : AppTheme.roseGradient,
+                    in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                )
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(source.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+                    GlassBadge(
+                        text: source.kind.displayName,
+                        tint: source.kind == .webdav ? AppTheme.accentEmerald : AppTheme.accentRose
+                    )
+                }
+                Text(source.baseURLString)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button(role: .destructive) {
+                try? env.remoteLibraryManager.deleteSource(id: source.sourceId)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.caption.bold())
+                    .foregroundStyle(AppTheme.accentRose)
+                    .frame(width: 34, height: 34)
+                    .background(AppTheme.accentRose.opacity(0.14), in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 18)
+    }
+
+    private func emptyGlassHint(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(AppTheme.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .glassCard(cornerRadius: 16, fillOpacity: 0.05)
+    }
+
+    private func updateCacheCap(_ newMB: Int) {
+        cacheCapMB = newMB
+        let bytes = Int64(newMB) * 1024 * 1024
+        UserDefaults.standard.set(Int(bytes), forKey: AppEnvironment.streamCacheCapKey)
+        env.streamCacheManager.maxBytes = bytes
+        cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
+    }
+
+    private func formatByteSize(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     private func runURLImport() async {

@@ -11,91 +11,103 @@ struct LocalLibraryView: View {
     @State private var feedbackMessage: String?
 
     var body: some View {
-        List {
-            if let feedbackMessage {
-                Section {
-                    Text(feedbackMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+        ZStack {
+            AuroraBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
+            List {
+                if let feedbackMessage {
+                    Section {
+                        Text(feedbackMessage)
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    .listRowBackground(Color.white.opacity(0.06))
                 }
-            }
 
-            Section("已关联文件夹（实时同步）") {
-                if env.localLibraryManager.folders.isEmpty {
-                    Text("点击右上角 + 关联「文件」App 或 iCloud Drive 中的音乐文件夹")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(env.localLibraryManager.folders, id: \.folderId) { folder in
-                        NavigationLink {
-                            LocalFolderBrowserView(
-                                folderId: folder.folderId,
-                                title: folder.name,
-                                subpath: nil
-                            )
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(.tint)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(folder.name)
-                                        .font(.body)
-                                    let count = env.localLibraryManager.folderTracksById[folder.folderId]?.count ?? 0
-                                    Text("\(count) 首音频")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                Section("已关联文件夹（实时同步）") {
+                    if env.localLibraryManager.folders.isEmpty {
+                        Text("点击右上角 + 关联「文件」App 或 iCloud Drive 中的音乐文件夹")
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .listRowBackground(Color.white.opacity(0.06))
+                    } else {
+                        ForEach(env.localLibraryManager.folders, id: \.folderId) { folder in
+                            NavigationLink {
+                                LocalFolderBrowserView(
+                                    folderId: folder.folderId,
+                                    title: folder.name,
+                                    subpath: nil
+                                )
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder.fill")
+                                        .foregroundStyle(AppTheme.accentSecondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(folder.name)
+                                            .font(.body)
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                        let count = env.localLibraryManager.folderTracksById[folder.folderId]?.count ?? 0
+                                        Text("\(count) 首音频")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                    }
+                                }
+                            }
+                            .listRowBackground(Color.white.opacity(0.06))
+                            .swipeActions {
+                                Button("移除", role: .destructive) {
+                                    try? env.localLibraryManager.removeFolder(id: folder.folderId)
                                 }
                             }
                         }
-                        .swipeActions {
-                            Button("移除", role: .destructive) {
-                                try? env.localLibraryManager.removeFolder(id: folder.folderId)
-                            }
-                        }
                     }
                 }
-            }
 
-            Section("已导入单曲") {
-                if env.localLibraryManager.singleTracks.isEmpty {
-                    Text("支持 MP3 / M4A / AAC / FLAC / ALAC / WAV / AIFF")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Button {
-                        env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: 0)
-                    } label: {
-                        Label("播放全部单曲（\(env.localLibraryManager.singleTracks.count) 首）", systemImage: "play.fill")
-                    }
-                    ForEach(Array(env.localLibraryManager.singleTracks.enumerated()), id: \.offset) { idx, track in
+                Section("已导入单曲") {
+                    if env.localLibraryManager.singleTracks.isEmpty {
+                        Text("支持 MP3 / M4A / AAC / FLAC / ALAC / WAV / AIFF")
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .listRowBackground(Color.white.opacity(0.06))
+                    } else {
                         Button {
-                            env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: idx)
+                            env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: 0)
                         } label: {
-                            TrackRowContent(track: track)
+                            Label("播放全部单曲（\(env.localLibraryManager.singleTracks.count) 首）", systemImage: "play.fill")
+                                .foregroundStyle(AppTheme.accentSecondary)
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu {
+                        .listRowBackground(Color.white.opacity(0.06))
+                        ForEach(Array(env.localLibraryManager.singleTracks.enumerated()), id: \.offset) { idx, track in
                             Button {
-                                env.playerService.enqueueNext(track)
+                                env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: idx)
                             } label: {
-                                Label("下一首播放", systemImage: "text.insert")
+                                TrackRowContent(track: track)
                             }
-                            Button {
-                                env.libraryStore.toggleFavorite(track)
-                            } label: {
-                                Label(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏", systemImage: "heart")
+                            .buttonStyle(.plain)
+                            .listRowBackground(Color.white.opacity(0.06))
+                            .contextMenu {
+                                Button {
+                                    env.playerService.enqueueNext(track)
+                                } label: {
+                                    Label("下一首播放", systemImage: "text.insert")
+                                }
+                                Button {
+                                    env.libraryStore.toggleFavorite(track)
+                                } label: {
+                                    Label(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏", systemImage: "heart")
+                                }
                             }
-                        }
-                        .swipeActions {
-                            Button("移除", role: .destructive) {
-                                try? env.localLibraryManager.removeTrack(id: track.id)
+                            .swipeActions {
+                                Button("移除", role: .destructive) {
+                                    try? env.localLibraryManager.removeTrack(id: track.id)
+                                }
                             }
                         }
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
-        .contentMargins(.bottom, env.playerService.currentTrack == nil ? 0 : 72, for: .scrollContent)
         .navigationTitle("本地音乐")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -212,58 +224,68 @@ private struct LocalFolderBrowserView: View {
     }
 
     var body: some View {
-        List {
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            }
-
-            if !tracks.isEmpty {
-                Button {
-                    env.playerService.play(tracks: tracks, startIndex: 0)
-                } label: {
-                    Label("播放本目录全部（\(tracks.count) 首）", systemImage: "play.fill")
+        ZStack {
+            AuroraBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
+            List {
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.accentRose)
+                        .listRowBackground(Color.white.opacity(0.06))
                 }
-            }
 
-            ForEach(items) { item in
-                switch item {
-                case .directory(_, let name, let path):
-                    NavigationLink {
-                        LocalFolderBrowserView(folderId: folderId, title: name, subpath: path)
-                    } label: {
-                        Label(name, systemImage: "folder")
-                    }
-                case .track(let track):
+                if !tracks.isEmpty {
                     Button {
-                        if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
-                            env.playerService.play(tracks: tracks, startIndex: idx)
-                        } else {
-                            env.playerService.play(tracks: [track], startIndex: 0)
-                        }
+                        env.playerService.play(tracks: tracks, startIndex: 0)
                     } label: {
-                        TrackRowContent(track: track)
+                        Label("播放本目录全部（\(tracks.count) 首）", systemImage: "play.fill")
+                            .foregroundStyle(AppTheme.accentSecondary)
                     }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button {
-                            env.playerService.enqueueNext(track)
+                    .listRowBackground(Color.white.opacity(0.06))
+                }
+
+                ForEach(items) { item in
+                    switch item {
+                    case .directory(_, let name, let path):
+                        NavigationLink {
+                            LocalFolderBrowserView(folderId: folderId, title: name, subpath: path)
                         } label: {
-                            Label("下一首播放", systemImage: "text.insert")
+                            Label(name, systemImage: "folder")
+                                .foregroundStyle(AppTheme.textPrimary)
                         }
+                        .listRowBackground(Color.white.opacity(0.06))
+                    case .track(let track):
                         Button {
-                            env.libraryStore.toggleFavorite(track)
+                            if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
+                                env.playerService.play(tracks: tracks, startIndex: idx)
+                            } else {
+                                env.playerService.play(tracks: [track], startIndex: 0)
+                            }
                         } label: {
-                            Label(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏", systemImage: "heart")
+                            TrackRowContent(track: track)
                         }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.white.opacity(0.06))
+                        .contextMenu {
+                            Button {
+                                env.playerService.enqueueNext(track)
+                            } label: {
+                                Label("下一首播放", systemImage: "text.insert")
+                            }
+                            Button {
+                                env.libraryStore.toggleFavorite(track)
+                            } label: {
+                                Label(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏", systemImage: "heart")
+                            }
+                        }
+                    case .playlist:
+                        EmptyView()
                     }
-                case .playlist:
-                    EmptyView()
                 }
             }
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
-        .contentMargins(.bottom, env.playerService.currentTrack == nil ? 0 : 72, for: .scrollContent)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .overlay {

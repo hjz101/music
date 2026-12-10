@@ -30,182 +30,312 @@ struct SearchView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if !providers.isEmpty {
-                    Picker("搜索类型", selection: $searchMode) {
-                        Text("单曲").tag(SearchType.music)
-                        Text("歌单").tag(SearchType.sheet)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .padding(.top, 8)
-                    .onChange(of: searchMode) { _, _ in
-                        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            startSearch(reset: true)
-                        }
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(providers, id: \.sourceId) { provider in
-                                let selected = activeProvider?.sourceId == provider.sourceId
-                                Button {
-                                    selectedSourceId = provider.sourceId
-                                    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        startSearch(reset: true)
-                                    }
-                                } label: {
-                                    Text(provider.displayName)
-                                        .font(.subheadline.weight(selected ? .semibold : .regular))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(selected ? Color.accentColor : Color.secondary.opacity(0.15))
-                                        .foregroundStyle(selected ? Color.white : Color.primary)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal)
-                        .padding(.vertical, 8)
-                    }
-                }
+            ZStack {
+                AuroraBackground(
+                    artworkURL: env.playerService.currentTrack?.artworkURL,
+                    artworkIntensity: 0.22
+                )
 
                 if providers.isEmpty {
-                    ContentUnavailableView(
-                        "尚未配置可搜索源",
-                        systemImage: "puzzlepiece.extension",
-                        description: Text("请先到「源管理」导入 MusicFree 搜索插件，或添加 OpenSubsonic 远端曲库")
-                    )
+                    emptySourcesCard
                 } else {
-                    List {
-                        if let errorMessage {
-                            Text(errorMessage)
-                                .foregroundStyle(.red)
-                                .font(.footnote)
-                        }
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            modeAndSourceHeader
 
-                        if searchMode == .music {
-                            ForEach(Array(trackResults.enumerated()), id: \.offset) { idx, track in
-                                Button {
-                                    env.playerService.play(tracks: trackResults, startIndex: idx)
-                                } label: {
-                                    HStack {
-                                        TrackRowContent(track: track)
-                                        if env.downloadManager.isDownloaded(track) {
-                                            Image(systemName: "arrow.down.circle.fill")
-                                                .font(.caption)
-                                                .foregroundStyle(.green)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button {
-                                        env.playerService.enqueueNext(track)
-                                    } label: {
-                                        Label("下一首播放", systemImage: "text.insert")
-                                    }
-                                    Button {
-                                        env.libraryStore.toggleFavorite(track)
-                                    } label: {
-                                        Label(
-                                            env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏",
-                                            systemImage: env.libraryStore.isFavorite(track) ? "heart.slash" : "heart"
-                                        )
-                                    }
-                                    Button {
-                                        trackForPlaylist = track
-                                    } label: {
-                                        Label("加入歌单", systemImage: "text.badge.plus")
-                                    }
-                                    Button {
-                                        env.downloadManager.enqueue(
-                                            track: track,
-                                            preferredQuality: env.playerService.preferredQuality
-                                        )
-                                    } label: {
-                                        Label("离线下载", systemImage: "arrow.down.circle")
-                                    }
-                                }
+                            if let errorMessage {
+                                Text(errorMessage)
+                                    .font(.footnote)
+                                    .foregroundStyle(AppTheme.accentRose)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .glassCard(cornerRadius: 14)
                             }
-                        } else {
-                            ForEach(Array(sheetResults.enumerated()), id: \.offset) { _, sheet in
-                                NavigationLink {
-                                    RemotePlaylistDetailView(playlist: sheet)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        AsyncImage(url: sheet.artworkURL) { phase in
-                                            if let image = phase.image {
-                                                image.resizable().scaledToFill()
-                                            } else {
-                                                ZStack {
-                                                    RoundedRectangle(cornerRadius: 8)
-                                                        .fill(Color.secondary.opacity(0.15))
-                                                    Image(systemName: "music.note.list")
-                                                        .foregroundStyle(.secondary)
-                                                }
-                                            }
-                                        }
-                                        .frame(width: 48, height: 48)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
 
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(sheet.title)
-                                                .font(.body)
-                                                .lineLimit(1)
-                                            HStack(spacing: 6) {
-                                                if let artist = sheet.artist, !artist.isEmpty {
-                                                    Text(artist)
-                                                }
-                                                if let count = sheet.worksNum {
-                                                    Text("· \(count) 首")
-                                                }
-                                            }
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        let hasItems = searchMode == .music ? !trackResults.isEmpty : !sheetResults.isEmpty
-                        if hasItems && !isEnd {
-                            Button {
-                                startSearch(reset: false)
-                            } label: {
+                            if isSearching && (searchMode == .music ? trackResults.isEmpty : sheetResults.isEmpty) {
                                 HStack {
                                     Spacer()
-                                    if isSearching {
+                                    VStack(spacing: 10) {
                                         ProgressView()
-                                    } else {
-                                        Text("加载更多")
+                                            .tint(AppTheme.accentSecondary)
+                                        Text("正在搜索...")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.textSecondary)
                                     }
+                                    .padding(.vertical, 48)
                                     Spacer()
                                 }
+                            } else if searchMode == .music {
+                                trackResultsSection
+                            } else {
+                                sheetResultsSection
+                            }
+
+                            let hasItems = searchMode == .music ? !trackResults.isEmpty : !sheetResults.isEmpty
+                            if hasItems && !isEnd {
+                                Button {
+                                    startSearch(reset: false)
+                                } label: {
+                                    HStack {
+                                        Spacer()
+                                        if isSearching {
+                                            ProgressView().tint(AppTheme.textPrimary)
+                                        } else {
+                                            Text("加载更多")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(AppTheme.accentSecondary)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(.vertical, 12)
+                                    .glassCard(cornerRadius: 14)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
-                    }
-                    .listStyle(.plain)
-                    .contentMargins(.bottom, env.playerService.currentTrack == nil ? 0 : 72, for: .scrollContent)
-                    .overlay {
-                        let empty = searchMode == .music ? trackResults.isEmpty : sheetResults.isEmpty
-                        if isSearching && empty {
-                            ProgressView("搜索中...")
-                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                        .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                     }
                 }
             }
             .navigationTitle("搜索")
-            .searchable(text: $query, prompt: searchMode == .music ? "搜索歌曲或歌手" : "搜索平台公开歌单")
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .searchable(text: $query, prompt: searchMode == .music ? "搜索歌曲、歌手或专辑" : "搜索平台公开歌单")
             .onSubmit(of: .search) {
                 startSearch(reset: true)
             }
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistSheet(track: track)
                     .environment(env)
+                    .preferredColorScheme(.dark)
+            }
+        }
+    }
+
+    private var emptySourcesCard: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "magnifyingglass.circle.fill")
+                .font(.system(size: 52))
+                .foregroundStyle(AppTheme.primaryGradient)
+            Text("尚未配置可搜索源")
+                .font(.title3.bold())
+                .foregroundStyle(AppTheme.textPrimary)
+            Text("请先前往「源管理」导入 MusicFree 搜索插件，或添加 OpenSubsonic 远端曲库即可开始搜索。")
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(28)
+        .glassCard(cornerRadius: 24)
+        .padding(.horizontal, 24)
+    }
+
+    private var modeAndSourceHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                modeChip(title: "单曲", mode: .music, icon: "music.note")
+                modeChip(title: "歌单", mode: .sheet, icon: "music.note.list")
+                Spacer()
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(providers, id: \.sourceId) { provider in
+                        let selected = activeProvider?.sourceId == provider.sourceId
+                        Button {
+                            selectedSourceId = provider.sourceId
+                            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                startSearch(reset: true)
+                            }
+                        } label: {
+                            Text(provider.displayName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(selected ? Color.white : AppTheme.textSecondary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background {
+                                    if selected {
+                                        Capsule().fill(AppTheme.primaryGradient)
+                                    } else {
+                                        Capsule().fill(Color.white.opacity(0.08))
+                                    }
+                                }
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        selected ? Color.white.opacity(0.28) : Color.white.opacity(0.12),
+                                        lineWidth: 0.6
+                                    )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func modeChip(title: String, mode: SearchType, icon: String) -> some View {
+        let selected = searchMode == mode
+        return Button {
+            guard searchMode != mode else { return }
+            searchMode = mode
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                startSearch(reset: true)
+            }
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(selected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(
+                    selected ? Color.white.opacity(0.16) : Color.white.opacity(0.06),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        selected ? AppTheme.accentSecondary.opacity(0.55) : Color.white.opacity(0.1),
+                        lineWidth: 0.7
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var trackResultsSection: some View {
+        if trackResults.isEmpty && !isSearching {
+            VStack(spacing: 8) {
+                Image(systemName: "waveform.and.magnifyingglass")
+                    .font(.title2)
+                    .foregroundStyle(AppTheme.textTertiary)
+                Text("输入关键词搜索全网或自建曲库")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 44)
+            .glassCard(cornerRadius: 20, fillOpacity: 0.05)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(trackResults.enumerated()), id: \.offset) { idx, track in
+                    Button {
+                        env.playerService.play(tracks: trackResults, startIndex: idx)
+                    } label: {
+                        TrackRowContent(
+                            track: track,
+                            isPlaying: env.playerService.currentTrack?.id == track.id
+                                && env.playerService.currentTrack?.sourceId == track.sourceId,
+                            isDownloaded: env.downloadManager.isDownloaded(track)
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            env.playerService.enqueueNext(track)
+                        } label: {
+                            Label("下一首播放", systemImage: "text.insert")
+                        }
+                        Button {
+                            env.libraryStore.toggleFavorite(track)
+                        } label: {
+                            Label(
+                                env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏",
+                                systemImage: env.libraryStore.isFavorite(track) ? "heart.slash" : "heart"
+                            )
+                        }
+                        Button {
+                            trackForPlaylist = track
+                        } label: {
+                            Label("加入歌单", systemImage: "text.badge.plus")
+                        }
+                        Button {
+                            env.downloadManager.enqueue(
+                                track: track,
+                                preferredQuality: env.playerService.preferredQuality
+                            )
+                        } label: {
+                            Label("离线下载", systemImage: "arrow.down.circle")
+                        }
+                    }
+
+                    if idx < trackResults.count - 1 {
+                        Divider()
+                            .overlay(Color.white.opacity(0.08))
+                            .padding(.leading, 74)
+                    }
+                }
+            }
+            .glassCard(cornerRadius: 20)
+        }
+    }
+
+    @ViewBuilder
+    private var sheetResultsSection: some View {
+        if sheetResults.isEmpty && !isSearching {
+            VStack(spacing: 8) {
+                Image(systemName: "music.note.list")
+                    .font(.title2)
+                    .foregroundStyle(AppTheme.textTertiary)
+                Text("输入关键词搜索公开歌单")
+                    .font(.footnote)
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 44)
+            .glassCard(cornerRadius: 20, fillOpacity: 0.05)
+        } else {
+            let columns = [
+                GridItem(.flexible(), spacing: 14),
+                GridItem(.flexible(), spacing: 14)
+            ]
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(Array(sheetResults.enumerated()), id: \.offset) { _, sheet in
+                    NavigationLink {
+                        RemotePlaylistDetailView(playlist: sheet)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ZStack(alignment: .bottomTrailing) {
+                                ArtworkView(
+                                    url: sheet.artworkURL,
+                                    seed: sheet.title,
+                                    cornerRadius: 16,
+                                    icon: "music.note.list",
+                                    iconSize: 32
+                                )
+                                .aspectRatio(1, contentMode: .fit)
+
+                                if let count = sheet.worksNum {
+                                    Text("\(count) 首")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(.ultraThinMaterial, in: Capsule())
+                                        .padding(8)
+                                }
+                            }
+
+                            Text(sheet.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(2)
+
+                            if let artist = sheet.artist, !artist.isEmpty {
+                                Text(artist)
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(10)
+                        .glassCard(cornerRadius: 20)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -267,17 +397,26 @@ private struct AddToPlaylistSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if env.libraryStore.playlists.isEmpty {
-                    ContentUnavailableView("暂无歌单", systemImage: "music.note.list", description: Text("请先在曲库中新建歌单"))
-                } else {
-                    ForEach(env.libraryStore.playlists, id: \.playlistId) { playlist in
-                        Button(playlist.name) {
-                            env.libraryStore.addTrack(track, toPlaylist: playlist.playlistId)
-                            dismiss()
+            ZStack {
+                AuroraBackground()
+                List {
+                    if env.libraryStore.playlists.isEmpty {
+                        ContentUnavailableView("暂无歌单", systemImage: "music.note.list", description: Text("请先在曲库中新建歌单"))
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(env.libraryStore.playlists, id: \.playlistId) { playlist in
+                            Button {
+                                env.libraryStore.addTrack(track, toPlaylist: playlist.playlistId)
+                                dismiss()
+                            } label: {
+                                Label(playlist.name, systemImage: "music.note.list")
+                                    .foregroundStyle(AppTheme.textPrimary)
+                            }
+                            .listRowBackground(Color.white.opacity(0.06))
                         }
                     }
                 }
+                .scrollContentBackground(.hidden)
             }
             .navigationTitle("加入歌单")
             .toolbar {

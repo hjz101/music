@@ -17,7 +17,9 @@ struct ImportPlaylistSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ZStack {
+                AuroraBackground()
+                Form {
                 if importProviders.isEmpty {
                     ContentUnavailableView(
                         "无支持歌单导入的插件",
@@ -67,6 +69,8 @@ struct ImportPlaylistSheet: View {
                         .disabled(isImporting || urlOrText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
+            }
+            .scrollContentBackground(.hidden)
             }
             .navigationTitle("导入外部歌单")
             .toolbar {

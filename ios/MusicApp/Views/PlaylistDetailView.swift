@@ -14,39 +14,59 @@ struct PlaylistDetailView: View {
 
     var body: some View {
         let tracks = playlist?.decodedTracks() ?? []
-        List {
-            if !tracks.isEmpty {
-                Button {
-                    env.playerService.play(tracks: tracks, startIndex: 0)
-                } label: {
-                    Label("播放全部（\(tracks.count) 首）", systemImage: "play.fill")
-                }
-            }
-
-            if tracks.isEmpty {
-                ContentUnavailableView(
-                    "歌单为空",
-                    systemImage: "music.note.list",
-                    description: Text("在搜索页可将歌曲加入此歌单")
-                )
-                .listRowBackground(Color.clear)
-            } else {
-                ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+        ZStack {
+            AuroraBackground(artworkURL: tracks.first?.artworkURL, artworkIntensity: 0.30)
+            List {
+                if !tracks.isEmpty {
                     Button {
-                        env.playerService.play(tracks: tracks, startIndex: idx)
+                        env.playerService.play(tracks: tracks, startIndex: 0)
                     } label: {
-                        TrackRowContent(track: track)
+                        HStack {
+                            Image(systemName: "play.fill")
+                            Text("播放全部（\(tracks.count) 首）")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(AppTheme.primaryGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
                 }
-                .onDelete { offsets in
-                    for idx in offsets.sorted(by: >) {
-                        env.libraryStore.removeTrack(at: idx, fromPlaylist: playlistId)
+
+                if tracks.isEmpty {
+                    ContentUnavailableView(
+                        "歌单为空",
+                        systemImage: "music.note.list",
+                        description: Text("在搜索页可将歌曲加入此歌单")
+                    )
+                    .listRowBackground(Color.clear)
+                } else {
+                    ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                        Button {
+                            env.playerService.play(tracks: tracks, startIndex: idx)
+                        } label: {
+                            TrackRowContent(
+                                track: track,
+                                isPlaying: env.playerService.currentTrack?.id == track.id
+                                    && env.playerService.currentTrack?.sourceId == track.sourceId,
+                                isDownloaded: env.downloadManager.isDownloaded(track)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.white.opacity(0.06))
+                    }
+                    .onDelete { offsets in
+                        for idx in offsets.sorted(by: >) {
+                            env.libraryStore.removeTrack(at: idx, fromPlaylist: playlistId)
+                        }
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
-        .contentMargins(.bottom, env.playerService.currentTrack == nil ? 0 : 72, for: .scrollContent)
         .navigationTitle(playlist?.name ?? "歌单")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

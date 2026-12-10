@@ -30,7 +30,9 @@ struct AddRemoteSourceSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ZStack {
+                AuroraBackground()
+                Form {
                 Section("服务类型") {
                     Picker("协议", selection: $kind) {
                         ForEach(RemoteSourceKind.allCases, id: \.self) { item in
@@ -92,6 +94,8 @@ struct AddRemoteSourceSheet: View {
                             .foregroundStyle(.red)
                     }
                 }
+            }
+            .scrollContentBackground(.hidden)
             }
             .navigationTitle("添加远端曲库")
             .navigationBarTitleDisplayMode(.inline)

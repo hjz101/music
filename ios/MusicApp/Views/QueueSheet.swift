@@ -8,26 +8,29 @@ struct QueueSheet: View {
     var body: some View {
         let player = env.playerService
         NavigationStack {
-            List {
-                ForEach(Array(player.queue.enumerated()), id: \.offset) { idx, track in
-                    Button {
-                        player.playTrackAt(index: idx)
-                    } label: {
-                        HStack {
-                            TrackRowContent(track: track)
-                            if player.currentIndex == idx {
-                                Image(systemName: "waveform")
-                                    .foregroundStyle(.tint)
-                            }
+            ZStack {
+                AuroraBackground(artworkURL: player.currentTrack?.artworkURL)
+                List {
+                    ForEach(Array(player.queue.enumerated()), id: \.offset) { idx, track in
+                        Button {
+                            player.playTrackAt(index: idx)
+                        } label: {
+                            TrackRowContent(
+                                track: track,
+                                isPlaying: player.currentIndex == idx,
+                                isDownloaded: env.downloadManager.isDownloaded(track)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.white.opacity(player.currentIndex == idx ? 0.12 : 0.06))
+                    }
+                    .onDelete { offsets in
+                        for idx in offsets.sorted(by: >) {
+                            player.removeFromQueue(at: idx)
                         }
                     }
-                    .buttonStyle(.plain)
                 }
-                .onDelete { offsets in
-                    for idx in offsets.sorted(by: >) {
-                        player.removeFromQueue(at: idx)
-                    }
-                }
+                .scrollContentBackground(.hidden)
             }
             .navigationTitle("播放队列（\(player.queue.count)）")
             .toolbar {

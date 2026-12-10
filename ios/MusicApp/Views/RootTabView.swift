@@ -11,7 +11,7 @@ struct RootTabView: View {
             TabView(selection: $selectedTab) {
                 LibraryView()
                     .tabItem {
-                        Label("曲库", systemImage: "music.note.house")
+                        Label("曲库", systemImage: "music.note.house.fill")
                     }
                     .tag(0)
 
@@ -23,7 +23,7 @@ struct RootTabView: View {
 
                 SourcesView()
                     .tabItem {
-                        Label("源管理", systemImage: "puzzlepiece.extension")
+                        Label("源管理", systemImage: "sparkles.rectangle.stack.fill")
                     }
                     .tag(2)
             }
@@ -32,13 +32,17 @@ struct RootTabView: View {
                 MiniPlayerBar {
                     showNowPlaying = true
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 56)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 64)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .sheet(isPresented: $showNowPlaying) {
+        .animation(.spring(response: 0.35, dampingFraction: 0.86), value: env.playerService.currentTrack?.id)
+        .fullScreenCover(isPresented: $showNowPlaying) {
             NowPlayingView()
                 .environment(env)
+                .preferredColorScheme(.dark)
+                .tint(AppTheme.accentPrimary)
         }
     }
 }

@@ -19,90 +19,100 @@ struct RemoteLibraryBrowserView: View {
     }
 
     var body: some View {
-        List {
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            }
-
-            if !tracks.isEmpty {
-                Button {
-                    env.playerService.play(tracks: tracks, startIndex: 0)
-                } label: {
-                    Label("播放本页全部（\(tracks.count) 首）", systemImage: "play.fill")
+        ZStack {
+            AuroraBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
+            List {
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.accentRose)
+                        .listRowBackground(Color.white.opacity(0.06))
                 }
-            }
 
-            ForEach(items) { item in
-                switch item {
-                case .playlist(let sheet):
-                    NavigationLink {
-                        RemotePlaylistDetailView(playlist: sheet)
+                if !tracks.isEmpty {
+                    Button {
+                        env.playerService.play(tracks: tracks, startIndex: 0)
                     } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "music.note.list")
-                                .foregroundStyle(.tint)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(sheet.title)
-                                    .font(.body)
-                                    .lineLimit(1)
-                                if let count = sheet.worksNum {
-                                    Text("\(count) 首")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                        Label("播放本页全部（\(tracks.count) 首）", systemImage: "play.fill")
+                            .foregroundStyle(AppTheme.accentSecondary)
+                    }
+                    .listRowBackground(Color.white.opacity(0.06))
+                }
+
+                ForEach(items) { item in
+                    switch item {
+                    case .playlist(let sheet):
+                        NavigationLink {
+                            RemotePlaylistDetailView(playlist: sheet)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "music.note.list")
+                                    .foregroundStyle(AppTheme.accentPrimary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(sheet.title)
+                                        .font(.body)
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .lineLimit(1)
+                                    if let count = sheet.worksNum {
+                                        Text("\(count) 首")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                    }
                                 }
                             }
                         }
-                    }
-                case .directory(_, let name, let nextPath):
-                    NavigationLink {
-                        RemoteLibraryBrowserView(sourceId: sourceId, title: name, path: nextPath)
-                    } label: {
-                        Label(name, systemImage: nextPath.hasPrefix("album:") ? "square.stack" : "folder")
-                    }
-                case .track(let track):
-                    Button {
-                        if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
-                            env.playerService.play(tracks: tracks, startIndex: idx)
-                        } else {
-                            env.playerService.play(tracks: [track], startIndex: 0)
+                        .listRowBackground(Color.white.opacity(0.06))
+                    case .directory(_, let name, let nextPath):
+                        NavigationLink {
+                            RemoteLibraryBrowserView(sourceId: sourceId, title: name, path: nextPath)
+                        } label: {
+                            Label(name, systemImage: nextPath.hasPrefix("album:") ? "square.stack" : "folder")
+                                .foregroundStyle(AppTheme.textPrimary)
                         }
-                    } label: {
-                        HStack {
-                            TrackRowContent(track: track)
-                            if env.downloadManager.isDownloaded(track) {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.green)
+                        .listRowBackground(Color.white.opacity(0.06))
+                    case .track(let track):
+                        Button {
+                            if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
+                                env.playerService.play(tracks: tracks, startIndex: idx)
+                            } else {
+                                env.playerService.play(tracks: [track], startIndex: 0)
                             }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button {
-                            env.playerService.enqueueNext(track)
                         } label: {
-                            Label("下一首播放", systemImage: "text.insert")
-                        }
-                        Button {
-                            env.libraryStore.toggleFavorite(track)
-                        } label: {
-                            Label(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏", systemImage: "heart")
-                        }
-                        Button {
-                            env.downloadManager.enqueue(
+                            TrackRowContent(
                                 track: track,
-                                preferredQuality: env.playerService.preferredQuality
+                                isPlaying: env.playerService.currentTrack?.id == track.id
+                                    && env.playerService.currentTrack?.sourceId == track.sourceId,
+                                isDownloaded: env.downloadManager.isDownloaded(track)
                             )
-                        } label: {
-                            Label("离线下载", systemImage: "arrow.down.circle")
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.white.opacity(0.06))
+                        .contextMenu {
+                            Button {
+                                env.playerService.enqueueNext(track)
+                            } label: {
+                                Label("下一首播放", systemImage: "text.insert")
+                            }
+                            Button {
+                                env.libraryStore.toggleFavorite(track)
+                            } label: {
+                                Label(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏", systemImage: "heart")
+                            }
+                            Button {
+                                env.downloadManager.enqueue(
+                                    track: track,
+                                    preferredQuality: env.playerService.preferredQuality
+                                )
+                            } label: {
+                                Label("离线下载", systemImage: "arrow.down.circle")
+                            }
                         }
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
-        .contentMargins(.bottom, env.playerService.currentTrack == nil ? 0 : 72, for: .scrollContent)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .overlay {

@@ -15,7 +15,9 @@ struct PluginConfigSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ZStack {
+                AuroraBackground()
+                Form {
                 Section("插件信息") {
                     LabeledContent("名称", value: plugin.name)
                     LabeledContent("协议", value: plugin.protocolKind.displayBadge)
@@ -86,6 +88,8 @@ struct PluginConfigSheet: View {
                         }
                     }
                 }
+            }
+            .scrollContentBackground(.hidden)
             }
             .navigationTitle("插件详情")
             .toolbar {
