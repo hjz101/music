@@ -1,0 +1,172 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import MusicCore
+
+private final class MapHTTPClient: HTTPBridgeClient, @unchecked Sendable {
+    private let map: [String: String]
+    init(_ map: [String: String]) { self.map = map }
+    func send(_ request: HTTPBridgeRequest) async throws -> HTTPBridgeResponse {
+        let key = request.url.absoluteString
+        guard let body = map[key] else {
+            return HTTPBridgeResponse(statusCode: 404, headers: [:], body: "not found")
+        }
+        return HTTPBridgeResponse(statusCode: 200, headers: [:], body: body)
+    }
+}
+
+private func loadFixtureText(_ name: String, filePath: String = #filePath) throws -> String {
+    let root = URL(fileURLWithPath: filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    return try String(contentsOf: root.appendingPathComponent("shared/fixtures/\(name)"), encoding: .utf8)
+}
+
+@MainActor
+private func makeInMemoryContainer() throws -> ModelContainer {
+    let config = ModelConfiguration(isStoredInMemoryOnly: true)
+    return try ModelContainer(
+        for: InstalledPluginRecord.self,
+        FavoriteTrackRecord.self,
+        UserPlaylistRecord.self,
+        PlaybackStateRecord.self,
+        configurations: config
+    )
+}
+
+@Suite("Storage & PluginManager")
+struct StorageAndPluginManagerTests {
+    @Test @MainActor func importsMusicFreeLXAndQTPluginsAndRejectsBrokenOrCR3Atomically() async throws {
+        let container = try makeInMemoryContainer()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("plugins-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let secrets = InMemorySecretStore()
+        let client = MapHTTPClient([:])
+        let manager = PluginManager(
+            modelContext: container.mainContext,
+            pluginsDirectory: tempDir,
+            secretStore: secrets,
+            httpClient: client
+        )
+
+        let mfRec = try await manager.importPlugin(code: try loadFixtureText("mock-musicfree.js"), sourceURL: nil)
+        let lxRec = try await manager.importPlugin(code: try loadFixtureText("mock-lx.js"), sourceURL: nil)
+        let qtRec = try await manager.importPlugin(code: try loadFixtureText("mock-qt.js"), sourceURL: nil)
+
+        #expect(mfRec.protocolKind == .musicFree)
+        #expect(lxRec.protocolKind == .lxMusic)
+        #expect(qtRec.protocolKind == .qtPlugin)
+        #expect(manager.enabledCatalogProviders().count == 1)
+        #expect(manager.enabledMediaResolvers().count == 2)
+
+        let filesBefore = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
+        #expect(filesBefore.count == 3)
+
+        // Broken JS rejected atomically
+        do {
+            _ = try await manager.importPlugin(code: "module.exports = { invalid syntax (((", sourceURL: nil)
+            Issue.record("Expected syntax error to throw")
+        } catch {}
+
+        // CR3 rejected atomically
+        let cr3 = try loadFixtureText("mock-cr3.js")
+        await #expect(throws: PluginError.unsupportedCR3Format) {
+            _ = try await manager.importPlugin(code: cr3, sourceURL: nil)
+        }
+
+        let filesAfter = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
+        #expect(filesAfter.count == 3)
+        #expect(manager.installedPlugins.count == 3)
+    }
+
+    @Test @MainActor func importsSubscriptionJSONBatch() async throws {
+        let container = try makeInMemoryContainer()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("plugins-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mfCode = try loadFixtureText("mock-musicfree.js")
+        let subJSON = #"{"plugins":[{"name":"QQ","url":"https://sub.test/mf.js","version":"1.0.0"}]}"#
+        let client = MapHTTPClient([
+            "https://sub.test/plugins.json": subJSON,
+            "https://sub.test/mf.js": mfCode
+        ])
+
+        let manager = PluginManager(
+            modelContext: container.mainContext,
+            pluginsDirectory: tempDir,
+            secretStore: InMemorySecretStore(),
+            httpClient: client
+        )
+
+        let imported = try await manager.importFromURL(URL(string: "https://sub.test/plugins.json")!)
+        #expect(imported.count == 1)
+        #expect(imported[0].protocolKind == .musicFree)
+        #expect(manager.enabledCatalogProviders().count == 1)
+    }
+
+    @Test @MainActor func storesUserVariablesInSecretStoreOnly() async throws {
+        let container = try makeInMemoryContainer()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("plugins-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let secrets = InMemorySecretStore()
+        let manager = PluginManager(
+            modelContext: container.mainContext,
+            pluginsDirectory: tempDir,
+            secretStore: secrets,
+            httpClient: MapHTTPClient([:])
+        )
+        let rec = try await manager.importPlugin(code: try loadFixtureText("mock-musicfree.js"), sourceURL: nil)
+        try manager.setUserVariable(pluginId: rec.pluginId, key: "apiToken", value: "SUPER_SECRET_VALUE")
+
+        let loaded = manager.userVariables(forPluginId: rec.pluginId)
+        #expect(loaded["apiToken"] == "SUPER_SECRET_VALUE")
+        #expect(try secrets.get(forKey: "plugin.\(rec.pluginId).apiToken") == "SUPER_SECRET_VALUE")
+        #expect(!rec.userVariablesSpecJSON.contains("SUPER_SECRET_VALUE"))
+    }
+
+    @Test @MainActor func favoritesAndPlaylistsCRUDAndPlaybackSnapshot() throws {
+        let container = try makeInMemoryContainer()
+        let store = LibraryStore(modelContext: container.mainContext)
+
+        let track1 = Track(id: "t1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "Song 1", artist: "A")
+        let track2 = Track(id: "t2", sourceId: "mf", sourceKind: .plugin, platformCode: .wy, title: "Song 2", artist: "B")
+
+        #expect(store.isFavorite(track1) == false)
+        store.toggleFavorite(track1)
+        #expect(store.isFavorite(track1) == true)
+        #expect(store.favorites.count == 1)
+        store.toggleFavorite(track1)
+        #expect(store.isFavorite(track1) == false)
+
+        let pl = store.createPlaylist(name: "通勤歌单")
+        store.addTrack(track1, toPlaylist: pl.playlistId)
+        store.addTrack(track2, toPlaylist: pl.playlistId)
+        #expect(store.playlists.first?.decodedTracks().map(\.id) == ["t1", "t2"])
+
+        store.removeTrack(at: 0, fromPlaylist: pl.playlistId)
+        #expect(store.playlists.first?.decodedTracks().map(\.id) == ["t2"])
+
+        store.deletePlaylist(id: pl.playlistId)
+        #expect(store.playlists.isEmpty)
+
+        let snap = PlaybackSnapshot(
+            queue: [track1, track2],
+            currentIndex: 1,
+            playMode: .loopAll,
+            positionSeconds: 18.5,
+            preferredQuality: .flac
+        )
+        store.savePlaybackSnapshot(snap)
+        let loaded = store.loadPlaybackSnapshot()
+        #expect(loaded == snap)
+    }
+}

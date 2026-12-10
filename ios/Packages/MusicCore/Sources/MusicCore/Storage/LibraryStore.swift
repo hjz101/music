@@ -1,0 +1,137 @@
+import Foundation
+import Observation
+import SwiftData
+
+@Observable
+@MainActor
+public final class LibraryStore {
+    public private(set) var favorites: [Track] = []
+    public private(set) var playlists: [UserPlaylistRecord] = []
+
+    private let modelContext: ModelContext
+    private var favoriteKeys: Set<String> = []
+
+    public init(modelContext: ModelContext) {
+        self.modelContext = modelContext
+        reload()
+    }
+
+    public func reload() {
+        let favDescriptor = FetchDescriptor<FavoriteTrackRecord>(
+            sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
+        )
+        let favRecords = (try? modelContext.fetch(favDescriptor)) ?? []
+        favorites = favRecords.compactMap { $0.decodedTrack() }
+        favoriteKeys = Set(favRecords.map(\.trackKey))
+
+        let playlistDescriptor = FetchDescriptor<UserPlaylistRecord>(
+            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        )
+        playlists = (try? modelContext.fetch(playlistDescriptor)) ?? []
+    }
+
+    public func isFavorite(_ track: Track) -> Bool {
+        favoriteKeys.contains(Self.trackKey(track))
+    }
+
+    public func toggleFavorite(_ track: Track) {
+        let key = Self.trackKey(track)
+        let descriptor = FetchDescriptor<FavoriteTrackRecord>(
+            predicate: #Predicate { $0.trackKey == key }
+        )
+        if let existing = (try? modelContext.fetch(descriptor))?.first {
+            modelContext.delete(existing)
+        } else if let data = try? JSONEncoder().encode(track) {
+            modelContext.insert(FavoriteTrackRecord(trackKey: key, trackJSON: data))
+        }
+        try? modelContext.save()
+        reload()
+    }
+
+    @discardableResult
+    public func createPlaylist(name: String) -> UserPlaylistRecord {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let record = UserPlaylistRecord(name: clean.isEmpty ? "新建歌单" : clean)
+        modelContext.insert(record)
+        try? modelContext.save()
+        reload()
+        return record
+    }
+
+    public func renamePlaylist(id: String, to newName: String) {
+        guard let record = findPlaylist(id: id) else { return }
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        record.name = clean
+        record.updatedAt = Date()
+        try? modelContext.save()
+        reload()
+    }
+
+    public func deletePlaylist(id: String) {
+        guard let record = findPlaylist(id: id) else { return }
+        modelContext.delete(record)
+        try? modelContext.save()
+        reload()
+    }
+
+    public func addTrack(_ track: Track, toPlaylist playlistId: String) {
+        guard let record = findPlaylist(id: playlistId) else { return }
+        var list = record.decodedTracks()
+        if !list.contains(where: { Self.trackKey($0) == Self.trackKey(track) }) {
+            list.append(track)
+            if let data = try? JSONEncoder().encode(list) {
+                record.tracksJSON = data
+                record.updatedAt = Date()
+                try? modelContext.save()
+                reload()
+            }
+        }
+    }
+
+    public func removeTrack(at index: Int, fromPlaylist playlistId: String) {
+        guard let record = findPlaylist(id: playlistId) else { return }
+        var list = record.decodedTracks()
+        guard list.indices.contains(index) else { return }
+        list.remove(at: index)
+        if let data = try? JSONEncoder().encode(list) {
+            record.tracksJSON = data
+            record.updatedAt = Date()
+            try? modelContext.save()
+            reload()
+        }
+    }
+
+    public func savePlaybackSnapshot(_ snapshot: PlaybackSnapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        let descriptor = FetchDescriptor<PlaybackStateRecord>(
+            predicate: #Predicate { $0.key == "default" }
+        )
+        if let existing = (try? modelContext.fetch(descriptor))?.first {
+            existing.snapshotJSON = data
+            existing.updatedAt = Date()
+        } else {
+            modelContext.insert(PlaybackStateRecord(key: "default", snapshotJSON: data))
+        }
+        try? modelContext.save()
+    }
+
+    public func loadPlaybackSnapshot() -> PlaybackSnapshot? {
+        let descriptor = FetchDescriptor<PlaybackStateRecord>(
+            predicate: #Predicate { $0.key == "default" }
+        )
+        guard let record = (try? modelContext.fetch(descriptor))?.first else { return nil }
+        return try? JSONDecoder().decode(PlaybackSnapshot.self, from: record.snapshotJSON)
+    }
+
+    private func findPlaylist(id: String) -> UserPlaylistRecord? {
+        let descriptor = FetchDescriptor<UserPlaylistRecord>(
+            predicate: #Predicate { $0.playlistId == id }
+        )
+        return (try? modelContext.fetch(descriptor))?.first
+    }
+
+    private static func trackKey(_ track: Track) -> String {
+        "\(track.sourceId)::\(track.id)"
+    }
+}
