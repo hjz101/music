@@ -2,15 +2,22 @@ import MusicCore
 import SwiftUI
 
 enum AppTheme {
-    // Deep midnight canvas
-    static let canvasTop = Color(red: 0.04, green: 0.05, blue: 0.11)
-    static let canvasBottom = Color(red: 0.03, green: 0.03, blue: 0.07)
+    // Pearl-white airy canvas
+    static let canvasTop = Color(red: 0.97, green: 0.975, blue: 0.99)
+    static let canvasBottom = Color(red: 0.945, green: 0.955, blue: 0.98)
 
-    // Aurora gradient accents
-    static let accentPrimary = Color(red: 0.56, green: 0.42, blue: 0.98)   // Soft Violet #8F6BFA
-    static let accentSecondary = Color(red: 0.22, green: 0.74, blue: 0.97) // Luminous Sky #38BDF8
-    static let accentRose = Color(red: 0.96, green: 0.40, blue: 0.62)      // Warm Rose #F5669E
-    static let accentEmerald = Color(red: 0.20, green: 0.83, blue: 0.60)   // Hi-Fi Emerald #34D399
+    // Ink typography tokens (high WCAG contrast on light frosted glass)
+    static let textPrimary = Color(red: 0.11, green: 0.12, blue: 0.16)
+    static let textSecondary = Color(red: 0.40, green: 0.43, blue: 0.50)
+    static let textTertiary = Color(red: 0.58, green: 0.61, blue: 0.68)
+
+    // Pastel & refined accent tokens matching Concept C
+    static let accentInk = Color(red: 0.16, green: 0.17, blue: 0.21)        // Crisp dark play button & active ink
+    static let accentPrimary = Color(red: 0.45, green: 0.48, blue: 0.96)    // Soft Periwinkle Indigo
+    static let accentSecondary = Color(red: 0.25, green: 0.63, blue: 0.98)  // Airy Sky Blue
+    static let accentRose = Color(red: 0.98, green: 0.37, blue: 0.50)       // Soft Coral Rose
+    static let accentLavender = Color(red: 0.62, green: 0.47, blue: 0.98)   // Dreamy Lavender
+    static let accentMint = Color(red: 0.18, green: 0.77, blue: 0.76)       // Fresh Turquoise Mint
 
     static let primaryGradient = LinearGradient(
         colors: [accentPrimary, accentSecondary],
@@ -19,36 +26,44 @@ enum AppTheme {
     )
 
     static let roseGradient = LinearGradient(
-        colors: [accentRose, Color(red: 0.68, green: 0.34, blue: 0.95)],
+        colors: [Color(red: 1.0, green: 0.50, blue: 0.60), accentRose],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
 
-    static let emeraldGradient = LinearGradient(
-        colors: [accentEmerald, accentSecondary],
+    static let skyGradient = LinearGradient(
+        colors: [Color(red: 0.40, green: 0.74, blue: 1.0), accentSecondary],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
 
-    static let surfaceFill = Color.white.opacity(0.075)
-    static let surfaceElevated = Color.white.opacity(0.11)
-    static let borderGradient = LinearGradient(
-        colors: [Color.white.opacity(0.24), Color.white.opacity(0.05)],
+    static let lavenderGradient = LinearGradient(
+        colors: [Color(red: 0.73, green: 0.58, blue: 1.0), accentLavender],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
 
-    static let textPrimary = Color(red: 0.97, green: 0.98, blue: 1.0)
-    static let textSecondary = Color.white.opacity(0.66)
-    static let textTertiary = Color.white.opacity(0.45)
+    static let mintGradient = LinearGradient(
+        colors: [Color(red: 0.34, green: 0.87, blue: 0.84), accentMint],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    static let cardBorderGradient = LinearGradient(
+        colors: [Color.white.opacity(0.95), Color.white.opacity(0.42)],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    static let softShadow = Color(red: 0.38, green: 0.45, blue: 0.62).opacity(0.11)
 
     static func deterministicGradient(seed: String) -> LinearGradient {
         let palettes: [[Color]] = [
-            [Color(red: 0.44, green: 0.32, blue: 0.92), Color(red: 0.16, green: 0.58, blue: 0.86)],
-            [Color(red: 0.86, green: 0.28, blue: 0.54), Color(red: 0.46, green: 0.24, blue: 0.82)],
-            [Color(red: 0.14, green: 0.66, blue: 0.64), Color(red: 0.22, green: 0.38, blue: 0.86)],
-            [Color(red: 0.88, green: 0.46, blue: 0.28), Color(red: 0.68, green: 0.24, blue: 0.58)],
-            [Color(red: 0.30, green: 0.48, blue: 0.94), Color(red: 0.58, green: 0.30, blue: 0.88)]
+            [Color(red: 0.62, green: 0.82, blue: 0.98), Color(red: 0.96, green: 0.79, blue: 0.82)],
+            [Color(red: 0.77, green: 0.72, blue: 0.98), Color(red: 0.63, green: 0.87, blue: 0.98)],
+            [Color(red: 0.99, green: 0.80, blue: 0.70), Color(red: 0.95, green: 0.68, blue: 0.78)],
+            [Color(red: 0.62, green: 0.89, blue: 0.86), Color(red: 0.67, green: 0.78, blue: 0.98)],
+            [Color(red: 0.85, green: 0.78, blue: 0.98), Color(red: 0.99, green: 0.85, blue: 0.76)]
         ]
         var hash = 5381
         for byte in seed.utf8 {
@@ -57,41 +72,59 @@ enum AppTheme {
         let colors = palettes[abs(hash) % palettes.count]
         return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
+
+    static func deterministicShadowColor(seed: String) -> Color {
+        let colors: [Color] = [
+            Color(red: 0.45, green: 0.68, blue: 0.95),
+            Color(red: 0.68, green: 0.56, blue: 0.95),
+            Color(red: 0.96, green: 0.58, blue: 0.64),
+            Color(red: 0.38, green: 0.78, blue: 0.78),
+            Color(red: 0.78, green: 0.62, blue: 0.92)
+        ]
+        var hash = 5381
+        for byte in seed.utf8 {
+            hash = ((hash << 5) &+ hash) &+ Int(byte)
+        }
+        return colors[abs(hash) % colors.count]
+    }
 }
 
-/// Immersive dark gradient backdrop with subtle aurora light orbs and optional blurred album art atmosphere.
-struct AuroraBackground: View {
+/// High-key airy pearl canvas with dreamy pastel peach, sky, and lavender mesh gradients + optional soft album cover wash.
+struct PastelMeshBackground: View {
     var artworkURL: URL? = nil
-    var artworkIntensity: Double = 0.24
+    var artworkOpacity: Double = 0.22
+    var isNowPlaying: Bool = false
 
     var body: some View {
         ZStack {
             LinearGradient(
                 colors: [AppTheme.canvasTop, AppTheme.canvasBottom],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                startPoint: .top,
+                endPoint: .bottom
             )
 
-            // Soft aurora orbs
             GeometryReader { geo in
                 ZStack {
+                    // Warm pastel peach top-left wash
                     Circle()
-                        .fill(AppTheme.accentPrimary.opacity(0.24))
-                        .frame(width: geo.size.width * 0.95, height: geo.size.width * 0.95)
-                        .blur(radius: 90)
-                        .offset(x: -geo.size.width * 0.28, y: -geo.size.height * 0.18)
+                        .fill(Color(red: 1.0, green: 0.78, blue: 0.70).opacity(isNowPlaying ? 0.42 : 0.36))
+                        .frame(width: geo.size.width * 0.92, height: geo.size.width * 0.92)
+                        .blur(radius: 85)
+                        .offset(x: -geo.size.width * 0.28, y: -geo.size.height * 0.16)
 
+                    // Airy sky blue top-right wash
                     Circle()
-                        .fill(AppTheme.accentSecondary.opacity(0.16))
-                        .frame(width: geo.size.width * 0.85, height: geo.size.width * 0.85)
+                        .fill(Color(red: 0.68, green: 0.86, blue: 1.0).opacity(isNowPlaying ? 0.48 : 0.44))
+                        .frame(width: geo.size.width * 0.88, height: geo.size.width * 0.88)
+                        .blur(radius: 85)
+                        .offset(x: geo.size.width * 0.36, y: -geo.size.height * 0.06)
+
+                    // Delicate lavender mid wash
+                    Circle()
+                        .fill(Color(red: 0.82, green: 0.76, blue: 1.0).opacity(isNowPlaying ? 0.38 : 0.28))
+                        .frame(width: geo.size.width * 0.80, height: geo.size.width * 0.80)
                         .blur(radius: 95)
-                        .offset(x: geo.size.width * 0.38, y: geo.size.height * 0.14)
-
-                    Circle()
-                        .fill(AppTheme.accentRose.opacity(0.11))
-                        .frame(width: geo.size.width * 0.75, height: geo.size.width * 0.75)
-                        .blur(radius: 100)
-                        .offset(x: -geo.size.width * 0.15, y: geo.size.height * 0.48)
+                        .offset(x: -geo.size.width * 0.10, y: geo.size.height * 0.24)
                 }
             }
 
@@ -101,17 +134,20 @@ struct AuroraBackground: View {
                         image
                             .resizable()
                             .scaledToFill()
-                            .blur(radius: 72)
-                            .saturation(1.35)
-                            .opacity(artworkIntensity)
+                            .blur(radius: isNowPlaying ? 76 : 64)
+                            .saturation(1.2)
+                            .opacity(artworkOpacity)
                     }
                 }
                 .allowsHitTesting(false)
             }
 
-            // Subtle top-to-bottom legibility scrim
+            // High-key airy pearl veil ensuring consistent crisp dark-ink readability
             LinearGradient(
-                colors: [Color.black.opacity(0.12), Color.black.opacity(0.42)],
+                colors: [
+                    Color.white.opacity(isNowPlaying ? 0.34 : 0.30),
+                    Color.white.opacity(isNowPlaying ? 0.56 : 0.62)
+                ],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -121,15 +157,14 @@ struct AuroraBackground: View {
 }
 
 struct GlassCardModifier: ViewModifier {
-    var cornerRadius: CGFloat = 20
-    var fillOpacity: Double = 0.075
+    var cornerRadius: CGFloat = 22
+    var fillOpacity: Double = 0.74
 
     func body(content: Content) -> some View {
         content
             .background {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(.ultraThinMaterial)
-                    .opacity(0.55)
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .fill(Color.white.opacity(fillOpacity))
@@ -137,26 +172,48 @@ struct GlassCardModifier: ViewModifier {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(AppTheme.borderGradient, lineWidth: 0.75)
+                    .strokeBorder(AppTheme.cardBorderGradient, lineWidth: 1.0)
             }
-            .shadow(color: Color.black.opacity(0.24), radius: 14, y: 6)
+            .shadow(color: AppTheme.softShadow, radius: 18, y: 8)
     }
 }
 
 extension View {
-    func glassCard(cornerRadius: CGFloat = 20, fillOpacity: Double = 0.075) -> some View {
+    func glassCard(cornerRadius: CGFloat = 22, fillOpacity: Double = 0.74) -> some View {
         modifier(GlassCardModifier(cornerRadius: cornerRadius, fillOpacity: fillOpacity))
     }
 }
 
+/// Crisp rounded artwork with optional colored diffused ambient shadow matching Concept C.
 struct ArtworkView: View {
     let url: URL?
     let seed: String
-    var cornerRadius: CGFloat = 12
+    var cornerRadius: CGFloat = 14
     var icon: String = "music.note"
     var iconSize: CGFloat = 20
+    var ambientShadow: Bool = false
 
     var body: some View {
+        ZStack {
+            if ambientShadow {
+                artworkCore
+                    .blur(radius: 18)
+                    .opacity(0.42)
+                    .scaleEffect(0.92)
+                    .offset(y: 12)
+                    .allowsHitTesting(false)
+            }
+            artworkCore
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var artworkCore: some View {
         AsyncImage(url: url) { phase in
             if let image = phase.image {
                 image
@@ -167,14 +224,9 @@ struct ArtworkView: View {
                     AppTheme.deterministicGradient(seed: seed)
                     Image(systemName: icon)
                         .font(.system(size: iconSize, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.88))
+                        .foregroundStyle(Color.white.opacity(0.92))
                 }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
         }
     }
 }
@@ -202,11 +254,12 @@ struct GlassSectionHeader: View {
                 Button(action: action) {
                     Text(actionTitle)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accentSecondary)
-                        .padding(.horizontal, 10)
+                        .foregroundStyle(AppTheme.accentPrimary)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.08), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                        .background(Color.white.opacity(0.75), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.9), lineWidth: 0.7))
+                        .shadow(color: AppTheme.softShadow, radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
             }
@@ -216,20 +269,20 @@ struct GlassSectionHeader: View {
 
 struct GlassBadge: View {
     let text: String
-    var tint: Color = AppTheme.accentSecondary
+    var tint: Color = AppTheme.accentPrimary
 
     var body: some View {
         Text(text)
-            .font(.caption2.weight(.bold))
+            .font(.caption2.weight(.semibold))
             .foregroundStyle(tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
-            .background(tint.opacity(0.18), in: Capsule())
-            .overlay(Capsule().strokeBorder(tint.opacity(0.32), lineWidth: 0.5))
+            .background(tint.opacity(0.12), in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.22), lineWidth: 0.5))
     }
 }
 
-/// Custom thin-track luminous scrubber that avoids the heavy default UISlider chrome.
+/// Minimalist pastel glass scrubber matching Concept C's ultra-clean light bar.
 struct GlassScrubber: View {
     @Binding var value: TimeInterval
     let range: ClosedRange<TimeInterval>
@@ -245,22 +298,23 @@ struct GlassScrubber: View {
     var body: some View {
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
-            let trackHeight: CGFloat = isDragging ? 7 : 4.5
+            let trackHeight: CGFloat = isDragging ? 6.5 : 4.0
+            let knobSize: CGFloat = isDragging ? 15 : 10
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.white.opacity(0.18))
+                    .fill(Color.black.opacity(0.09))
                     .frame(height: trackHeight)
 
                 Capsule()
-                    .fill(AppTheme.primaryGradient)
+                    .fill(AppTheme.accentInk.opacity(0.65))
                     .frame(width: max(trackHeight, width * progress), height: trackHeight)
-                    .shadow(color: AppTheme.accentPrimary.opacity(0.45), radius: isDragging ? 8 : 3)
 
                 Circle()
                     .fill(Color.white)
-                    .frame(width: isDragging ? 16 : 11, height: isDragging ? 16 : 11)
-                    .shadow(color: Color.black.opacity(0.35), radius: 4, y: 1)
-                    .offset(x: max(0, min(width - (isDragging ? 16 : 11), width * progress - (isDragging ? 8 : 5.5))))
+                    .frame(width: knobSize, height: knobSize)
+                    .overlay(Circle().strokeBorder(AppTheme.accentInk.opacity(0.25), lineWidth: 0.8))
+                    .shadow(color: Color.black.opacity(0.16), radius: 4, y: 1)
+                    .offset(x: max(0, min(width - knobSize, width * progress - knobSize / 2)))
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -286,7 +340,7 @@ struct GlassScrubber: View {
                     }
             )
         }
-        .frame(height: 28)
+        .frame(height: 26)
         .accessibilityElement()
         .accessibilityLabel("播放进度")
     }
@@ -304,18 +358,19 @@ struct TrackRowContent: View {
                 ArtworkView(
                     url: track.artworkURL,
                     seed: "\(track.title)-\(track.artist)",
-                    cornerRadius: 10,
+                    cornerRadius: 11,
                     iconSize: 18
                 )
                 .frame(width: 48, height: 48)
+                .shadow(color: AppTheme.softShadow, radius: 6, y: 3)
 
                 if isPlaying {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.black.opacity(0.45))
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color.white.opacity(0.76))
                         .frame(width: 48, height: 48)
                     Image(systemName: "waveform")
                         .font(.subheadline.bold())
-                        .foregroundStyle(AppTheme.accentSecondary)
+                        .foregroundStyle(AppTheme.accentPrimary)
                         .symbolEffect(.variableColor.iterative)
                 }
             }
@@ -323,16 +378,16 @@ struct TrackRowContent: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.title)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isPlaying ? AppTheme.accentSecondary : AppTheme.textPrimary)
+                    .foregroundStyle(isPlaying ? AppTheme.accentPrimary : AppTheme.textPrimary)
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
                     if let platform = track.platformCode {
                         GlassBadge(text: platform.code.uppercased(), tint: AppTheme.accentPrimary)
                     } else if track.sourceKind == .local {
-                        GlassBadge(text: "本地", tint: AppTheme.accentSecondary)
+                        GlassBadge(text: "本地", tint: AppTheme.accentLavender)
                     } else if track.sourceKind == .webdav {
-                        GlassBadge(text: "WebDAV", tint: AppTheme.accentEmerald)
+                        GlassBadge(text: "WebDAV", tint: AppTheme.accentMint)
                     } else if track.sourceKind == .opensubsonic {
                         GlassBadge(text: "Subsonic", tint: AppTheme.accentRose)
                     }
@@ -349,7 +404,7 @@ struct TrackRowContent: View {
             if isDownloaded {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.caption)
-                    .foregroundStyle(AppTheme.accentEmerald)
+                    .foregroundStyle(AppTheme.accentSecondary)
             }
         }
         .contentShape(Rectangle())

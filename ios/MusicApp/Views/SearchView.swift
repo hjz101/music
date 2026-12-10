@@ -31,9 +31,9 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground(
+                PastelMeshBackground(
                     artworkURL: env.playerService.currentTrack?.artworkURL,
-                    artworkIntensity: 0.22
+                    artworkOpacity: 0.14
                 )
 
                 if providers.isEmpty {
@@ -49,7 +49,7 @@ struct SearchView: View {
                                     .foregroundStyle(AppTheme.accentRose)
                                     .padding(12)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .glassCard(cornerRadius: 14)
+                                    .glassCard(cornerRadius: 16)
                             }
 
                             if isSearching && (searchMode == .music ? trackResults.isEmpty : sheetResults.isEmpty) {
@@ -57,7 +57,7 @@ struct SearchView: View {
                                     Spacer()
                                     VStack(spacing: 10) {
                                         ProgressView()
-                                            .tint(AppTheme.accentSecondary)
+                                            .tint(AppTheme.accentInk)
                                         Text("正在搜索...")
                                             .font(.caption)
                                             .foregroundStyle(AppTheme.textSecondary)
@@ -79,21 +79,21 @@ struct SearchView: View {
                                     HStack {
                                         Spacer()
                                         if isSearching {
-                                            ProgressView().tint(AppTheme.textPrimary)
+                                            ProgressView().tint(AppTheme.accentInk)
                                         } else {
                                             Text("加载更多")
                                                 .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(AppTheme.accentSecondary)
+                                                .foregroundStyle(AppTheme.accentPrimary)
                                         }
                                         Spacer()
                                     }
                                     .padding(.vertical, 12)
-                                    .glassCard(cornerRadius: 14)
+                                    .glassCard(cornerRadius: 16)
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 18)
                         .padding(.top, 6)
                         .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                     }
@@ -108,15 +108,15 @@ struct SearchView: View {
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistSheet(track: track)
                     .environment(env)
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(.light)
             }
         }
     }
 
     private var emptySourcesCard: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             Image(systemName: "magnifyingglass.circle.fill")
-                .font(.system(size: 52))
+                .font(.system(size: 50))
                 .foregroundStyle(AppTheme.primaryGradient)
             Text("尚未配置可搜索源")
                 .font(.title3.bold())
@@ -154,23 +154,22 @@ struct SearchView: View {
                                 .foregroundStyle(selected ? Color.white : AppTheme.textSecondary)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7)
-                                .background {
-                                    if selected {
-                                        Capsule().fill(AppTheme.primaryGradient)
-                                    } else {
-                                        Capsule().fill(Color.white.opacity(0.08))
-                                    }
-                                }
+                                .background(
+                                    selected ? AppTheme.accentInk : Color.white.opacity(0.74),
+                                    in: Capsule()
+                                )
                                 .overlay(
                                     Capsule().strokeBorder(
-                                        selected ? Color.white.opacity(0.28) : Color.white.opacity(0.12),
-                                        lineWidth: 0.6
+                                        selected ? Color.clear : Color.white.opacity(0.95),
+                                        lineWidth: 0.8
                                     )
                                 )
+                                .shadow(color: AppTheme.softShadow, radius: 6, y: 2)
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.vertical, 2)
             }
         }
     }
@@ -190,15 +189,16 @@ struct SearchView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(
-                    selected ? Color.white.opacity(0.16) : Color.white.opacity(0.06),
+                    selected ? Color.white.opacity(0.92) : Color.white.opacity(0.55),
                     in: Capsule()
                 )
                 .overlay(
                     Capsule().strokeBorder(
-                        selected ? AppTheme.accentSecondary.opacity(0.55) : Color.white.opacity(0.1),
-                        lineWidth: 0.7
+                        selected ? AppTheme.accentInk.opacity(0.18) : Color.white.opacity(0.85),
+                        lineWidth: 0.8
                     )
                 )
+                .shadow(color: selected ? AppTheme.softShadow : .clear, radius: 6, y: 2)
         }
         .buttonStyle(.plain)
     }
@@ -216,7 +216,7 @@ struct SearchView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 44)
-            .glassCard(cornerRadius: 20, fillOpacity: 0.05)
+            .glassCard(cornerRadius: 22)
         } else {
             VStack(spacing: 0) {
                 ForEach(Array(trackResults.enumerated()), id: \.offset) { idx, track in
@@ -264,12 +264,12 @@ struct SearchView: View {
 
                     if idx < trackResults.count - 1 {
                         Divider()
-                            .overlay(Color.white.opacity(0.08))
+                            .overlay(Color.black.opacity(0.05))
                             .padding(.leading, 74)
                     }
                 }
             }
-            .glassCard(cornerRadius: 20)
+            .glassCard(cornerRadius: 22)
         }
     }
 
@@ -286,7 +286,7 @@ struct SearchView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 44)
-            .glassCard(cornerRadius: 20, fillOpacity: 0.05)
+            .glassCard(cornerRadius: 22)
         } else {
             let columns = [
                 GridItem(.flexible(), spacing: 14),
@@ -304,17 +304,18 @@ struct SearchView: View {
                                     seed: sheet.title,
                                     cornerRadius: 16,
                                     icon: "music.note.list",
-                                    iconSize: 32
+                                    iconSize: 32,
+                                    ambientShadow: true
                                 )
                                 .aspectRatio(1, contentMode: .fit)
 
                                 if let count = sheet.worksNum {
                                     Text("\(count) 首")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(.white)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)
-                                        .background(.ultraThinMaterial, in: Capsule())
+                                        .background(Color.white.opacity(0.84), in: Capsule())
                                         .padding(8)
                                 }
                             }
@@ -332,7 +333,7 @@ struct SearchView: View {
                             }
                         }
                         .padding(10)
-                        .glassCard(cornerRadius: 20)
+                        .glassCard(cornerRadius: 22)
                     }
                     .buttonStyle(.plain)
                 }
@@ -398,7 +399,7 @@ private struct AddToPlaylistSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground()
+                PastelMeshBackground()
                 List {
                     if env.libraryStore.playlists.isEmpty {
                         ContentUnavailableView("暂无歌单", systemImage: "music.note.list", description: Text("请先在曲库中新建歌单"))
@@ -412,7 +413,7 @@ private struct AddToPlaylistSheet: View {
                                 Label(playlist.name, systemImage: "music.note.list")
                                     .foregroundStyle(AppTheme.textPrimary)
                             }
-                            .listRowBackground(Color.white.opacity(0.06))
+                            .listRowBackground(Color.white.opacity(0.75))
                         }
                     }
                 }

@@ -26,9 +26,9 @@ struct SourcesView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground(
+                PastelMeshBackground(
                     artworkURL: env.playerService.currentTrack?.artworkURL,
-                    artworkIntensity: 0.22
+                    artworkOpacity: 0.14
                 )
 
                 ScrollView(showsIndicators: false) {
@@ -36,7 +36,7 @@ struct SourcesView: View {
                         if let importFeedback {
                             HStack(spacing: 10) {
                                 Image(systemName: "info.circle.fill")
-                                    .foregroundStyle(AppTheme.accentSecondary)
+                                    .foregroundStyle(AppTheme.accentPrimary)
                                 Text(importFeedback)
                                     .font(.footnote)
                                     .foregroundStyle(AppTheme.textPrimary)
@@ -51,13 +51,11 @@ struct SourcesView: View {
                                 .buttonStyle(.plain)
                             }
                             .padding(14)
-                            .glassCard(cornerRadius: 16)
+                            .glassCard(cornerRadius: 18)
                         }
 
-                        // Audio & Storage Dashboard
                         playbackAndCacheSection
 
-                        // Catalog Plugins (MusicFree)
                         VStack(alignment: .leading, spacing: 10) {
                             GlassSectionHeader(
                                 title: "目录 / 搜索插件",
@@ -76,7 +74,6 @@ struct SourcesView: View {
                             }
                         }
 
-                        // Media Resolvers (LX / QT)
                         VStack(alignment: .leading, spacing: 10) {
                             GlassSectionHeader(
                                 title: "直链解析源",
@@ -93,7 +90,6 @@ struct SourcesView: View {
                             }
                         }
 
-                        // Remote Libraries (WebDAV / OpenSubsonic)
                         VStack(alignment: .leading, spacing: 10) {
                             GlassSectionHeader(
                                 title: "远端曲库",
@@ -108,7 +104,7 @@ struct SourcesView: View {
                                     HStack(spacing: 12) {
                                         Image(systemName: "plus.circle.fill")
                                             .font(.title3)
-                                            .foregroundStyle(AppTheme.accentSecondary)
+                                            .foregroundStyle(AppTheme.mintGradient)
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text("添加 WebDAV / OpenSubsonic 曲库")
                                                 .font(.subheadline.weight(.semibold))
@@ -123,7 +119,7 @@ struct SourcesView: View {
                                             .foregroundStyle(AppTheme.textTertiary)
                                     }
                                     .padding(14)
-                                    .glassCard(cornerRadius: 18)
+                                    .glassCard(cornerRadius: 20)
                                 }
                                 .buttonStyle(.plain)
                             } else {
@@ -135,7 +131,7 @@ struct SourcesView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 18)
                     .padding(.top, 8)
                     .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                 }
@@ -163,7 +159,7 @@ struct SourcesView: View {
                         }
                     } label: {
                         if isImporting {
-                            ProgressView().tint(AppTheme.textPrimary)
+                            ProgressView().tint(AppTheme.accentInk)
                         } else {
                             Image(systemName: "plus")
                                 .font(.system(size: 16, weight: .semibold))
@@ -191,12 +187,12 @@ struct SourcesView: View {
             .sheet(item: $selectedPluginForConfig) { plugin in
                 PluginConfigSheet(plugin: plugin)
                     .environment(env)
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(.light)
             }
             .sheet(isPresented: $showAddRemoteSource) {
                 AddRemoteSourceSheet()
                     .environment(env)
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(.light)
             }
             .onAppear {
                 cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
@@ -208,7 +204,6 @@ struct SourcesView: View {
     private var playbackAndCacheSection: some View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
-                // Default Quality Tile
                 Menu {
                     ForEach(AudioQuality.allCases, id: \.self) { quality in
                         Button {
@@ -225,7 +220,7 @@ struct SourcesView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Image(systemName: "hifispeaker.fill")
-                                .foregroundStyle(AppTheme.accentSecondary)
+                                .foregroundStyle(AppTheme.lavenderGradient)
                             Spacer()
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.caption2)
@@ -241,14 +236,13 @@ struct SourcesView: View {
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .glassCard(cornerRadius: 18)
+                    .glassCard(cornerRadius: 20)
                 }
 
-                // Cache Usage Tile
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Image(systemName: "internaldrive.fill")
-                            .foregroundStyle(AppTheme.accentEmerald)
+                            .foregroundStyle(AppTheme.skyGradient)
                         Spacer()
                         Menu {
                             Button("上限 500 MB") { updateCacheCap(500) }
@@ -275,10 +269,9 @@ struct SourcesView: View {
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .glassCard(cornerRadius: 18)
+                .glassCard(cornerRadius: 20)
             }
 
-            // Resolver Preference Toggle
             Toggle(
                 isOn: Binding(
                     get: { env.playerService.preferExternalResolvers },
@@ -299,7 +292,7 @@ struct SourcesView: View {
             }
             .tint(AppTheme.accentPrimary)
             .padding(14)
-            .glassCard(cornerRadius: 18)
+            .glassCard(cornerRadius: 20)
         }
     }
 
@@ -343,7 +336,7 @@ struct SourcesView: View {
                             .font(.caption2.bold())
                             .foregroundStyle(idx > 0 ? AppTheme.textPrimary : AppTheme.textTertiary)
                             .frame(width: 26, height: 26)
-                            .background(Color.white.opacity(0.08), in: Circle())
+                            .background(Color.black.opacity(0.05), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(idx == 0)
@@ -355,7 +348,7 @@ struct SourcesView: View {
                             .font(.caption2.bold())
                             .foregroundStyle(idx < resolverTotal - 1 ? AppTheme.textPrimary : AppTheme.textTertiary)
                             .frame(width: 26, height: 26)
-                            .background(Color.white.opacity(0.08), in: Circle())
+                            .background(Color.black.opacity(0.05), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(idx >= resolverTotal - 1)
@@ -369,7 +362,7 @@ struct SourcesView: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.textSecondary)
                     .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.08), in: Circle())
+                    .background(Color.black.opacity(0.05), in: Circle())
             }
             .buttonStyle(.plain)
 
@@ -389,7 +382,7 @@ struct SourcesView: View {
             .tint(AppTheme.accentPrimary)
         }
         .padding(14)
-        .glassCard(cornerRadius: 18)
+        .glassCard(cornerRadius: 20)
         .contextMenu {
             Button {
                 selectedPluginForConfig = plugin
@@ -407,13 +400,9 @@ struct SourcesView: View {
     private func remoteSourceCard(_ source: RemoteSourceRecord) -> some View {
         HStack(spacing: 12) {
             Image(systemName: source.kind == .webdav ? "externaldrive.connected.to.line.below" : "server.rack")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
-                .background(
-                    source.kind == .webdav ? AppTheme.emeraldGradient : AppTheme.roseGradient,
-                    in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-                )
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(source.kind == .webdav ? AppTheme.mintGradient : AppTheme.roseGradient)
+                .frame(width: 34, height: 34)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -423,7 +412,7 @@ struct SourcesView: View {
                         .lineLimit(1)
                     GlassBadge(
                         text: source.kind.displayName,
-                        tint: source.kind == .webdav ? AppTheme.accentEmerald : AppTheme.accentRose
+                        tint: source.kind == .webdav ? AppTheme.accentMint : AppTheme.accentRose
                     )
                 }
                 Text(source.baseURLString)
@@ -441,12 +430,12 @@ struct SourcesView: View {
                     .font(.caption.bold())
                     .foregroundStyle(AppTheme.accentRose)
                     .frame(width: 34, height: 34)
-                    .background(AppTheme.accentRose.opacity(0.14), in: Circle())
+                    .background(AppTheme.accentRose.opacity(0.10), in: Circle())
             }
             .buttonStyle(.plain)
         }
         .padding(14)
-        .glassCard(cornerRadius: 18)
+        .glassCard(cornerRadius: 20)
     }
 
     private func emptyGlassHint(_ text: String) -> some View {
@@ -455,7 +444,7 @@ struct SourcesView: View {
             .foregroundStyle(AppTheme.textSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
-            .glassCard(cornerRadius: 16, fillOpacity: 0.05)
+            .glassCard(cornerRadius: 18, fillOpacity: 0.72)
     }
 
     private func updateCacheCap(_ newMB: Int) {

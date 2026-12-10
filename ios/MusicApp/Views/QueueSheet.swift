@@ -9,7 +9,7 @@ struct QueueSheet: View {
         let player = env.playerService
         NavigationStack {
             ZStack {
-                AuroraBackground(artworkURL: player.currentTrack?.artworkURL)
+                PastelMeshBackground(artworkURL: player.currentTrack?.artworkURL)
                 List {
                     ForEach(Array(player.queue.enumerated()), id: \.offset) { idx, track in
                         Button {
@@ -22,7 +22,7 @@ struct QueueSheet: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.white.opacity(player.currentIndex == idx ? 0.12 : 0.06))
+                        .listRowBackground(Color.white.opacity(player.currentIndex == idx ? 0.92 : 0.72))
                     }
                     .onDelete { offsets in
                         for idx in offsets.sorted(by: >) {

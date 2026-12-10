@@ -33,33 +33,28 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground(
+                PastelMeshBackground(
                     artworkURL: env.playerService.currentTrack?.artworkURL,
-                    artworkIntensity: 0.28
+                    artworkOpacity: 0.16
                 )
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 24) {
-                        // 2x2 Bento Quick Access Grid
                         bentoGridSection
 
-                        // Active downloads card
                         if !env.downloadManager.activeTasks.isEmpty {
                             activeDownloadsSection
                         }
 
-                        // Horizontal Large-Cover Playlist Wall
                         playlistsCarouselSection
 
-                        // Remote Libraries Horizontal Cards
                         if !env.remoteLibraryManager.sources.isEmpty {
                             remoteLibrariesSection
                         }
 
-                        // Quick Listen Glass Track List
                         quickListenSection
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 18)
                     .padding(.top, 8)
                     .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                 }
@@ -102,12 +97,12 @@ struct LibraryView: View {
             .sheet(isPresented: $showImportPlaylist) {
                 ImportPlaylistSheet()
                     .environment(env)
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(.light)
             }
             .sheet(isPresented: $showAddRemoteSource) {
                 AddRemoteSourceSheet()
                     .environment(env)
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(.light)
             }
         }
     }
@@ -116,23 +111,22 @@ struct LibraryView: View {
 
     private var bentoGridSection: some View {
         let columns = [
-            GridItem(.flexible(), spacing: 12),
-            GridItem(.flexible(), spacing: 12)
+            GridItem(.flexible(), spacing: 14),
+            GridItem(.flexible(), spacing: 14)
         ]
-        return LazyVGrid(columns: columns, spacing: 12) {
+        return LazyVGrid(columns: columns, spacing: 14) {
             NavigationLink {
                 CollectionTracksView(
-                    title: "我喜欢的音乐",
-                    subtitle: "\(env.libraryStore.favorites.count) 首收藏",
+                    title: "我喜欢",
                     tracks: env.libraryStore.favorites,
                     kind: .favorites
                 )
             } label: {
-                BentoLibraryCard(
+                ConceptCBentoCard(
                     title: "我喜欢",
                     subtitle: "\(env.libraryStore.favorites.count) 首歌曲",
                     icon: "heart.fill",
-                    gradient: AppTheme.roseGradient,
+                    iconGradient: AppTheme.roseGradient,
                     canQuickPlay: !env.libraryStore.favorites.isEmpty,
                     onQuickPlay: {
                         env.playerService.play(tracks: env.libraryStore.favorites, startIndex: 0)
@@ -143,17 +137,16 @@ struct LibraryView: View {
 
             NavigationLink {
                 CollectionTracksView(
-                    title: "离线已下载",
-                    subtitle: "\(downloadedTracks.count) 首离线",
+                    title: "离线歌曲",
                     tracks: downloadedTracks,
                     kind: .downloads
                 )
             } label: {
-                BentoLibraryCard(
-                    title: "离线下载",
-                    subtitle: "\(downloadedTracks.count) 首歌曲",
-                    icon: "arrow.down.circle.fill",
-                    gradient: AppTheme.emeraldGradient,
+                ConceptCBentoCard(
+                    title: "离线歌曲",
+                    subtitle: "\(downloadedTracks.count) 首已下载",
+                    icon: "arrow.down.to.line",
+                    iconGradient: AppTheme.skyGradient,
                     canQuickPlay: !downloadedTracks.isEmpty,
                     onQuickPlay: {
                         env.playerService.play(tracks: downloadedTracks, startIndex: 0)
@@ -165,11 +158,11 @@ struct LibraryView: View {
             NavigationLink {
                 LocalLibraryView()
             } label: {
-                BentoLibraryCard(
+                ConceptCBentoCard(
                     title: "本地音乐",
                     subtitle: "\(totalLocalTrackCount) 首 · \(env.localLibraryManager.folders.count) 目录",
-                    icon: "folder.fill",
-                    gradient: AppTheme.primaryGradient,
+                    icon: "music.note",
+                    iconGradient: AppTheme.lavenderGradient,
                     canQuickPlay: !env.localLibraryManager.singleTracks.isEmpty,
                     onQuickPlay: {
                         env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: 0)
@@ -187,15 +180,11 @@ struct LibraryView: View {
                         path: nil
                     )
                 } label: {
-                    BentoLibraryCard(
+                    ConceptCBentoCard(
                         title: onlySource.name,
                         subtitle: onlySource.kind.displayName,
-                        icon: onlySource.kind == .webdav ? "externaldrive.connected.to.line.below" : "server.rack",
-                        gradient: LinearGradient(
-                            colors: [Color(red: 0.45, green: 0.34, blue: 0.96), Color(red: 0.85, green: 0.32, blue: 0.68)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
+                        icon: onlySource.kind == .webdav ? "folder.fill" : "server.rack",
+                        iconGradient: AppTheme.mintGradient,
                         canQuickPlay: false,
                         onQuickPlay: {}
                     )
@@ -205,15 +194,11 @@ struct LibraryView: View {
                 Button {
                     showAddRemoteSource = true
                 } label: {
-                    BentoLibraryCard(
-                        title: "远端曲库",
+                    ConceptCBentoCard(
+                        title: "WebDAV",
                         subtitle: "连接 NAS / Subsonic",
-                        icon: "server.rack",
-                        gradient: LinearGradient(
-                            colors: [Color(red: 0.45, green: 0.34, blue: 0.96), Color(red: 0.85, green: 0.32, blue: 0.68)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
+                        icon: "folder.fill",
+                        iconGradient: AppTheme.mintGradient,
                         canQuickPlay: false,
                         onQuickPlay: {}
                     )
@@ -223,15 +208,11 @@ struct LibraryView: View {
                 NavigationLink {
                     RemoteSourcesListView()
                 } label: {
-                    BentoLibraryCard(
+                    ConceptCBentoCard(
                         title: "远端曲库",
                         subtitle: "\(env.remoteLibraryManager.sources.count) 个已连接",
-                        icon: "server.rack",
-                        gradient: LinearGradient(
-                            colors: [Color(red: 0.45, green: 0.34, blue: 0.96), Color(red: 0.85, green: 0.32, blue: 0.68)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
+                        icon: "folder.fill",
+                        iconGradient: AppTheme.mintGradient,
                         canQuickPlay: false,
                         onQuickPlay: {}
                     )
@@ -262,9 +243,9 @@ struct LibraryView: View {
                             } label: {
                                 Image(systemName: "pause.fill")
                                     .font(.caption.bold())
-                                    .foregroundStyle(AppTheme.textPrimary)
+                                    .foregroundStyle(AppTheme.accentInk)
                                     .frame(width: 32, height: 32)
-                                    .background(Color.white.opacity(0.1), in: Circle())
+                                    .background(Color.black.opacity(0.06), in: Circle())
                             }
                             .buttonStyle(.plain)
                         case .paused, .failed:
@@ -275,12 +256,12 @@ struct LibraryView: View {
                                     .font(.caption.bold())
                                     .foregroundStyle(AppTheme.accentSecondary)
                                     .frame(width: 32, height: 32)
-                                    .background(Color.white.opacity(0.1), in: Circle())
+                                    .background(AppTheme.accentSecondary.opacity(0.12), in: Circle())
                             }
                             .buttonStyle(.plain)
                         case .completed:
                             Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(AppTheme.accentEmerald)
+                                .foregroundStyle(AppTheme.accentMint)
                         }
                         Button {
                             env.downloadManager.cancel(trackKey: item.id)
@@ -289,7 +270,7 @@ struct LibraryView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(AppTheme.textSecondary)
                                 .frame(width: 32, height: 32)
-                                .background(Color.white.opacity(0.08), in: Circle())
+                                .background(Color.black.opacity(0.05), in: Circle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -301,39 +282,39 @@ struct LibraryView: View {
     }
 
     private var playlistsCarouselSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             GlassSectionHeader(
                 title: "我的歌单",
-                subtitle: env.libraryStore.playlists.isEmpty ? "支持自建或从链接一键导入" : "\(env.libraryStore.playlists.count) 个歌单",
+                subtitle: env.libraryStore.playlists.isEmpty ? "支持自建或粘贴链接导入" : "\(env.libraryStore.playlists.count) 个歌单",
                 actionTitle: "导入链接",
                 action: { showImportPlaylist = true }
             )
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
+                HStack(spacing: 16) {
                     ForEach(env.libraryStore.playlists, id: \.playlistId) { playlist in
                         let tracks = playlist.decodedTracks()
                         NavigationLink {
                             PlaylistDetailView(playlistId: playlist.playlistId)
                         } label: {
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 10) {
                                 ZStack(alignment: .bottomTrailing) {
                                     ArtworkView(
                                         url: tracks.first?.artworkURL,
                                         seed: playlist.name,
-                                        cornerRadius: 18,
+                                        cornerRadius: 20,
                                         icon: "music.note.list",
-                                        iconSize: 34
+                                        iconSize: 34,
+                                        ambientShadow: true
                                     )
-                                    .frame(width: 148, height: 148)
-                                    .shadow(color: Color.black.opacity(0.32), radius: 10, y: 5)
+                                    .frame(width: 144, height: 144)
 
                                     Text("\(tracks.count) 首")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(Color.white)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(.ultraThinMaterial, in: Capsule())
+                                        .background(Color.white.opacity(0.84), in: Capsule())
                                         .padding(8)
                                 }
 
@@ -341,7 +322,7 @@ struct LibraryView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.textPrimary)
                                     .lineLimit(1)
-                                    .frame(width: 148, alignment: .leading)
+                                    .frame(width: 144, alignment: .leading)
                             }
                         }
                         .buttonStyle(.plain)
@@ -361,60 +342,59 @@ struct LibraryView: View {
                         }
                     }
 
-                    // Create playlist cover tile
+                    // Concept C airy frosted pastel cover tiles
                     Button {
                         newPlaylistName = ""
                         showCreatePlaylist = true
                     } label: {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 10) {
                             VStack(spacing: 10) {
                                 Image(systemName: "plus")
                                     .font(.title2.weight(.semibold))
-                                    .foregroundStyle(AppTheme.accentSecondary)
-                                    .frame(width: 44, height: 44)
-                                    .background(AppTheme.accentSecondary.opacity(0.16), in: Circle())
+                                    .foregroundStyle(AppTheme.accentPrimary)
+                                    .frame(width: 46, height: 46)
+                                    .background(AppTheme.accentPrimary.opacity(0.12), in: Circle())
                                 Text("新建歌单")
-                                    .font(.caption.weight(.semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.textPrimary)
                             }
-                            .frame(width: 148, height: 148)
-                            .glassCard(cornerRadius: 18, fillOpacity: 0.06)
+                            .frame(width: 144, height: 144)
+                            .glassCard(cornerRadius: 20, fillOpacity: 0.78)
 
                             Text("自由整理曲目")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.textTertiary)
-                                .frame(width: 148, alignment: .leading)
+                                .frame(width: 144, alignment: .leading)
                         }
                     }
                     .buttonStyle(.plain)
 
-                    // Import playlist cover tile
                     Button {
                         showImportPlaylist = true
                     } label: {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 10) {
                             VStack(spacing: 10) {
                                 Image(systemName: "link.badge.plus")
                                     .font(.title2.weight(.semibold))
-                                    .foregroundStyle(AppTheme.accentPrimary)
-                                    .frame(width: 44, height: 44)
-                                    .background(AppTheme.accentPrimary.opacity(0.18), in: Circle())
+                                    .foregroundStyle(AppTheme.accentSecondary)
+                                    .frame(width: 46, height: 46)
+                                    .background(AppTheme.accentSecondary.opacity(0.12), in: Circle())
                                 Text("链接导入")
-                                    .font(.caption.weight(.semibold))
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.textPrimary)
                             }
-                            .frame(width: 148, height: 148)
-                            .glassCard(cornerRadius: 18, fillOpacity: 0.06)
+                            .frame(width: 144, height: 144)
+                            .glassCard(cornerRadius: 20, fillOpacity: 0.78)
 
-                            Text("粘贴公开歌单")
+                            Text("导入公开歌单")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.textTertiary)
-                                .frame(width: 148, alignment: .leading)
+                                .frame(width: 144, alignment: .leading)
                         }
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 6)
             }
         }
     }
@@ -441,13 +421,9 @@ struct LibraryView: View {
                             HStack(spacing: 12) {
                                 Image(systemName: source.kind == .webdav ? "externaldrive.connected.to.line.below" : "server.rack")
                                     .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 42, height: 42)
-                                    .background(
-                                        source.kind == .webdav ? AppTheme.emeraldGradient : AppTheme.roseGradient,
-                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    )
-                                VStack(alignment: .leading, spacing: 3) {
+                                    .foregroundStyle(source.kind == .webdav ? AppTheme.mintGradient : AppTheme.roseGradient)
+                                    .frame(width: 36, height: 36)
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(source.name)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(AppTheme.textPrimary)
@@ -485,12 +461,12 @@ struct LibraryView: View {
             if quickListenTracks.isEmpty {
                 HStack(spacing: 14) {
                     Image(systemName: "sparkles")
-                        .font(.title2)
-                        .foregroundStyle(AppTheme.accentSecondary)
-                        .frame(width: 48, height: 48)
-                        .background(AppTheme.accentSecondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(AppTheme.primaryGradient)
+                        .frame(width: 44, height: 44)
+                        .background(AppTheme.accentPrimary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("开始建立你的曲库")
+                        Text("轻盈开启你的无损曲库")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AppTheme.textPrimary)
                         Text("导入本地无损音频、连接 NAS / Navidrome，或在「源管理」添加音源插件即可搜索畅听")
@@ -501,7 +477,7 @@ struct LibraryView: View {
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .glassCard(cornerRadius: 20)
+                .glassCard(cornerRadius: 22)
             } else {
                 let previewTracks = Array(quickListenTracks.prefix(8))
                 VStack(spacing: 0) {
@@ -522,12 +498,12 @@ struct LibraryView: View {
 
                         if idx < previewTracks.count - 1 {
                             Divider()
-                                .overlay(Color.white.opacity(0.08))
+                                .overlay(Color.black.opacity(0.05))
                                 .padding(.leading, 74)
                         }
                     }
                 }
-                .glassCard(cornerRadius: 20)
+                .glassCard(cornerRadius: 22)
             }
         }
     }
@@ -549,7 +525,7 @@ struct LibraryView: View {
         case .completed:
             Text("已完成")
                 .font(.caption2)
-                .foregroundStyle(AppTheme.accentEmerald)
+                .foregroundStyle(AppTheme.accentMint)
         case .failed(let msg):
             Text(msg)
                 .font(.caption2)
@@ -559,40 +535,35 @@ struct LibraryView: View {
     }
 }
 
-private struct BentoLibraryCard: View {
+/// Pure frosted white card with floating minimalist gradient SF Symbol matching Concept C left screen.
+private struct ConceptCBentoCard: View {
     let title: String
     let subtitle: String
     let icon: String
-    let gradient: LinearGradient
+    let iconGradient: LinearGradient
     let canQuickPlay: Bool
     let onQuickPlay: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(alignment: .top) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(gradient, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.28), radius: 8, y: 3)
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(iconGradient)
+                    .frame(width: 34, height: 34, alignment: .leading)
 
                 Spacer()
 
                 if canQuickPlay {
                     Button(action: onQuickPlay) {
                         Image(systemName: "play.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(AppTheme.accentInk)
                             .frame(width: 28, height: 28)
-                            .background(Color.white.opacity(0.14), in: Circle())
+                            .background(Color.black.opacity(0.06), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("播放\(title)")
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.bold())
-                        .foregroundStyle(AppTheme.textTertiary)
                 }
             }
 
@@ -607,9 +578,10 @@ private struct BentoLibraryCard: View {
                     .lineLimit(1)
             }
         }
-        .padding(14)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(cornerRadius: 22)
+        .glassCard(cornerRadius: 22, fillOpacity: 0.78)
     }
 }
 
@@ -621,13 +593,12 @@ private enum CollectionKind {
 private struct CollectionTracksView: View {
     @Environment(AppEnvironment.self) private var env
     let title: String
-    let subtitle: String
     let tracks: [Track]
     let kind: CollectionKind
 
     var body: some View {
         ZStack {
-            AuroraBackground(artworkURL: tracks.first?.artworkURL, artworkIntensity: 0.30)
+            PastelMeshBackground(artworkURL: tracks.first?.artworkURL, artworkOpacity: 0.22)
 
             List {
                 if !tracks.isEmpty {
@@ -643,7 +614,7 @@ private struct CollectionTracksView: View {
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .background(AppTheme.primaryGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(AppTheme.accentInk, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .listRowBackground(Color.clear)
@@ -672,7 +643,7 @@ private struct CollectionTracksView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            .listRowBackground(Color.white.opacity(0.06))
+                            .listRowBackground(Color.white.opacity(0.75))
                             .swipeActions {
                                 Button(kind == .favorites ? "取消收藏" : "删除离线", role: .destructive) {
                                     if kind == .favorites {
@@ -699,7 +670,7 @@ private struct RemoteSourcesListView: View {
 
     var body: some View {
         ZStack {
-            AuroraBackground()
+            PastelMeshBackground()
             List {
                 ForEach(env.remoteLibraryManager.sources, id: \.sourceId) { source in
                     NavigationLink {
@@ -707,7 +678,7 @@ private struct RemoteSourcesListView: View {
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: source.kind == .webdav ? "externaldrive.connected.to.line.below" : "server.rack")
-                                .foregroundStyle(AppTheme.accentSecondary)
+                                .foregroundStyle(AppTheme.accentMint)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(source.name)
                                     .foregroundStyle(AppTheme.textPrimary)
@@ -717,7 +688,7 @@ private struct RemoteSourcesListView: View {
                             }
                         }
                     }
-                    .listRowBackground(Color.white.opacity(0.06))
+                    .listRowBackground(Color.white.opacity(0.75))
                 }
             }
             .scrollContentBackground(.hidden)

@@ -12,7 +12,7 @@ struct LocalLibraryView: View {
 
     var body: some View {
         ZStack {
-            AuroraBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
+            PastelMeshBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
             List {
                 if let feedbackMessage {
                     Section {
@@ -20,7 +20,7 @@ struct LocalLibraryView: View {
                             .font(.footnote)
                             .foregroundStyle(AppTheme.textSecondary)
                     }
-                    .listRowBackground(Color.white.opacity(0.06))
+                    .listRowBackground(Color.white.opacity(0.75))
                 }
 
                 Section("已关联文件夹（实时同步）") {
@@ -28,7 +28,7 @@ struct LocalLibraryView: View {
                         Text("点击右上角 + 关联「文件」App 或 iCloud Drive 中的音乐文件夹")
                             .font(.footnote)
                             .foregroundStyle(AppTheme.textSecondary)
-                            .listRowBackground(Color.white.opacity(0.06))
+                            .listRowBackground(Color.white.opacity(0.75))
                     } else {
                         ForEach(env.localLibraryManager.folders, id: \.folderId) { folder in
                             NavigationLink {
@@ -52,7 +52,7 @@ struct LocalLibraryView: View {
                                     }
                                 }
                             }
-                            .listRowBackground(Color.white.opacity(0.06))
+                            .listRowBackground(Color.white.opacity(0.75))
                             .swipeActions {
                                 Button("移除", role: .destructive) {
                                     try? env.localLibraryManager.removeFolder(id: folder.folderId)
@@ -67,7 +67,7 @@ struct LocalLibraryView: View {
                         Text("支持 MP3 / M4A / AAC / FLAC / ALAC / WAV / AIFF")
                             .font(.footnote)
                             .foregroundStyle(AppTheme.textSecondary)
-                            .listRowBackground(Color.white.opacity(0.06))
+                            .listRowBackground(Color.white.opacity(0.75))
                     } else {
                         Button {
                             env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: 0)
@@ -75,7 +75,7 @@ struct LocalLibraryView: View {
                             Label("播放全部单曲（\(env.localLibraryManager.singleTracks.count) 首）", systemImage: "play.fill")
                                 .foregroundStyle(AppTheme.accentSecondary)
                         }
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                         ForEach(Array(env.localLibraryManager.singleTracks.enumerated()), id: \.offset) { idx, track in
                             Button {
                                 env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: idx)
@@ -83,7 +83,7 @@ struct LocalLibraryView: View {
                                 TrackRowContent(track: track)
                             }
                             .buttonStyle(.plain)
-                            .listRowBackground(Color.white.opacity(0.06))
+                            .listRowBackground(Color.white.opacity(0.75))
                             .contextMenu {
                                 Button {
                                     env.playerService.enqueueNext(track)
@@ -225,13 +225,13 @@ private struct LocalFolderBrowserView: View {
 
     var body: some View {
         ZStack {
-            AuroraBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
+            PastelMeshBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
             List {
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.footnote)
                         .foregroundStyle(AppTheme.accentRose)
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                 }
 
                 if !tracks.isEmpty {
@@ -241,7 +241,7 @@ private struct LocalFolderBrowserView: View {
                         Label("播放本目录全部（\(tracks.count) 首）", systemImage: "play.fill")
                             .foregroundStyle(AppTheme.accentSecondary)
                     }
-                    .listRowBackground(Color.white.opacity(0.06))
+                    .listRowBackground(Color.white.opacity(0.75))
                 }
 
                 ForEach(items) { item in
@@ -253,7 +253,7 @@ private struct LocalFolderBrowserView: View {
                             Label(name, systemImage: "folder")
                                 .foregroundStyle(AppTheme.textPrimary)
                         }
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                     case .track(let track):
                         Button {
                             if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
@@ -265,7 +265,7 @@ private struct LocalFolderBrowserView: View {
                             TrackRowContent(track: track)
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                         .contextMenu {
                             Button {
                                 env.playerService.enqueueNext(track)

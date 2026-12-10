@@ -18,7 +18,7 @@ struct ImportPlaylistSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground()
+                PastelMeshBackground()
                 Form {
                 if importProviders.isEmpty {
                     ContentUnavailableView(

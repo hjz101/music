@@ -20,13 +20,13 @@ struct RemoteLibraryBrowserView: View {
 
     var body: some View {
         ZStack {
-            AuroraBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
+            PastelMeshBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
             List {
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.footnote)
                         .foregroundStyle(AppTheme.accentRose)
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                 }
 
                 if !tracks.isEmpty {
@@ -36,7 +36,7 @@ struct RemoteLibraryBrowserView: View {
                         Label("播放本页全部（\(tracks.count) 首）", systemImage: "play.fill")
                             .foregroundStyle(AppTheme.accentSecondary)
                     }
-                    .listRowBackground(Color.white.opacity(0.06))
+                    .listRowBackground(Color.white.opacity(0.75))
                 }
 
                 ForEach(items) { item in
@@ -61,7 +61,7 @@ struct RemoteLibraryBrowserView: View {
                                 }
                             }
                         }
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                     case .directory(_, let name, let nextPath):
                         NavigationLink {
                             RemoteLibraryBrowserView(sourceId: sourceId, title: name, path: nextPath)
@@ -69,7 +69,7 @@ struct RemoteLibraryBrowserView: View {
                             Label(name, systemImage: nextPath.hasPrefix("album:") ? "square.stack" : "folder")
                                 .foregroundStyle(AppTheme.textPrimary)
                         }
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                     case .track(let track):
                         Button {
                             if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
@@ -86,7 +86,7 @@ struct RemoteLibraryBrowserView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                         .contextMenu {
                             Button {
                                 env.playerService.enqueueNext(track)

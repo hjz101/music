@@ -18,11 +18,11 @@ struct MiniPlayerBar: View {
                     ArtworkView(
                         url: track.artworkURL,
                         seed: "\(track.title)-\(track.artist)",
-                        cornerRadius: 11,
-                        iconSize: 16
+                        cornerRadius: 10,
+                        iconSize: 15
                     )
-                    .frame(width: 44, height: 44)
-                    .shadow(color: Color.black.opacity(0.32), radius: 6, y: 2)
+                    .frame(width: 42, height: 42)
+                    .shadow(color: AppTheme.softShadow, radius: 6, y: 2)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
@@ -36,20 +36,10 @@ struct MiniPlayerBar: View {
                                 .foregroundStyle(AppTheme.accentRose)
                                 .lineLimit(1)
                         } else {
-                            HStack(spacing: 6) {
-                                Text(track.artist)
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.textSecondary)
-                                    .lineLimit(1)
-                                if let q = env.playerService.activeQuality {
-                                    Text(q.rawValue.uppercased())
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(AppTheme.accentSecondary)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(AppTheme.accentSecondary.opacity(0.16), in: Capsule())
-                                }
-                            }
+                            Text(track.artist)
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .lineLimit(1)
                         }
                     }
 
@@ -57,18 +47,16 @@ struct MiniPlayerBar: View {
 
                     if env.playerService.status == .loading {
                         ProgressView()
-                            .tint(AppTheme.textPrimary)
-                            .frame(width: 40, height: 40)
+                            .tint(AppTheme.accentInk)
+                            .frame(width: 36, height: 36)
                     } else {
                         Button {
                             env.playerService.togglePlayPause()
                         } label: {
                             Image(systemName: env.playerService.status == .playing ? "pause.fill" : "play.fill")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(Color.white)
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(AppTheme.accentInk)
                                 .frame(width: 38, height: 38)
-                                .background(AppTheme.primaryGradient, in: Circle())
-                                .shadow(color: AppTheme.accentPrimary.opacity(0.42), radius: 8, y: 2)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(env.playerService.status == .playing ? "暂停" : "播放")
@@ -78,51 +66,39 @@ struct MiniPlayerBar: View {
                         env.playerService.next()
                     } label: {
                         Image(systemName: "forward.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(AppTheme.textPrimary.opacity(0.9))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(AppTheme.accentInk.opacity(0.85))
                             .frame(width: 34, height: 38)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("下一首")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.vertical, 8)
 
-                // Subtle bottom progress hairline
+                // Hairline progress bar
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Color.white.opacity(0.08)
-                        AppTheme.primaryGradient
+                        Color.black.opacity(0.05)
+                        AppTheme.accentInk.opacity(0.42)
                             .frame(width: geo.size.width * progressRatio)
                     }
                 }
-                .frame(height: 2.5)
-                .padding(.horizontal, 14)
+                .frame(height: 2)
+                .padding(.horizontal, 16)
                 .padding(.bottom, 1)
             }
             .background {
-                ZStack {
-                    if let art = track.artworkURL {
-                        AsyncImage(url: art) { phase in
-                            if let img = phase.image {
-                                img.resizable().scaledToFill().blur(radius: 36).opacity(0.32)
-                            }
-                        }
-                    }
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .opacity(0.82)
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.black.opacity(0.28))
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                    .overlay(Capsule().fill(Color.white.opacity(0.78)))
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(AppTheme.borderGradient, lineWidth: 0.8)
+                Capsule()
+                    .strokeBorder(AppTheme.cardBorderGradient, lineWidth: 1.0)
             }
-            .shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
-            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .shadow(color: Color(red: 0.32, green: 0.38, blue: 0.52).opacity(0.16), radius: 18, y: 8)
+            .contentShape(Capsule())
             .onTapGesture(perform: onTap)
         }
     }

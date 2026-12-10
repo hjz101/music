@@ -20,7 +20,7 @@ struct LyricsView: View {
                                 }
                         }
                     }
-                    .padding(.vertical, 100)
+                    .padding(.vertical, 96)
                 }
                 .mask(
                     LinearGradient(
@@ -42,9 +42,9 @@ struct LyricsView: View {
                 }
             }
         } else {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 Image(systemName: "quote.bubble")
-                    .font(.system(size: 36))
+                    .font(.system(size: 34))
                     .foregroundStyle(AppTheme.textTertiary)
                 Text("暂无歌词")
                     .font(.headline)
@@ -60,13 +60,12 @@ struct LyricsView: View {
         VStack(spacing: 5) {
             Text(line.text)
                 .font(isActive ? Font.title2.bold() : Font.body.weight(.medium))
-                .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.36))
+                .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary.opacity(0.32))
                 .multilineTextAlignment(.center)
-                .shadow(color: isActive ? AppTheme.accentPrimary.opacity(0.45) : .clear, radius: 10)
             if let trans = line.translation, !trans.isEmpty {
                 Text(trans)
                     .font(isActive ? Font.subheadline.weight(.medium) : Font.caption)
-                    .foregroundStyle(isActive ? Color.white.opacity(0.84) : Color.white.opacity(0.26))
+                    .foregroundStyle(isActive ? AppTheme.textSecondary : AppTheme.textTertiary.opacity(0.65))
                     .multilineTextAlignment(.center)
             }
         }

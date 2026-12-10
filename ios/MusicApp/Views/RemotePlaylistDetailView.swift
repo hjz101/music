@@ -14,7 +14,7 @@ struct RemotePlaylistDetailView: View {
 
     var body: some View {
         ZStack {
-            AuroraBackground(artworkURL: playlist.artworkURL, artworkIntensity: 0.34)
+            PastelMeshBackground(artworkURL: playlist.artworkURL, artworkOpacity: 0.24)
             List {
                 Section {
                     HStack(spacing: 14) {
@@ -56,7 +56,7 @@ struct RemotePlaylistDetailView: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 9)
-                                    .background(AppTheme.primaryGradient, in: Capsule())
+                                    .background(AppTheme.accentInk, in: Capsule())
                             }
                             .buttonStyle(.plain)
 
@@ -69,13 +69,13 @@ struct RemotePlaylistDetailView: View {
                                     .foregroundStyle(AppTheme.textPrimary)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 9)
-                                    .background(Color.white.opacity(0.1), in: Capsule())
+                                    .background(Color.black.opacity(0.06), in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
-                .listRowBackground(Color.white.opacity(0.06))
+                .listRowBackground(Color.white.opacity(0.75))
 
                 if let errorMessage {
                     Section {
@@ -83,7 +83,7 @@ struct RemotePlaylistDetailView: View {
                             .font(.footnote)
                             .foregroundStyle(AppTheme.accentRose)
                     }
-                    .listRowBackground(Color.white.opacity(0.06))
+                    .listRowBackground(Color.white.opacity(0.75))
                 }
 
                 Section("歌曲列表（\(tracks.count)）") {
@@ -99,7 +99,7 @@ struct RemotePlaylistDetailView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                         .contextMenu {
                             Button {
                                 env.playerService.enqueueNext(track)
@@ -126,7 +126,7 @@ struct RemotePlaylistDetailView: View {
                             HStack {
                                 Spacer()
                                 if isLoading {
-                                    ProgressView().tint(AppTheme.textPrimary)
+                                    ProgressView().tint(AppTheme.accentInk)
                                 } else {
                                     Text("加载更多")
                                         .foregroundStyle(AppTheme.accentSecondary)
@@ -134,7 +134,7 @@ struct RemotePlaylistDetailView: View {
                                 Spacer()
                             }
                         }
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                     }
                 }
             }

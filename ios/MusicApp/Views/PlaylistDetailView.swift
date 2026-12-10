@@ -15,7 +15,7 @@ struct PlaylistDetailView: View {
     var body: some View {
         let tracks = playlist?.decodedTracks() ?? []
         ZStack {
-            AuroraBackground(artworkURL: tracks.first?.artworkURL, artworkIntensity: 0.30)
+            PastelMeshBackground(artworkURL: tracks.first?.artworkURL, artworkOpacity: 0.22)
             List {
                 if !tracks.isEmpty {
                     Button {
@@ -29,7 +29,7 @@ struct PlaylistDetailView: View {
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(AppTheme.primaryGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(AppTheme.accentInk, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .listRowBackground(Color.clear)
@@ -55,7 +55,7 @@ struct PlaylistDetailView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.white.opacity(0.06))
+                        .listRowBackground(Color.white.opacity(0.75))
                     }
                     .onDelete { offsets in
                         for idx in offsets.sorted(by: >) {

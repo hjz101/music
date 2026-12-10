@@ -31,7 +31,7 @@ struct AddRemoteSourceSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground()
+                PastelMeshBackground()
                 Form {
                 Section("服务类型") {
                     Picker("协议", selection: $kind) {

@@ -16,7 +16,7 @@ struct PluginConfigSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground()
+                PastelMeshBackground()
                 Form {
                 Section("插件信息") {
                     LabeledContent("名称", value: plugin.name)
