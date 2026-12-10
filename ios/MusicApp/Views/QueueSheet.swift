@@ -9,7 +9,7 @@ struct QueueSheet: View {
         let player = env.playerService
         NavigationStack {
             List {
-                ForEach(Array(player.queue.enumerated()), id: \.element.id) { idx, track in
+                ForEach(Array(player.queue.enumerated()), id: \.offset) { idx, track in
                     Button {
                         player.playTrackAt(index: idx)
                     } label: {

@@ -12,6 +12,8 @@ struct SearchView: View {
     @State private var isSearching = false
     @State private var errorMessage: String?
     @State private var trackForPlaylist: Track?
+    @State private var searchTask: Task<Void, Never>?
+    @State private var searchGeneration: UInt64 = 0
 
     private var providers: [any MusicSourceProvider] {
         env.pluginManager.enabledCatalogProviders()
@@ -35,7 +37,7 @@ struct SearchView: View {
                                 Button {
                                     selectedSourceId = provider.sourceId
                                     if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        Task { await performSearch(reset: true) }
+                                        startSearch(reset: true)
                                     }
                                 } label: {
                                     Text(provider.displayName)
@@ -68,7 +70,7 @@ struct SearchView: View {
                                 .font(.footnote)
                         }
 
-                        ForEach(Array(results.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(results.enumerated()), id: \.offset) { idx, track in
                             Button {
                                 env.playerService.play(tracks: results, startIndex: idx)
                             } label: {
@@ -99,7 +101,7 @@ struct SearchView: View {
 
                         if !results.isEmpty && !isEnd {
                             Button {
-                                Task { await performSearch(reset: false) }
+                                startSearch(reset: false)
                             } label: {
                                 HStack {
                                     Spacer()
@@ -125,7 +127,7 @@ struct SearchView: View {
             .navigationTitle("搜索")
             .searchable(text: $query, prompt: "搜索歌曲或歌手")
             .onSubmit(of: .search) {
-                Task { await performSearch(reset: true) }
+                startSearch(reset: true)
             }
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistSheet(track: track)
@@ -134,30 +136,46 @@ struct SearchView: View {
         }
     }
 
-    private func performSearch(reset: Bool) async {
+    private func startSearch(reset: Bool) {
+        searchTask?.cancel()
+        searchGeneration &+= 1
+        let gen = searchGeneration
+        searchTask = Task {
+            await performSearch(reset: reset, generation: gen)
+        }
+    }
+
+    private func performSearch(reset: Bool, generation: UInt64) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let provider = activeProvider else { return }
 
+        let targetPage = reset ? 1 : page + 1
         if reset {
-            page = 1
             results = []
             isEnd = true
-        } else {
-            page += 1
         }
         errorMessage = nil
         isSearching = true
-        defer { isSearching = false }
+        defer {
+            if searchGeneration == generation {
+                isSearching = false
+            }
+        }
 
         do {
-            let searchPage = try await provider.search(query: trimmed, page: page, type: .music)
+            let searchPage = try await provider.search(query: trimmed, page: targetPage, type: .music)
+            guard !Task.isCancelled, searchGeneration == generation else { return }
+            page = targetPage
             if reset {
                 results = searchPage.tracks
             } else {
                 results.append(contentsOf: searchPage.tracks)
             }
             isEnd = searchPage.isEnd
+        } catch is CancellationError {
+            return
         } catch {
+            guard searchGeneration == generation else { return }
             errorMessage = LogRedactor.redact(error.localizedDescription)
         }
     }

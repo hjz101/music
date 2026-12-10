@@ -94,6 +94,7 @@ public final class AudioPlayerService {
     private var activeLoadTask: Task<Void, Never>?
     private var activeLyricTask: Task<Void, Never>?
     private var lastLoadedTrackKey: String?
+    private var lastPersistedProgressTime: TimeInterval = -10
 
     public init(
         backend: any AudioPlayerBackend,
@@ -136,10 +137,14 @@ public final class AudioPlayerService {
         guard queue.indices.contains(index) else { return }
         queue.remove(at: index)
         if queue.isEmpty {
+            activeLoadTask?.cancel()
+            activeLyricTask?.cancel()
+            playbackGeneration &+= 1
             currentIndex = nil
             status = .idle
             backend.pause()
             lyrics = nil
+            lastLoadedTrackKey = nil
         } else if let cur = currentIndex {
             if index < cur {
                 currentIndex = cur - 1
@@ -174,6 +179,9 @@ public final class AudioPlayerService {
     }
 
     public func pause() {
+        activeLoadTask?.cancel()
+        activeLyricTask?.cancel()
+        playbackGeneration &+= 1
         backend.pause()
         if status == .playing || status == .loading {
             status = .paused
@@ -205,8 +213,10 @@ public final class AudioPlayerService {
     public func seek(to time: TimeInterval) {
         let clamped = max(0, duration > 0 ? min(time, duration) : time)
         currentTime = clamped
+        lastPersistedProgressTime = clamped
         backend.seek(to: clamped)
         syncNowPlaying()
+        persistSnapshot()
     }
 
     public func cyclePlayMode() {
@@ -257,9 +267,12 @@ public final class AudioPlayerService {
         playbackGeneration &+= 1
         let generation = playbackGeneration
 
+        // Immediately stop prior track playback while resolving next track
+        backend.pause()
         currentIndex = index
         let track = queue[index]
         currentTime = startPosition
+        lastPersistedProgressTime = startPosition
         duration = track.duration ?? 0
         activeQuality = nil
         activeResolverId = nil
@@ -356,19 +369,25 @@ public final class AudioPlayerService {
 
     private func wireBackendCallbacks() {
         backend.onTimeUpdate = { [weak self] seconds in
-            guard let self else { return }
+            guard let self, self.status == .playing || self.status == .paused else { return }
             self.currentTime = seconds
+            if abs(seconds - self.lastPersistedProgressTime) >= 5.0 {
+                self.lastPersistedProgressTime = seconds
+                self.persistSnapshot()
+            }
         }
         backend.onDurationUpdate = { [weak self] secs in
-            guard let self else { return }
+            guard let self, self.status == .playing || self.status == .paused else { return }
             self.duration = secs
             self.syncNowPlaying()
         }
         backend.onDidPlayToEnd = { [weak self] in
-            self?.advance(manual: false)
+            guard let self, self.status == .playing else { return }
+            self.advance(manual: false)
         }
         backend.onPlaybackFailed = { [weak self] message in
-            self?.status = .failed(message)
+            guard let self, self.status != .loading, self.status != .idle else { return }
+            self.status = .failed(message)
         }
         backend.onRemoteCommand = { [weak self] cmd in
             guard let self else { return }

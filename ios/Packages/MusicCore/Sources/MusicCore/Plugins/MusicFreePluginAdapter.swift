@@ -156,6 +156,13 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
               let url = URL(string: urlStr) else {
             throw PluginError.invalidResponse("getMediaSource 未返回有效 url")
         }
+        let scheme = (url.scheme ?? "").lowercased()
+        guard scheme == "http" || scheme == "https" else {
+            if scheme.isEmpty {
+                throw PluginError.invalidResponse("getMediaSource 返回的 url 缺少 http/https 协议")
+            }
+            throw PluginError.disallowedURLScheme(scheme)
+        }
 
         var headers: [String: String] = [:]
         if case .object(let rawHeaders) = dict["headers"] {

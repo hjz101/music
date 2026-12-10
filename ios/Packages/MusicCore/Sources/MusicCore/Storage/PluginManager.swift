@@ -31,12 +31,28 @@ public final class PluginManager {
         reloadRecords()
     }
 
+    private enum LoadedRuntime {
+        case musicFree(MusicFreePluginAdapter)
+        case lx(LXPluginResolver)
+        case qt(QTPluginResolver)
+
+        var metadata: PluginMetadata {
+            switch self {
+            case .musicFree(let p): return p.metadata
+            case .lx(let r): return r.metadata
+            case .qt(let r): return r.metadata
+            }
+        }
+    }
+
     public func loadAllEnabledPlugins() async {
         reloadRecords()
         for record in installedPlugins where record.isEnabled {
             let fileURL = scriptFileURL(for: record.pluginId)
             guard let code = try? String(contentsOf: fileURL, encoding: .utf8) else { continue }
-            _ = try? await instantiateRuntime(pluginId: record.pluginId, protocolKind: record.protocolKind, code: code)
+            if let loaded = try? await buildRuntime(pluginId: record.pluginId, protocolKind: record.protocolKind, code: code) {
+                registerRuntime(loaded, pluginId: record.pluginId)
+            }
         }
     }
 
@@ -44,8 +60,9 @@ public final class PluginManager {
         let kind = try PluginFormatDetector.detect(code: code)
         let pluginId = UUID().uuidString
 
-        // Atomic validation: instantiate & verify in memory BEFORE touching disk or SwiftData.
-        let metadata = try await instantiateRuntime(pluginId: pluginId, protocolKind: kind, code: code)
+        // Atomic validation: instantiate & verify in memory BEFORE mutating state, disk, or SwiftData.
+        let loaded = try await buildRuntime(pluginId: pluginId, protocolKind: kind, code: code)
+        let metadata = loaded.metadata
 
         try FileManager.default.createDirectory(at: pluginsDirectory, withIntermediateDirectories: true)
         let destURL = scriptFileURL(for: pluginId)
@@ -74,7 +91,15 @@ public final class PluginManager {
         )
 
         modelContext.insert(record)
-        try modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.delete(record)
+            try? FileManager.default.removeItem(at: destURL)
+            throw error
+        }
+
+        registerRuntime(loaded, pluginId: pluginId)
         reloadRecords()
         return record
     }
@@ -94,8 +119,8 @@ public final class PluginManager {
             var imported: [InstalledPluginRecord] = []
             for entry in list {
                 guard let urlStr = entry["url"] as? String, let pluginURL = URL(string: urlStr) else { continue }
-                let scriptResp = try await httpClient.send(HTTPBridgeRequest(url: pluginURL, method: "GET", timeoutSeconds: 15))
-                guard (200..<300).contains(scriptResp.statusCode) else { continue }
+                guard let scriptResp = try? await httpClient.send(HTTPBridgeRequest(url: pluginURL, method: "GET", timeoutSeconds: 15)),
+                      (200..<300).contains(scriptResp.statusCode) else { continue }
                 if let rec = try? await importPlugin(code: scriptResp.body, sourceURL: pluginURL) {
                     imported.append(rec)
                 }
@@ -114,7 +139,8 @@ public final class PluginManager {
         guard let record = installedPlugins.first(where: { $0.pluginId == pluginId }) else { return }
         if enabled {
             let code = try String(contentsOf: scriptFileURL(for: pluginId), encoding: .utf8)
-            _ = try await instantiateRuntime(pluginId: pluginId, protocolKind: record.protocolKind, code: code)
+            let loaded = try await buildRuntime(pluginId: pluginId, protocolKind: record.protocolKind, code: code)
+            registerRuntime(loaded, pluginId: pluginId)
         } else {
             unloadRuntime(pluginId: pluginId)
         }
@@ -126,10 +152,11 @@ public final class PluginManager {
     public func moveResolver(fromOffsets source: IndexSet, toOffset destination: Int) {
         var resolvers = installedPlugins.filter { $0.protocolKind != .musicFree }
         let moving = source.compactMap { resolvers.indices.contains($0) ? resolvers[$0] : nil }
+        let adjustedDestination = destination - source.filter { $0 < destination }.count
         for index in source.sorted(by: >) where resolvers.indices.contains(index) {
             resolvers.remove(at: index)
         }
-        let target = min(destination, resolvers.count)
+        let target = max(0, min(adjustedDestination, resolvers.count))
         resolvers.insert(contentsOf: moving, at: target)
         for (idx, record) in resolvers.enumerated() {
             record.resolverPriority = idx
@@ -209,11 +236,11 @@ public final class PluginManager {
         installedPlugins = (try? modelContext.fetch(descriptor)) ?? []
     }
 
-    private func instantiateRuntime(
+    private func buildRuntime(
         pluginId: String,
         protocolKind: PluginProtocolKind,
         code: String
-    ) async throws -> PluginMetadata {
+    ) async throws -> LoadedRuntime {
         switch protocolKind {
         case .musicFree:
             let store = secretStore
@@ -226,19 +253,27 @@ public final class PluginManager {
                     Self.readAllSecrets(store: store, pluginId: pluginId, keys: cache.get(pluginId: pluginId))
                 }
             )
-            cache.set(pluginId: pluginId, keys: provider.metadata.userVariables.map(\.key))
-            catalogAdapters[pluginId] = provider
-            return provider.metadata
+            return .musicFree(provider)
 
         case .lxMusic:
             let resolver = try await LXPluginResolver(pluginId: pluginId, code: code, httpClient: httpClient)
-            lxResolvers[pluginId] = resolver
-            return resolver.metadata
+            return .lx(resolver)
 
         case .qtPlugin:
             let resolver = try await QTPluginResolver(pluginId: pluginId, code: code, httpClient: httpClient)
+            return .qt(resolver)
+        }
+    }
+
+    private func registerRuntime(_ loaded: LoadedRuntime, pluginId: String) {
+        switch loaded {
+        case .musicFree(let provider):
+            keyCache.set(pluginId: pluginId, keys: provider.metadata.userVariables.map(\.key))
+            catalogAdapters[pluginId] = provider
+        case .lx(let resolver):
+            lxResolvers[pluginId] = resolver
+        case .qt(let resolver):
             qtResolvers[pluginId] = resolver
-            return resolver.metadata
         }
     }
 

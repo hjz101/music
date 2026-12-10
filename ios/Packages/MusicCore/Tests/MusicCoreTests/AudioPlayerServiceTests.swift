@@ -96,8 +96,9 @@ struct AudioPlayerServiceTests {
         #expect(service.currentIndex == 2)
         #expect(service.status == .paused)
 
-        // LoopAll wraps to 0
+        // LoopAll wraps to 0 (resume playback before simulating EOF)
         service.playMode = .loopAll
+        service.togglePlayPause()
         backend.onDidPlayToEnd?()
         try await Task.sleep(nanoseconds: 50_000_000)
         #expect(service.currentIndex == 0)

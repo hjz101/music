@@ -65,11 +65,10 @@ public enum PluginFormatDetector {
             return .lxMusic
         }
 
-        // QT / MusicPlugin protocol
+        // QT / MusicPlugin protocol (require MusicPlugin assignment, not just a customFetch helper name)
         if trimmed.contains("globalThis.MusicPlugin")
             || trimmed.contains("MusicPlugin =")
-            || trimmed.contains("MusicPlugin=")
-            || trimmed.contains("customFetch") {
+            || trimmed.contains("MusicPlugin=") {
             return .qtPlugin
         }
 

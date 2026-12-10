@@ -46,6 +46,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private var routeObserver: NSObjectProtocol?
     private var artworkTask: Task<Void, Never>?
     private var cachedArtworkURL: URL?
+    private var pendingSeekTime: TimeInterval?
+    private var isCurrentItemReady = false
     #if os(iOS)
     private var cachedArtwork: MPMediaItemArtwork?
     #endif
@@ -58,6 +60,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     public func load(source: ResolvedMediaSource) {
         cleanupItemObservers()
+        isCurrentItemReady = false
+        pendingSeekTime = nil
 
         let options: [String: Any]
         if !source.headers.isEmpty {
@@ -68,17 +72,23 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         let asset = AVURLAsset(url: source.url, options: options)
         let item = AVPlayerItem(asset: asset)
 
-        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                switch item.status {
+                guard let self, self.player.currentItem === observedItem else { return }
+                switch observedItem.status {
                 case .readyToPlay:
-                    let seconds = item.duration.seconds
+                    self.isCurrentItemReady = true
+                    let seconds = observedItem.duration.seconds
                     if seconds.isFinite && seconds > 0 {
                         self.onDurationUpdate?(seconds)
                     }
+                    if let target = self.pendingSeekTime {
+                        self.pendingSeekTime = nil
+                        let cmTime = CMTime(seconds: max(0, target), preferredTimescale: 600)
+                        self.player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
                 case .failed:
-                    let msg = item.error?.localizedDescription ?? "音频加载失败"
+                    let msg = observedItem.error?.localizedDescription ?? "音频加载失败"
                     self.onPlaybackFailed?(LogRedactor.redact(msg))
                 default:
                     break
@@ -92,7 +102,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.onDidPlayToEnd?()
+                guard let self, self.player.currentItem === item else { return }
+                self.onDidPlayToEnd?()
             }
         }
 
@@ -103,7 +114,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         ) { [weak self] note in
             let err = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "播放中断"
             Task { @MainActor [weak self] in
-                self?.onPlaybackFailed?(LogRedactor.redact(err))
+                guard let self, self.player.currentItem === item else { return }
+                self.onPlaybackFailed?(LogRedactor.redact(err))
             }
         }
 
@@ -123,6 +135,10 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     public func seek(to time: TimeInterval) {
         let clamped = max(0, time)
+        guard isCurrentItemReady else {
+            pendingSeekTime = clamped
+            return
+        }
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
     }

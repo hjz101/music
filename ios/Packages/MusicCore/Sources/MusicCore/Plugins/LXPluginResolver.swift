@@ -4,6 +4,7 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
     public let resolverId: String
     public let metadata: PluginMetadata
     private let runtime: JSPluginContext
+    private let declaredPlatformKeys: [PlatformCode: String]
 
     public var displayName: String { metadata.name }
     public var supportedQualitiesByPlatform: [PlatformCode: [AudioQuality]] {
@@ -39,6 +40,7 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
         }
 
         var supported: [PlatformCode: [AudioQuality]] = [:]
+        var declaredKeys: [PlatformCode: String] = [:]
         if let data = initedJson.data(using: .utf8),
            let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let sources = dict["sources"] as? [String: Any] {
@@ -50,7 +52,9 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
                 let mapped = rawQualities.compactMap { AudioQuality(rawValue: $0.lowercased()) }
                 let uniqueSorted = Array(Set(mapped)).sorted()
                 if !uniqueSorted.isEmpty {
-                    supported[PlatformCode.normalize(platformKey)] = uniqueSorted
+                    let normalized = PlatformCode.normalize(platformKey)
+                    supported[normalized] = uniqueSorted
+                    declaredKeys[normalized] = platformKey
                 }
             }
         }
@@ -59,6 +63,7 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
             throw PluginError.invalidScript("LX 音源未声明任何支持 musicUrl 的平台")
         }
 
+        self.declaredPlatformKeys = declaredKeys
         self.metadata = PluginMetadata(
             id: pluginId,
             name: header["name"] ?? pluginId,
@@ -76,25 +81,26 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
     }
 
     public func resolveURL(platform: PlatformCode, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
-        var musicInfo: [String: Any] = [
-            "id": track.id,
-            "songmid": track.resolverSongId,
-            "name": track.title,
-            "singer": track.artist
-        ]
-        if let album = track.album { musicInfo["albumName"] = album }
+        var musicInfo: [String: Any] = [:]
         if let raw = track.rawPayload {
             for (k, v) in raw {
                 musicInfo[k] = v.toFoundationObject()
             }
         }
+        // Apply canonical non-empty fields AFTER rawPayload so empty/null payload values never erase IDs
+        musicInfo["id"] = track.id
+        musicInfo["songmid"] = track.resolverSongId
+        musicInfo["name"] = track.title
+        musicInfo["singer"] = track.artist
+        if let album = track.album { musicInfo["albumName"] = album }
 
         let infoData = try JSONSerialization.data(withJSONObject: musicInfo)
         let infoJson = String(data: infoData, encoding: .utf8) ?? "{}"
+        let sourceKey = declaredPlatformKeys[platform] ?? platform.code
 
         let result = try await runtime.callAsyncFunction(
             "__lxResolve",
-            argumentsPrefix: [platform.code, quality.rawValue, infoJson]
+            argumentsPrefix: [sourceKey, quality.rawValue, infoJson]
         )
 
         guard let urlStr = result.stringValue,
@@ -118,11 +124,13 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
 private final class LXInitBox: @unchecked Sendable {
     private let lock = NSLock()
     private var payload: String?
+    private var isClosed = false
     private var continuation: CheckedContinuation<String?, Never>?
 
     func fulfill(_ value: String) {
         let cont: CheckedContinuation<String?, Never>? = lock.withLock {
             payload = value
+            isClosed = true
             let c = continuation
             continuation = nil
             return c
@@ -138,21 +146,25 @@ private final class LXInitBox: @unchecked Sendable {
         return await withTaskGroup(of: String?.self) { group in
             group.addTask {
                 await withCheckedContinuation { cont in
-                    let existing: String? = self.lock.withLock {
+                    let immediate: (shouldResume: Bool, value: String?) = self.lock.withLock {
                         if let p = self.payload {
-                            return p
+                            return (true, p)
+                        }
+                        if self.isClosed {
+                            return (true, nil)
                         }
                         self.continuation = cont
-                        return nil
+                        return (false, nil)
                     }
-                    if let existing {
-                        cont.resume(returning: existing)
+                    if immediate.shouldResume {
+                        cont.resume(returning: immediate.value)
                     }
                 }
             }
             group.addTask {
                 try? await Task.sleep(nanoseconds: UInt64(max(0.1, timeoutSeconds) * 1_000_000_000))
                 let cont: CheckedContinuation<String?, Never>? = self.lock.withLock {
+                    self.isClosed = true
                     let c = self.continuation
                     self.continuation = nil
                     return c

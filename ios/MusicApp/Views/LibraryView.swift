@@ -23,7 +23,7 @@ struct LibraryView: View {
                         } label: {
                             Label("播放全部收藏（\(env.libraryStore.favorites.count) 首）", systemImage: "play.fill")
                         }
-                        ForEach(Array(env.libraryStore.favorites.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(env.libraryStore.favorites.enumerated()), id: \.offset) { idx, track in
                             Button {
                                 env.playerService.play(tracks: env.libraryStore.favorites, startIndex: idx)
                             } label: {

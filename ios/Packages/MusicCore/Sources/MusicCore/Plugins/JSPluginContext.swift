@@ -174,6 +174,7 @@ public final class JSPluginContext: @unchecked Sendable {
             } catch {
                 group.cancelAll()
                 self.completePendingCall(id: callId, result: .failure(error))
+                self.cancelActiveHttpTasks()
                 throw error
             }
         }
@@ -260,7 +261,22 @@ public final class JSPluginContext: @unchecked Sendable {
                 }
 
                 let method = (dict["method"] as? String ?? "GET").uppercased()
-                let headers = dict["headers"] as? [String: String] ?? [:]
+                var headers: [String: String] = [:]
+                if let rawHeaders = dict["headers"] as? [String: Any] {
+                    for (k, v) in rawHeaders {
+                        if let s = v as? String {
+                            headers[k] = s
+                        } else if let n = v as? NSNumber {
+                            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                                headers[k] = n.boolValue ? "true" : "false"
+                            } else {
+                                headers[k] = n.stringValue
+                            }
+                        } else if !(v is NSNull) {
+                            headers[k] = String(describing: v)
+                        }
+                    }
+                }
                 let bodyStr = dict["body"] as? String
                 let timeoutMs = dict["timeoutMs"] as? Double ?? (self.timeoutSeconds * 1000.0)
                 let followMax = dict["followMax"] as? Int ?? 5
@@ -380,6 +396,14 @@ public final class JSPluginContext: @unchecked Sendable {
         stateLock.lock()
         activeTasks.removeValue(forKey: id)
         stateLock.unlock()
+    }
+
+    private func cancelActiveHttpTasks() {
+        stateLock.lock()
+        let tasks = Array(activeTasks.values)
+        activeTasks.removeAll()
+        stateLock.unlock()
+        tasks.forEach { $0.cancel() }
     }
 
     private func storeTimer(id: Int, workItem: DispatchWorkItem) {

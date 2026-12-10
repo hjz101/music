@@ -4,6 +4,7 @@ public final class QTPluginResolver: MediaURLResolver, @unchecked Sendable {
     public let resolverId: String
     public let metadata: PluginMetadata
     private let runtime: JSPluginContext
+    private let declaredPlatformKeys: [PlatformCode: String]
 
     public var displayName: String { metadata.name }
     public var supportedQualitiesByPlatform: [PlatformCode: [AudioQuality]] {
@@ -38,14 +39,18 @@ public final class QTPluginResolver: MediaURLResolver, @unchecked Sendable {
 
         let defaultQualities: [AudioQuality] = [.q128k, .q320k, .flac, .flac24bit, .hires, .atmos, .master]
         var supported: [PlatformCode: [AudioQuality]] = [:]
+        var declaredKeys: [PlatformCode: String] = [:]
         for item in rawSupport {
-            supported[PlatformCode.normalize(item)] = defaultQualities
+            let normalized = PlatformCode.normalize(item)
+            supported[normalized] = defaultQualities
+            declaredKeys[normalized] = item
         }
 
         guard !supported.isEmpty else {
             throw PluginError.invalidScript("QT 插件未声明任何支持平台 (support)")
         }
 
+        self.declaredPlatformKeys = declaredKeys
         self.metadata = PluginMetadata(
             id: pluginId,
             name: name,
@@ -63,9 +68,10 @@ public final class QTPluginResolver: MediaURLResolver, @unchecked Sendable {
     }
 
     public func resolveURL(platform: PlatformCode, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+        let sourceKey = declaredPlatformKeys[platform] ?? platform.code
         let result = try await runtime.callAsyncFunction(
             "__qtResolve",
-            argumentsPrefix: [platform.code, track.resolverSongId, quality.rawValue]
+            argumentsPrefix: [sourceKey, track.resolverSongId, quality.rawValue]
         )
 
         guard let urlStr = result.stringValue,

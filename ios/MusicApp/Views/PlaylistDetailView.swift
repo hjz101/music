@@ -31,7 +31,7 @@ struct PlaylistDetailView: View {
                 )
                 .listRowBackground(Color.clear)
             } else {
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
                     Button {
                         env.playerService.play(tracks: tracks, startIndex: idx)
                     } label: {
