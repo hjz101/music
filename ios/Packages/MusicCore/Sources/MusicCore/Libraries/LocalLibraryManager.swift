@@ -250,13 +250,19 @@ public final class LocalLibraryManager {
         let didStart = url.startAccessingSecurityScopedResource()
         defer { if didStart { url.stopAccessingSecurityScopedResource() } }
 
-        let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
-        guard values?.isDirectory == true else {
-            throw LocalLibraryError.fileUnavailable
+        let (bookmark, folderName, accessibleURL): (Data, String, URL) = try Self.coordinatedRead(at: url) { coordURL in
+            let values = try? coordURL.resourceValues(forKeys: [.isDirectoryKey])
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: coordURL.path, isDirectory: &isDir)
+            guard values?.isDirectory == true || (exists && isDir.boolValue) || coordURL.hasDirectoryPath else {
+                throw LocalLibraryError.fileUnavailable
+            }
+
+            let data = try Self.makeBookmark(for: coordURL)
+            let name = coordURL.lastPathComponent.isEmpty ? "本地文件夹" : coordURL.lastPathComponent
+            return (data, name, coordURL)
         }
 
-        let bookmark = try Self.makeBookmark(for: url)
-        let folderName = url.lastPathComponent.isEmpty ? "本地文件夹" : url.lastPathComponent
         let record = LocalFolderRecord(
             name: folderName,
             bookmarkData: bookmark,
@@ -266,7 +272,7 @@ public final class LocalLibraryManager {
         try modelContext.save()
 
         reloadRecords()
-        let scanned = await scanFolderRecursive(folderId: record.folderId, rootURL: url)
+        let scanned = await scanFolderRecursive(folderId: record.folderId, rootURL: accessibleURL)
         folderTracksById[record.folderId] = scanned
         return record
     }
@@ -323,11 +329,13 @@ public final class LocalLibraryManager {
         let targetDir = try Self.safeDescendantURL(root: resolved.url, relativePath: subpath)
         let children: [URL]
         do {
-            children = try FileManager.default.contentsOfDirectory(
-                at: targetDir,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            )
+            children = try Self.coordinatedRead(at: targetDir) { coordDir in
+                try FileManager.default.contentsOfDirectory(
+                    at: coordDir,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                )
+            }
         } catch {
             throw LocalLibraryError.fileUnavailable
         }
@@ -530,22 +538,25 @@ public final class LocalLibraryManager {
     }
 
     private func scanFolderRecursive(folderId: String, rootURL: URL) async -> [Track] {
-        guard let enumerator = FileManager.default.enumerator(
-            at: rootURL,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        var audioURLs: [URL] = []
-        while let element = enumerator.nextObject() as? URL {
-            let isDir = (try? element.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            if !isDir, Self.supportedExtensions.contains(element.pathExtension.lowercased()) {
-                audioURLs.append(element)
+        let audioURLs: [URL] = (try? Self.coordinatedRead(at: rootURL) { coordRoot in
+            guard let enumerator = FileManager.default.enumerator(
+                at: coordRoot,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return [URL]()
             }
-        }
-        audioURLs.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+
+            var collected: [URL] = []
+            while let element = enumerator.nextObject() as? URL {
+                let isDir = (try? element.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if !isDir, Self.supportedExtensions.contains(element.pathExtension.lowercased()) {
+                    collected.append(element)
+                }
+            }
+            collected.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+            return collected
+        }) ?? []
 
         var results: [Track] = []
         for fileURL in audioURLs {
@@ -554,6 +565,26 @@ public final class LocalLibraryManager {
             results.append(makeFolderTrack(folderId: folderId, relativePath: relPath, metadata: metadata))
         }
         return results
+    }
+
+    private static func coordinatedRead<T>(at url: URL, _ body: (URL) throws -> T) throws -> T {
+        var coordinationError: NSError?
+        var innerResult: Result<T, Error>?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { coordinatedURL in
+            innerResult = Result { try body(coordinatedURL) }
+        }
+        if coordinationError != nil {
+            // Fallback to direct access if coordinator rejects a virtual or local temp URL.
+            if let innerResult {
+                return try innerResult.get()
+            }
+            return try body(url)
+        }
+        if let innerResult {
+            return try innerResult.get()
+        }
+        return try body(url)
     }
 
     private func readMetadataSafely(from url: URL) async -> LocalAudioMetadata {
@@ -571,7 +602,10 @@ public final class LocalLibraryManager {
 
     private static func makeBookmark(for url: URL) throws -> Data {
         #if os(iOS)
-        return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        if let minimal = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            return minimal
+        }
+        return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         #else
         return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         #endif

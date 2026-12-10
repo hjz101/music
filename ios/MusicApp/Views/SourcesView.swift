@@ -148,7 +148,7 @@ struct SourcesView: View {
                             Label("从 URL / 订阅导入", systemImage: "link")
                         }
                         Button {
-                            showFileImporter = true
+                            DispatchQueue.main.async { showFileImporter = true }
                         } label: {
                             Label("导入本地 .js 文件", systemImage: "doc")
                         }
@@ -177,12 +177,18 @@ struct SourcesView: View {
                     Task { await runURLImport() }
                 }
             }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.javaScript, .sourceCode, .plainText],
-                allowsMultipleSelection: true
-            ) { result in
-                Task { await handleFileImport(result) }
+            .sheet(isPresented: $showFileImporter) {
+                DocumentPickerSheet(
+                    mode: .pluginScripts,
+                    onPicked: { urls in
+                        showFileImporter = false
+                        Task { await handleFileImport(.success(urls)) }
+                    },
+                    onCancelled: {
+                        showFileImporter = false
+                    }
+                )
+                .ignoresSafeArea()
             }
             .sheet(item: $selectedPluginForConfig) { plugin in
                 PluginConfigSheet(plugin: plugin)

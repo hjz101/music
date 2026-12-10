@@ -5,8 +5,7 @@ import UniformTypeIdentifiers
 struct LocalLibraryView: View {
     @Environment(AppEnvironment.self) private var env
 
-    @State private var showAudioImporter = false
-    @State private var showFolderImporter = false
+    @State private var activePicker: LocalDocumentPickerMode?
     @State private var isRefreshing = false
     @State private var feedbackMessage: String?
     @State private var trackForPlaylist: Track?
@@ -15,6 +14,37 @@ struct LocalLibraryView: View {
         ZStack {
             PastelMeshBackground(artworkURL: env.playerService.currentTrack?.artworkURL)
             List {
+                Section {
+                    HStack(spacing: 12) {
+                        Button {
+                            activePicker = .folder
+                        } label: {
+                            Label("关联文件夹", systemImage: "folder.badge.plus")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(AppTheme.accentInk, in: Capsule())
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
+
+                        Button {
+                            activePicker = .audioFiles
+                        } label: {
+                            Label("导入单曲", systemImage: "music.note")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Color.white.opacity(0.78), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.95), lineWidth: 0.8))
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+
                 if let feedbackMessage {
                     Section {
                         Text(feedbackMessage)
@@ -141,12 +171,12 @@ struct LocalLibraryView: View {
 
                 Menu {
                     Button {
-                        showAudioImporter = true
+                        DispatchQueue.main.async { activePicker = .audioFiles }
                     } label: {
                         Label("导入音频文件", systemImage: "music.note")
                     }
                     Button {
-                        showFolderImporter = true
+                        DispatchQueue.main.async { activePicker = .folder }
                     } label: {
                         Label("关联音乐文件夹", systemImage: "folder.badge.plus")
                     }
@@ -155,23 +185,27 @@ struct LocalLibraryView: View {
                 }
             }
         }
-        .background {
-            Color.clear
-                .fileImporter(
-                    isPresented: $showAudioImporter,
-                    allowedContentTypes: [.audio],
-                    allowsMultipleSelection: true
-                ) { result in
-                    Task { await handleAudioImport(result) }
+        .sheet(item: $activePicker) { mode in
+            DocumentPickerSheet(
+                mode: mode,
+                onPicked: { urls in
+                    activePicker = nil
+                    Task {
+                        switch mode {
+                        case .audioFiles:
+                            await handleAudioImport(urls)
+                        case .folder:
+                            await handleFolderImport(urls)
+                        case .pluginScripts:
+                            break
+                        }
+                    }
+                },
+                onCancelled: {
+                    activePicker = nil
                 }
-            Color.clear
-                .fileImporter(
-                    isPresented: $showFolderImporter,
-                    allowedContentTypes: [.folder],
-                    allowsMultipleSelection: false
-                ) { result in
-                    Task { await handleFolderImport(result) }
-                }
+            )
+            .ignoresSafeArea()
         }
         .task {
             if !env.localLibraryManager.folders.isEmpty && env.localLibraryManager.folderTracksById.isEmpty {
@@ -185,42 +219,32 @@ struct LocalLibraryView: View {
         }
     }
 
-    private func handleAudioImport(_ result: Result<[URL], Error>) async {
-        switch result {
-        case .failure(let error):
-            feedbackMessage = LogRedactor.redact(error.localizedDescription)
-        case .success(let urls):
-            var imported = 0
-            var errors: [String] = []
-            for url in urls {
-                do {
-                    _ = try await env.localLibraryManager.importFile(url: url)
-                    imported += 1
-                } catch {
-                    errors.append("\(url.lastPathComponent)：\(LogRedactor.redact(error.localizedDescription))")
-                }
+    private func handleAudioImport(_ urls: [URL]) async {
+        var imported = 0
+        var errors: [String] = []
+        for url in urls {
+            do {
+                _ = try await env.localLibraryManager.importFile(url: url)
+                imported += 1
+            } catch {
+                errors.append("\(url.lastPathComponent)：\(LogRedactor.redact(error.localizedDescription))")
             }
-            if errors.isEmpty {
-                feedbackMessage = "已导入 \(imported) 首本地音频"
-            } else {
-                feedbackMessage = "成功 \(imported) 首；失败：\(errors.joined(separator: "；"))"
-            }
+        }
+        if errors.isEmpty {
+            feedbackMessage = "已导入 \(imported) 首本地音频"
+        } else {
+            feedbackMessage = "成功 \(imported) 首；失败：\(errors.joined(separator: "；"))"
         }
     }
 
-    private func handleFolderImport(_ result: Result<[URL], Error>) async {
-        switch result {
-        case .failure(let error):
+    private func handleFolderImport(_ urls: [URL]) async {
+        guard let folderURL = urls.first else { return }
+        do {
+            let record = try await env.localLibraryManager.importFolder(url: folderURL)
+            let count = env.localLibraryManager.folderTracksById[record.folderId]?.count ?? 0
+            feedbackMessage = "已关联文件夹「\(record.name)」，扫描到 \(count) 首音频"
+        } catch {
             feedbackMessage = LogRedactor.redact(error.localizedDescription)
-        case .success(let urls):
-            guard let folderURL = urls.first else { return }
-            do {
-                let record = try await env.localLibraryManager.importFolder(url: folderURL)
-                let count = env.localLibraryManager.folderTracksById[record.folderId]?.count ?? 0
-                feedbackMessage = "已关联文件夹「\(record.name)」，扫描到 \(count) 首音频"
-            } catch {
-                feedbackMessage = LogRedactor.redact(error.localizedDescription)
-            }
         }
     }
 }
