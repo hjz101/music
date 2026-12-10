@@ -154,7 +154,7 @@ private final class SecurityScopeHolder: @unchecked Sendable {
 @Observable
 @MainActor
 public final class LocalLibraryManager {
-    public static let supportedExtensions: Set<String> = [
+    public nonisolated static let supportedExtensions: Set<String> = [
         "mp3", "m4a", "aac", "flac", "alac", "wav", "aiff", "aif"
     ]
 
