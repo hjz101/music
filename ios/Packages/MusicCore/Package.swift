@@ -15,7 +15,10 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "MusicCore"
+            name: "MusicCore",
+            resources: [
+                .copy("Resources/JSShims")
+            ]
         ),
         .testTarget(
             name: "MusicCoreTests",
