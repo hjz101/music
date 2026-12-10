@@ -23,10 +23,17 @@ public protocol AudioPlayerBackend: AnyObject {
     var onRemoteCommand: (@MainActor (RemotePlaybackCommand) -> Void)? { get set }
 
     func load(source: ResolvedMediaSource)
+    func load(source: ResolvedMediaSource, cacheKey: String?)
     func play()
     func pause()
     func seek(to time: TimeInterval)
     func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float)
+}
+
+public extension AudioPlayerBackend {
+    func load(source: ResolvedMediaSource, cacheKey: String?) {
+        load(source: source)
+    }
 }
 
 @MainActor
@@ -38,6 +45,9 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     public var onRemoteCommand: (@MainActor (RemotePlaybackCommand) -> Void)?
 
     private let player = AVPlayer()
+    private let streamCacheManager: StreamCacheManager?
+    private let resourceLoaderQueue = DispatchQueue(label: "com.hjz101.music.streamcache.loader")
+    private var activeLoaderDelegate: CachingResourceLoaderDelegate?
     private var timeObserver: Any?
     private var itemStatusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
@@ -52,24 +62,51 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private var cachedArtwork: MPMediaItemArtwork?
     #endif
 
-    public init() {
+    public init(streamCacheManager: StreamCacheManager? = nil) {
+        self.streamCacheManager = streamCacheManager
         configureAudioSession()
         configureRemoteCommands()
         installTimeObserver()
     }
 
     public func load(source: ResolvedMediaSource) {
+        load(source: source, cacheKey: nil)
+    }
+
+    public func load(source: ResolvedMediaSource, cacheKey: String?) {
         cleanupItemObservers()
+        activeLoaderDelegate = nil
         isCurrentItemReady = false
         pendingSeekTime = nil
 
-        let options: [String: Any]
-        if !source.headers.isEmpty {
-            options = ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
+        let asset: AVURLAsset
+        if !source.isLocalFile,
+           let cacheManager = streamCacheManager,
+           let cacheKey,
+           cacheManager.isCacheable(source: source),
+           let cachingURL = cacheManager.makeCachingURL(from: source.url) {
+            cacheManager.activeKey = cacheKey
+            let loaderDelegate = CachingResourceLoaderDelegate(
+                originalURL: source.url,
+                headers: source.headers,
+                cacheKey: cacheKey,
+                quality: source.quality,
+                resolverId: source.resolverId,
+                cacheManager: cacheManager
+            )
+            activeLoaderDelegate = loaderDelegate
+            asset = AVURLAsset(url: cachingURL)
+            asset.resourceLoader.setDelegate(loaderDelegate, queue: resourceLoaderQueue)
         } else {
-            options = [:]
+            streamCacheManager?.activeKey = cacheKey
+            let options: [String: Any]
+            if !source.isLocalFile && !source.headers.isEmpty {
+                options = ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
+            } else {
+                options = [:]
+            }
+            asset = AVURLAsset(url: source.url, options: options)
         }
-        let asset = AVURLAsset(url: source.url, options: options)
         let item = AVPlayerItem(asset: asset)
 
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in

@@ -88,6 +88,8 @@ public final class AudioPlayerService {
     private var playbackResolver: PlaybackResolver
     private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
     private let resolversProvider: @MainActor () -> [any MediaURLResolver]
+    private let localMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)?
+    private let cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)?
     private let onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)?
 
     private var playbackGeneration: UInt64 = 0
@@ -101,12 +103,16 @@ public final class AudioPlayerService {
         playbackResolver: PlaybackResolver = PlaybackResolver(),
         originProviderLookup: @escaping @MainActor (String) -> (any MusicSourceProvider)?,
         resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
+        localMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)? = nil,
+        cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)? = nil,
         onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)? = nil
     ) {
         self.backend = backend
         self.playbackResolver = playbackResolver
         self.originProviderLookup = originProviderLookup
         self.resolversProvider = resolversProvider
+        self.localMediaLookup = localMediaLookup
+        self.cacheKeyProvider = cacheKeyProvider
         self.onSnapshotChanged = onSnapshotChanged
         wireBackendCallbacks()
     }
@@ -284,36 +290,53 @@ public final class AudioPlayerService {
         let origin = originProviderLookup(track.sourceId)
         let quality = preferredQuality
         let resolverEngine = playbackResolver
+        let cachedOrOffline = localMediaLookup?(track, quality)
+        let cacheKey = cacheKeyProvider?(track, quality)
 
-        activeLoadTask = Task { [weak self] in
-            do {
-                let resolved = try await resolverEngine.resolve(
-                    track: track,
-                    preferredQuality: quality,
-                    resolvers: resolvers,
-                    originProvider: origin
-                )
-                guard !Task.isCancelled else { return }
-                await MainActor.run { [weak self] in
-                    guard let self, self.playbackGeneration == generation else { return }
-                    self.activeQuality = resolved.quality
-                    self.activeResolverId = resolved.resolverId
-                    self.lastLoadedTrackKey = self.trackKey(track)
-                    self.backend.load(source: resolved)
-                    if startPosition > 0 {
-                        self.backend.seek(to: startPosition)
+        if let localSource = cachedOrOffline {
+            activeQuality = localSource.quality
+            activeResolverId = localSource.resolverId
+            lastLoadedTrackKey = trackKey(track)
+            backend.load(source: localSource, cacheKey: cacheKey)
+            if startPosition > 0 {
+                backend.seek(to: startPosition)
+            }
+            backend.play()
+            status = .playing
+            syncNowPlaying()
+            persistSnapshot()
+        } else {
+            activeLoadTask = Task { [weak self] in
+                do {
+                    let resolved = try await resolverEngine.resolve(
+                        track: track,
+                        preferredQuality: quality,
+                        resolvers: resolvers,
+                        originProvider: origin
+                    )
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run { [weak self] in
+                        guard let self, self.playbackGeneration == generation else { return }
+                        self.activeQuality = resolved.quality
+                        self.activeResolverId = resolved.resolverId
+                        self.lastLoadedTrackKey = self.trackKey(track)
+                        let resolvedCacheKey = self.cacheKeyProvider?(track, resolved.quality) ?? cacheKey
+                        self.backend.load(source: resolved, cacheKey: resolvedCacheKey)
+                        if startPosition > 0 {
+                            self.backend.seek(to: startPosition)
+                        }
+                        self.backend.play()
+                        self.status = .playing
+                        self.syncNowPlaying()
+                        self.persistSnapshot()
                     }
-                    self.backend.play()
-                    self.status = .playing
-                    self.syncNowPlaying()
-                    self.persistSnapshot()
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                await MainActor.run { [weak self] in
-                    guard let self, self.playbackGeneration == generation else { return }
-                    self.status = .failed(LogRedactor.redact(error.localizedDescription))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    await MainActor.run { [weak self] in
+                        guard let self, self.playbackGeneration == generation else { return }
+                        self.status = .failed(LogRedactor.redact(error.localizedDescription))
+                    }
                 }
             }
         }
