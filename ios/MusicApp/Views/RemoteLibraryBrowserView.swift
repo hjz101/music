@@ -10,6 +10,7 @@ struct RemoteLibraryBrowserView: View {
     @State private var items: [BrowseItem] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var trackForPlaylist: Track?
 
     private var tracks: [Track] {
         items.compactMap {
@@ -99,6 +100,11 @@ struct RemoteLibraryBrowserView: View {
                                 Label(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏", systemImage: "heart")
                             }
                             Button {
+                                trackForPlaylist = track
+                            } label: {
+                                Label("加入歌单", systemImage: "text.badge.plus")
+                            }
+                            Button {
                                 env.downloadManager.enqueue(
                                     track: track,
                                     preferredQuality: env.playerService.preferredQuality
@@ -129,6 +135,11 @@ struct RemoteLibraryBrowserView: View {
             if items.isEmpty {
                 await loadItems()
             }
+        }
+        .sheet(item: $trackForPlaylist) { track in
+            AddToPlaylistSheet(track: track)
+                .environment(env)
+                .preferredColorScheme(.light)
         }
     }
 

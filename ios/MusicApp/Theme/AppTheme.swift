@@ -89,10 +89,22 @@ enum AppTheme {
     }
 }
 
+/// Tactile Apple-style press animation without shifting layout bounds.
+struct TactileScaleButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.965
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .opacity(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: configuration.isPressed)
+    }
+}
+
 /// High-key airy pearl canvas with dreamy pastel peach, sky, and lavender mesh gradients + optional soft album cover wash.
 struct PastelMeshBackground: View {
     var artworkURL: URL? = nil
-    var artworkOpacity: Double = 0.22
+    var artworkOpacity: Double = 0.26
     var isNowPlaying: Bool = false
 
     var body: some View {
@@ -105,26 +117,26 @@ struct PastelMeshBackground: View {
 
             GeometryReader { geo in
                 ZStack {
-                    // Warm pastel peach top-left wash
+                    // Warm pastel peach top-left wash (bleeds softly through frosted cards)
                     Circle()
-                        .fill(Color(red: 1.0, green: 0.78, blue: 0.70).opacity(isNowPlaying ? 0.42 : 0.36))
-                        .frame(width: geo.size.width * 0.92, height: geo.size.width * 0.92)
-                        .blur(radius: 85)
-                        .offset(x: -geo.size.width * 0.28, y: -geo.size.height * 0.16)
+                        .fill(Color(red: 1.0, green: 0.74, blue: 0.66).opacity(isNowPlaying ? 0.52 : 0.48))
+                        .frame(width: geo.size.width * 0.96, height: geo.size.width * 0.96)
+                        .blur(radius: 78)
+                        .offset(x: -geo.size.width * 0.26, y: -geo.size.height * 0.14)
 
                     // Airy sky blue top-right wash
                     Circle()
-                        .fill(Color(red: 0.68, green: 0.86, blue: 1.0).opacity(isNowPlaying ? 0.48 : 0.44))
-                        .frame(width: geo.size.width * 0.88, height: geo.size.width * 0.88)
-                        .blur(radius: 85)
-                        .offset(x: geo.size.width * 0.36, y: -geo.size.height * 0.06)
+                        .fill(Color(red: 0.62, green: 0.84, blue: 1.0).opacity(isNowPlaying ? 0.56 : 0.52))
+                        .frame(width: geo.size.width * 0.92, height: geo.size.width * 0.92)
+                        .blur(radius: 78)
+                        .offset(x: geo.size.width * 0.34, y: -geo.size.height * 0.04)
 
                     // Delicate lavender mid wash
                     Circle()
-                        .fill(Color(red: 0.82, green: 0.76, blue: 1.0).opacity(isNowPlaying ? 0.38 : 0.28))
-                        .frame(width: geo.size.width * 0.80, height: geo.size.width * 0.80)
-                        .blur(radius: 95)
-                        .offset(x: -geo.size.width * 0.10, y: geo.size.height * 0.24)
+                        .fill(Color(red: 0.80, green: 0.73, blue: 1.0).opacity(isNowPlaying ? 0.44 : 0.34))
+                        .frame(width: geo.size.width * 0.84, height: geo.size.width * 0.84)
+                        .blur(radius: 88)
+                        .offset(x: -geo.size.width * 0.08, y: geo.size.height * 0.22)
                 }
             }
 
@@ -134,19 +146,19 @@ struct PastelMeshBackground: View {
                         image
                             .resizable()
                             .scaledToFill()
-                            .blur(radius: isNowPlaying ? 76 : 64)
-                            .saturation(1.2)
+                            .blur(radius: isNowPlaying ? 74 : 64)
+                            .saturation(1.28)
                             .opacity(artworkOpacity)
                     }
                 }
                 .allowsHitTesting(false)
             }
 
-            // High-key airy pearl veil ensuring consistent crisp dark-ink readability
+            // Light airy pearl veil that preserves pastel bleed-through while keeping ink crisp
             LinearGradient(
                 colors: [
-                    Color.white.opacity(isNowPlaying ? 0.34 : 0.30),
-                    Color.white.opacity(isNowPlaying ? 0.56 : 0.62)
+                    Color.white.opacity(isNowPlaying ? 0.26 : 0.18),
+                    Color.white.opacity(isNowPlaying ? 0.48 : 0.52)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -158,7 +170,8 @@ struct PastelMeshBackground: View {
 
 struct GlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 22
-    var fillOpacity: Double = 0.74
+    var fillOpacity: Double = 0.56
+    var tint: Color = .clear
 
     func body(content: Content) -> some View {
         content
@@ -168,6 +181,10 @@ struct GlassCardModifier: ViewModifier {
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                             .fill(Color.white.opacity(fillOpacity))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(tint.opacity(0.055))
                     )
             }
             .overlay {
@@ -179,8 +196,8 @@ struct GlassCardModifier: ViewModifier {
 }
 
 extension View {
-    func glassCard(cornerRadius: CGFloat = 22, fillOpacity: Double = 0.74) -> some View {
-        modifier(GlassCardModifier(cornerRadius: cornerRadius, fillOpacity: fillOpacity))
+    func glassCard(cornerRadius: CGFloat = 22, fillOpacity: Double = 0.56, tint: Color = .clear) -> some View {
+        modifier(GlassCardModifier(cornerRadius: cornerRadius, fillOpacity: fillOpacity, tint: tint))
     }
 }
 

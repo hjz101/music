@@ -147,6 +147,11 @@ struct SearchView: View {
                             selectedSourceId = provider.sourceId
                             if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 startSearch(reset: true)
+                            } else {
+                                trackResults = []
+                                sheetResults = []
+                                errorMessage = nil
+                                isEnd = true
                             }
                         } label: {
                             Text(provider.displayName)
@@ -391,7 +396,7 @@ struct SearchView: View {
     }
 }
 
-private struct AddToPlaylistSheet: View {
+struct AddToPlaylistSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
     let track: Track

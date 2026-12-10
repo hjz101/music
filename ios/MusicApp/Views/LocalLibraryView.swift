@@ -9,6 +9,7 @@ struct LocalLibraryView: View {
     @State private var showFolderImporter = false
     @State private var isRefreshing = false
     @State private var feedbackMessage: String?
+    @State private var trackForPlaylist: Track?
 
     var body: some View {
         ZStack {
@@ -76,11 +77,19 @@ struct LocalLibraryView: View {
                                 .foregroundStyle(AppTheme.accentSecondary)
                         }
                         .listRowBackground(Color.white.opacity(0.75))
-                        ForEach(Array(env.localLibraryManager.singleTracks.enumerated()), id: \.offset) { idx, track in
+                        ForEach(env.localLibraryManager.singleTracks, id: \.id) { track in
                             Button {
-                                env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: idx)
+                                if let idx = env.localLibraryManager.singleTracks.firstIndex(where: { $0.id == track.id }) {
+                                    env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: idx)
+                                } else {
+                                    env.playerService.play(tracks: [track], startIndex: 0)
+                                }
                             } label: {
-                                TrackRowContent(track: track)
+                                TrackRowContent(
+                                    track: track,
+                                    isPlaying: env.playerService.currentTrack?.id == track.id
+                                        && env.playerService.currentTrack?.sourceId == track.sourceId
+                                )
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(Color.white.opacity(0.75))
@@ -94,6 +103,11 @@ struct LocalLibraryView: View {
                                     env.libraryStore.toggleFavorite(track)
                                 } label: {
                                     Label(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏", systemImage: "heart")
+                                }
+                                Button {
+                                    trackForPlaylist = track
+                                } label: {
+                                    Label("加入歌单", systemImage: "text.badge.plus")
                                 }
                             }
                             .swipeActions {
@@ -163,6 +177,11 @@ struct LocalLibraryView: View {
             if !env.localLibraryManager.folders.isEmpty && env.localLibraryManager.folderTracksById.isEmpty {
                 await env.localLibraryManager.refreshFolders()
             }
+        }
+        .sheet(item: $trackForPlaylist) { track in
+            AddToPlaylistSheet(track: track)
+                .environment(env)
+                .preferredColorScheme(.light)
         }
     }
 

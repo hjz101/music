@@ -58,7 +58,7 @@ struct MiniPlayerBar: View {
                                 .foregroundStyle(AppTheme.accentInk)
                                 .frame(width: 38, height: 38)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.88))
                         .accessibilityLabel(env.playerService.status == .playing ? "暂停" : "播放")
                     }
 
@@ -70,7 +70,7 @@ struct MiniPlayerBar: View {
                             .foregroundStyle(AppTheme.accentInk.opacity(0.85))
                             .frame(width: 34, height: 38)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.88))
                     .accessibilityLabel("下一首")
                 }
                 .padding(.horizontal, 12)
@@ -91,7 +91,7 @@ struct MiniPlayerBar: View {
             .background {
                 Capsule()
                     .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(Color.white.opacity(0.78)))
+                    .overlay(Capsule().fill(Color.white.opacity(0.64)))
             }
             .overlay {
                 Capsule()

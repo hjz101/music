@@ -9,6 +9,7 @@ struct NowPlayingView: View {
     @State private var showQueue = false
     @State private var isScrubbing = false
     @State private var scrubValue: TimeInterval = 0
+    @State private var dismissDragY: CGFloat = 0
 
     var body: some View {
         let player = env.playerService
@@ -240,6 +241,7 @@ struct NowPlayingView: View {
                             }
                         }
                     }
+                    .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.90))
                     .accessibilityLabel(player.status == .playing ? "暂停" : "播放")
 
                     Button {
@@ -274,7 +276,25 @@ struct NowPlayingView: View {
                         }
                     }
             }
+            .offset(y: max(0, dismissDragY))
         }
+        .gesture(
+            DragGesture(minimumDistance: 16)
+                .onChanged { value in
+                    guard !showLyrics, !isScrubbing, value.translation.height > 0,
+                          abs(value.translation.height) > abs(value.translation.width) else { return }
+                    dismissDragY = value.translation.height * 0.65
+                }
+                .onEnded { value in
+                    if dismissDragY > 90 || value.predictedEndTranslation.height > 180 {
+                        dismiss()
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                            dismissDragY = 0
+                        }
+                    }
+                }
+        )
         .sheet(isPresented: $showQueue) {
             QueueSheet()
                 .environment(env)

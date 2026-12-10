@@ -127,13 +127,14 @@ struct LibraryView: View {
                     subtitle: "\(env.libraryStore.favorites.count) 首歌曲",
                     icon: "heart.fill",
                     iconGradient: AppTheme.roseGradient,
+                    cardTint: AppTheme.accentRose,
                     canQuickPlay: !env.libraryStore.favorites.isEmpty,
                     onQuickPlay: {
                         env.playerService.play(tracks: env.libraryStore.favorites, startIndex: 0)
                     }
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileScaleButtonStyle())
 
             NavigationLink {
                 CollectionTracksView(
@@ -147,13 +148,14 @@ struct LibraryView: View {
                     subtitle: "\(downloadedTracks.count) 首已下载",
                     icon: "arrow.down.to.line",
                     iconGradient: AppTheme.skyGradient,
+                    cardTint: AppTheme.accentSecondary,
                     canQuickPlay: !downloadedTracks.isEmpty,
                     onQuickPlay: {
                         env.playerService.play(tracks: downloadedTracks, startIndex: 0)
                     }
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileScaleButtonStyle())
 
             NavigationLink {
                 LocalLibraryView()
@@ -163,13 +165,14 @@ struct LibraryView: View {
                     subtitle: "\(totalLocalTrackCount) 首 · \(env.localLibraryManager.folders.count) 目录",
                     icon: "music.note",
                     iconGradient: AppTheme.lavenderGradient,
+                    cardTint: AppTheme.accentLavender,
                     canQuickPlay: !env.localLibraryManager.singleTracks.isEmpty,
                     onQuickPlay: {
                         env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: 0)
                     }
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileScaleButtonStyle())
 
             if env.remoteLibraryManager.sources.count == 1,
                let onlySource = env.remoteLibraryManager.sources.first {
@@ -185,11 +188,12 @@ struct LibraryView: View {
                         subtitle: onlySource.kind.displayName,
                         icon: onlySource.kind == .webdav ? "folder.fill" : "server.rack",
                         iconGradient: AppTheme.mintGradient,
+                        cardTint: AppTheme.accentMint,
                         canQuickPlay: false,
                         onQuickPlay: {}
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileScaleButtonStyle())
             } else if env.remoteLibraryManager.sources.isEmpty {
                 Button {
                     showAddRemoteSource = true
@@ -199,11 +203,12 @@ struct LibraryView: View {
                         subtitle: "连接 NAS / Subsonic",
                         icon: "folder.fill",
                         iconGradient: AppTheme.mintGradient,
+                        cardTint: AppTheme.accentMint,
                         canQuickPlay: false,
                         onQuickPlay: {}
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileScaleButtonStyle())
             } else {
                 NavigationLink {
                     RemoteSourcesListView()
@@ -213,11 +218,12 @@ struct LibraryView: View {
                         subtitle: "\(env.remoteLibraryManager.sources.count) 个已连接",
                         icon: "folder.fill",
                         iconGradient: AppTheme.mintGradient,
+                        cardTint: AppTheme.accentMint,
                         canQuickPlay: false,
                         onQuickPlay: {}
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileScaleButtonStyle())
             }
         }
     }
@@ -285,9 +291,9 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 14) {
             GlassSectionHeader(
                 title: "我的歌单",
-                subtitle: env.libraryStore.playlists.isEmpty ? "支持自建或粘贴链接导入" : "\(env.libraryStore.playlists.count) 个歌单",
-                actionTitle: "导入链接",
-                action: { showImportPlaylist = true }
+                subtitle: env.libraryStore.playlists.isEmpty ? "支持自建或粘贴公开歌单链接" : "\(env.libraryStore.playlists.count) 个歌单",
+                actionTitle: env.libraryStore.playlists.isEmpty ? nil : "导入链接",
+                action: env.libraryStore.playlists.isEmpty ? nil : { showImportPlaylist = true }
             )
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -325,7 +331,7 @@ struct LibraryView: View {
                                     .frame(width: 144, alignment: .leading)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileScaleButtonStyle())
                         .contextMenu {
                             if !tracks.isEmpty {
                                 Button {
@@ -342,59 +348,91 @@ struct LibraryView: View {
                         }
                     }
 
-                    // Concept C airy frosted pastel cover tiles
+                    // Concept C pastel-wash cover action tiles
                     Button {
                         newPlaylistName = ""
                         showCreatePlaylist = true
                     } label: {
-                        VStack(alignment: .leading, spacing: 10) {
-                            VStack(spacing: 10) {
-                                Image(systemName: "plus")
-                                    .font(.title2.weight(.semibold))
-                                    .foregroundStyle(AppTheme.accentPrimary)
-                                    .frame(width: 46, height: 46)
-                                    .background(AppTheme.accentPrimary.opacity(0.12), in: Circle())
-                                Text("新建歌单")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.textPrimary)
+                        VStack(alignment: .leading, spacing: 9) {
+                            ZStack {
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.87, green: 0.84, blue: 1.0),
+                                        Color(red: 0.99, green: 0.88, blue: 0.90)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                VStack(spacing: 9) {
+                                    Image(systemName: "plus")
+                                        .font(.title3.weight(.bold))
+                                        .foregroundStyle(AppTheme.accentPrimary)
+                                        .frame(width: 44, height: 44)
+                                        .background(Color.white.opacity(0.76), in: Circle())
+                                        .shadow(color: AppTheme.accentPrimary.opacity(0.18), radius: 8, y: 3)
+                                    Text("新建歌单")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                }
                             }
                             .frame(width: 144, height: 144)
-                            .glassCard(cornerRadius: 20, fillOpacity: 0.78)
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.82), lineWidth: 1)
+                            )
+                            .shadow(color: AppTheme.accentPrimary.opacity(0.18), radius: 14, y: 8)
 
                             Text("自由整理曲目")
                                 .font(.caption)
-                                .foregroundStyle(AppTheme.textTertiary)
+                                .foregroundStyle(AppTheme.textSecondary)
                                 .frame(width: 144, alignment: .leading)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileScaleButtonStyle())
 
                     Button {
                         showImportPlaylist = true
                     } label: {
-                        VStack(alignment: .leading, spacing: 10) {
-                            VStack(spacing: 10) {
-                                Image(systemName: "link.badge.plus")
-                                    .font(.title2.weight(.semibold))
-                                    .foregroundStyle(AppTheme.accentSecondary)
-                                    .frame(width: 46, height: 46)
-                                    .background(AppTheme.accentSecondary.opacity(0.12), in: Circle())
-                                Text("链接导入")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.textPrimary)
+                        VStack(alignment: .leading, spacing: 9) {
+                            ZStack {
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.78, green: 0.91, blue: 1.0),
+                                        Color(red: 0.82, green: 0.96, blue: 0.93)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                VStack(spacing: 9) {
+                                    Image(systemName: "link.badge.plus")
+                                        .font(.title3.weight(.bold))
+                                        .foregroundStyle(AppTheme.accentSecondary)
+                                        .frame(width: 44, height: 44)
+                                        .background(Color.white.opacity(0.76), in: Circle())
+                                        .shadow(color: AppTheme.accentSecondary.opacity(0.18), radius: 8, y: 3)
+                                    Text("链接导入")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                }
                             }
                             .frame(width: 144, height: 144)
-                            .glassCard(cornerRadius: 20, fillOpacity: 0.78)
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.82), lineWidth: 1)
+                            )
+                            .shadow(color: AppTheme.accentSecondary.opacity(0.18), radius: 14, y: 8)
 
                             Text("导入公开歌单")
                                 .font(.caption)
-                                .foregroundStyle(AppTheme.textTertiary)
+                                .foregroundStyle(AppTheme.textSecondary)
                                 .frame(width: 144, alignment: .leading)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileScaleButtonStyle())
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 8)
             }
         }
     }
@@ -459,20 +497,37 @@ struct LibraryView: View {
             )
 
             if quickListenTracks.isEmpty {
-                HStack(spacing: 14) {
-                    Image(systemName: "sparkles")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(AppTheme.primaryGradient)
-                        .frame(width: 44, height: 44)
-                        .background(AppTheme.accentPrimary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("轻盈开启你的无损曲库")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text("导入本地无损音频、连接 NAS / Navidrome，或在「源管理」添加音源插件即可搜索畅听")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("导入本地无损音频，或前往「源管理」添加音源插件与 NAS 曲库即可开始聆听")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 10) {
+                        NavigationLink {
+                            LocalLibraryView()
+                        } label: {
+                            Label("导入本地音乐", systemImage: "folder.badge.plus")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(AppTheme.accentInk, in: Capsule())
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
+
+                        Button {
+                            showAddRemoteSource = true
+                        } label: {
+                            Label("连接 NAS / Subsonic", systemImage: "server.rack")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(Color.white.opacity(0.76), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.95), lineWidth: 0.8))
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
                     }
                 }
                 .padding(16)
@@ -541,16 +596,18 @@ private struct ConceptCBentoCard: View {
     let subtitle: String
     let icon: String
     let iconGradient: LinearGradient
+    let cardTint: Color
     let canQuickPlay: Bool
     let onQuickPlay: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 Image(systemName: icon)
-                    .font(.system(size: 26, weight: .semibold))
+                    .font(.system(size: 25, weight: .semibold))
                     .foregroundStyle(iconGradient)
-                    .frame(width: 34, height: 34, alignment: .leading)
+                    .shadow(color: cardTint.opacity(0.28), radius: 8, y: 3)
+                    .frame(width: 32, height: 32, alignment: .leading)
 
                 Spacer()
 
@@ -562,7 +619,7 @@ private struct ConceptCBentoCard: View {
                             .frame(width: 28, height: 28)
                             .background(Color.black.opacity(0.06), in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.9))
                     .accessibilityLabel("播放\(title)")
                 }
             }
@@ -579,9 +636,9 @@ private struct ConceptCBentoCard: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .padding(.vertical, 15)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(cornerRadius: 22, fillOpacity: 0.78)
+        .glassCard(cornerRadius: 22, fillOpacity: 0.58, tint: cardTint)
     }
 }
 
