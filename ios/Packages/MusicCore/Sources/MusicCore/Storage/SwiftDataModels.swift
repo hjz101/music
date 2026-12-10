@@ -124,3 +124,37 @@ public final class PlaybackStateRecord {
         self.updatedAt = updatedAt
     }
 }
+
+@Model
+public final class DownloadedTrackRecord {
+    @Attribute(.unique) public var trackKey: String
+    public var trackJSON: Data
+    public var fileName: String
+    public var qualityRaw: String
+    public var byteSize: Int64
+    public var downloadedAt: Date
+
+    public init(
+        trackKey: String,
+        trackJSON: Data,
+        fileName: String,
+        quality: AudioQuality,
+        byteSize: Int64,
+        downloadedAt: Date = Date()
+    ) {
+        self.trackKey = trackKey
+        self.trackJSON = trackJSON
+        self.fileName = fileName
+        self.qualityRaw = quality.rawValue
+        self.byteSize = byteSize
+        self.downloadedAt = downloadedAt
+    }
+
+    public var quality: AudioQuality {
+        AudioQuality(rawValue: qualityRaw) ?? .q320k
+    }
+
+    public func decodedTrack() -> Track? {
+        try? JSONDecoder().decode(Track.self, from: trackJSON)
+    }
+}

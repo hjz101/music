@@ -1,0 +1,244 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import MusicCore
+
+private final class CounterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = 0
+    private var peak = 0
+    private var calls = 0
+    private var capturedHeaders: [[String: String]] = []
+
+    func enter(headers: [String: String]) {
+        lock.withLock {
+            current += 1
+            calls += 1
+            if current > peak { peak = current }
+            capturedHeaders.append(headers)
+        }
+    }
+
+    func exit() {
+        lock.withLock { current -= 1 }
+    }
+
+    var peakConcurrency: Int { lock.withLock { peak } }
+    var totalCalls: Int { lock.withLock { calls } }
+    var headersList: [[String: String]] { lock.withLock { capturedHeaders } }
+}
+
+private final class StubDownloadTransport: FileDownloadTransport, @unchecked Sendable {
+    let handler: @Sendable (URL, [String: String], @escaping @Sendable (Double) -> Void) async throws -> FileDownloadResult
+    init(_ handler: @escaping @Sendable (URL, [String: String], @escaping @Sendable (Double) -> Void) async throws -> FileDownloadResult) {
+        self.handler = handler
+    }
+    func download(
+        url: URL,
+        headers: [String: String],
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> FileDownloadResult {
+        try await handler(url, headers, onProgress)
+    }
+}
+
+private struct CountingResolver: MediaURLResolver {
+    let resolverId: String = "lx"
+    let displayName: String = "LX"
+    let supportedQualitiesByPlatform: [PlatformCode: [AudioQuality]] = [.tx: [.q128k, .q320k, .flac]]
+    let counter: CounterBox
+    let urlBuilder: @Sendable (Track, Int) -> ResolvedMediaSource
+
+    func resolveURL(platform: PlatformCode, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+        counter.enter(headers: [:])
+        let n = counter.totalCalls
+        counter.exit()
+        return urlBuilder(track, n)
+    }
+}
+
+@MainActor
+private func makeDownloadContainer() throws -> ModelContainer {
+    let config = ModelConfiguration(isStoredInMemoryOnly: true)
+    return try ModelContainer(
+        for: InstalledPluginRecord.self,
+        FavoriteTrackRecord.self,
+        UserPlaylistRecord.self,
+        PlaybackStateRecord.self,
+        DownloadedTrackRecord.self,
+        configurations: config
+    )
+}
+
+private func makeTempAudioFile(_ content: String) throws -> URL {
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dl-tmp-\(UUID().uuidString).bin")
+    try Data(content.utf8).write(to: tmp)
+    return tmp
+}
+
+@Suite("DownloadManager")
+struct DownloadManagerTests {
+    @Test @MainActor func downloadsTrackResolvesFreshHeadersAndMovesAtomically() async throws {
+        let container = try makeDownloadContainer()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dls-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let resolveCounter = CounterBox()
+        let transportCounter = CounterBox()
+        let resolver = CountingResolver(counter: resolveCounter) { track, _ in
+            ResolvedMediaSource(
+                url: URL(string: "https://cdn.test/\(track.id).flac")!,
+                headers: ["Referer": "https://music.test", "User-Agent": "MusicApp"],
+                quality: .flac,
+                resolverId: "lx"
+            )
+        }
+        let transport = StubDownloadTransport { _, headers, onProgress in
+            transportCounter.enter(headers: headers)
+            defer { transportCounter.exit() }
+            onProgress(0.5)
+            onProgress(1.0)
+            return FileDownloadResult(tempFileURL: try makeTempAudioFile("FLAC_BYTES"), contentType: "audio/flac", expectedLength: 10)
+        }
+
+        let manager = DownloadManager(
+            modelContext: container.mainContext,
+            downloadsDirectory: dir,
+            transport: transport,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        let track = Track(id: "t1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "晴天", artist: "周杰伦")
+        manager.enqueue(track: track, preferredQuality: .flac)
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        #expect(manager.isDownloaded(track) == true)
+        #expect(transportCounter.headersList.first?["Referer"] == "https://music.test")
+        let local = manager.localMediaSource(for: track)
+        #expect(local?.isLocalFile == true)
+        #expect(local?.url.pathExtension == "flac")
+        #expect(try String(contentsOf: local!.url, encoding: .utf8) == "FLAC_BYTES")
+    }
+
+    @Test @MainActor func rejectsHLSUrlAndMpegURLContentType() async throws {
+        let container = try makeDownloadContainer()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dls-hls-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let counter = CounterBox()
+        let resolver = CountingResolver(counter: counter) { track, _ in
+            let path = track.id == "m3u8" ? "stream.m3u8" : "stream.audio"
+            return ResolvedMediaSource(url: URL(string: "https://cdn.test/\(path)")!, quality: .q320k, resolverId: "lx")
+        }
+        let transport = StubDownloadTransport { _, _, _ in
+            return FileDownloadResult(tempFileURL: try makeTempAudioFile("#EXTM3U"), contentType: "application/vnd.apple.mpegurl", expectedLength: 7)
+        }
+
+        let manager = DownloadManager(
+            modelContext: container.mainContext,
+            downloadsDirectory: dir,
+            transport: transport,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        let t1 = Track(id: "m3u8", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "HLS1", artist: "A")
+        let t2 = Track(id: "ctype", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "HLS2", artist: "A")
+        manager.enqueue(track: t1, preferredQuality: .q320k)
+        manager.enqueue(track: t2, preferredQuality: .q320k)
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        #expect(manager.isDownloaded(t1) == false)
+        #expect(manager.isDownloaded(t2) == false)
+        let failedCount = manager.activeTasks.filter {
+            if case .failed(let msg) = $0.status { return msg.contains("HLS") }
+            return false
+        }.count
+        #expect(failedCount == 2)
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        #expect(files.isEmpty)
+    }
+
+    @Test @MainActor func enforcesMaxConcurrencyOfTwo() async throws {
+        let container = try makeDownloadContainer()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dls-conc-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let resolveCounter = CounterBox()
+        let transportCounter = CounterBox()
+        let resolver = CountingResolver(counter: resolveCounter) { track, _ in
+            ResolvedMediaSource(url: URL(string: "https://cdn.test/\(track.id).mp3")!, quality: .q320k, resolverId: "lx")
+        }
+        let transport = StubDownloadTransport { _, headers, _ in
+            transportCounter.enter(headers: headers)
+            defer { transportCounter.exit() }
+            try await Task.sleep(nanoseconds: 80_000_000)
+            return FileDownloadResult(tempFileURL: try makeTempAudioFile("MP3"), contentType: "audio/mpeg", expectedLength: 3)
+        }
+
+        let manager = DownloadManager(
+            modelContext: container.mainContext,
+            downloadsDirectory: dir,
+            maxConcurrentDownloads: 2,
+            transport: transport,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        let tracks = (1...4).map { Track(id: "c\($0)", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "C\($0)", artist: "A") }
+        for t in tracks { manager.enqueue(track: t, preferredQuality: .q320k) }
+        try await Task.sleep(nanoseconds: 350_000_000)
+
+        #expect(transportCounter.peakConcurrency <= 2)
+        #expect(tracks.allSatisfy { manager.isDownloaded($0) })
+    }
+
+    @Test @MainActor func pauseResumeResolvesFreshURLAndDeleteRemovesDiskFile() async throws {
+        let container = try makeDownloadContainer()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dls-pr-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let resolveCounter = CounterBox()
+        let resolver = CountingResolver(counter: resolveCounter) { track, attempt in
+            ResolvedMediaSource(url: URL(string: "https://cdn.test/\(track.id)?v=\(attempt)")!, quality: .q320k, resolverId: "lx")
+        }
+        let transport = StubDownloadTransport { url, _, _ in
+            if url.absoluteString.contains("v=1") {
+                try await Task.sleep(nanoseconds: 300_000_000)
+            }
+            return FileDownloadResult(tempFileURL: try makeTempAudioFile("FRESH"), contentType: "audio/mpeg", expectedLength: 5)
+        }
+
+        let manager = DownloadManager(
+            modelContext: container.mainContext,
+            downloadsDirectory: dir,
+            transport: transport,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        let track = Track(id: "pr1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "PR", artist: "A")
+        let key = DownloadManager.trackKey(track)
+        manager.enqueue(track: track, preferredQuality: .q320k)
+        try await Task.sleep(nanoseconds: 40_000_000)
+        manager.pause(trackKey: key)
+        #expect(manager.activeTasks.first(where: { $0.id == key })?.status == .paused)
+
+        manager.resume(trackKey: key)
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        #expect(resolveCounter.totalCalls >= 2)
+        #expect(manager.isDownloaded(track) == true)
+        let fileURL = try #require(manager.localMediaSource(for: track)?.url)
+        #expect(FileManager.default.fileExists(atPath: fileURL.path))
+
+        try manager.deleteDownload(trackKey: key)
+        #expect(manager.isDownloaded(track) == false)
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+    }
+}
