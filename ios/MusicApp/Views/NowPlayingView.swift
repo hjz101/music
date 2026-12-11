@@ -14,7 +14,6 @@ struct NowPlayingView: View {
     @State private var showEqualizer = false
     @State private var showInspector = false
     @State private var selectedEntityQuery: MusicEntityQuery?
-    @State private var showLrcImporter = false
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
     @State private var isScrubbing = false
@@ -287,27 +286,6 @@ struct NowPlayingView: View {
             .preferredColorScheme(env.appearanceMode.colorScheme)
             .tint(AppTheme.accentInk)
         }
-        .sheet(isPresented: $showLrcImporter) {
-            DocumentPickerSheet(
-                mode: .lrcFiles,
-                onPicked: { urls in
-                    showLrcImporter = false
-                    guard let url = urls.first, let current = env.playerService.currentTrack else { return }
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    do {
-                        _ = try env.lyricOverrideStore.saveLyric(fromFileURL: url, for: current)
-                        env.playerService.reloadCurrentLyrics()
-                    } catch {
-                        lrcImportError = LogRedactor.redact(error.localizedDescription)
-                    }
-                },
-                onCancelled: {
-                    showLrcImporter = false
-                }
-            )
-            .ignoresSafeArea()
-        }
         .alert(
             "导入歌词失败",
             isPresented: Binding(
@@ -336,7 +314,22 @@ struct NowPlayingView: View {
                         showLyrics = false
                     }
                 },
-                onImportLRC: track == nil ? nil : { showLrcImporter = true },
+                onImportLRC: track == nil ? nil : {
+                    DocumentPickerPresenter.shared.present(mode: .lrcFiles) { urls in
+                        guard let url = urls.first, let current = env.playerService.currentTrack else { return }
+                        let accessed = url.startAccessingSecurityScopedResource()
+                        defer {
+                            if accessed { url.stopAccessingSecurityScopedResource() }
+                            DocumentPickerPresenter.cleanupTemporaryCopyIfNeeded(url)
+                        }
+                        do {
+                            _ = try env.lyricOverrideStore.saveLyric(fromFileURL: url, for: current)
+                            env.playerService.reloadCurrentLyrics()
+                        } catch {
+                            lrcImportError = LogRedactor.redact(error.localizedDescription)
+                        }
+                    }
+                },
                 onRemoveCustomLRC: track.map { current in
                     {
                         try? env.lyricOverrideStore.removeLyric(for: current)

@@ -13,7 +13,6 @@ struct LocalLibraryView: View {
         var id: String { rawValue }
     }
 
-    @State private var activePicker: LocalDocumentPickerMode?
     @State private var browseMode: LocalBrowseMode = .overview
     @State private var isRefreshing = false
     @State private var feedbackMessage: String?
@@ -34,7 +33,7 @@ struct LocalLibraryView: View {
                 Section {
                     HStack(spacing: 12) {
                         Button {
-                            activePicker = .folder
+                            presentPicker(.folder)
                         } label: {
                             Label("关联文件夹", systemImage: "folder.badge.plus")
                                 .font(.subheadline.weight(.semibold))
@@ -46,7 +45,7 @@ struct LocalLibraryView: View {
                         .buttonStyle(TactileScaleButtonStyle())
 
                         Button {
-                            activePicker = .audioFiles
+                            presentPicker(.audioFiles)
                         } label: {
                             Label("导入单曲", systemImage: "music.note")
                                 .font(.subheadline.weight(.semibold))
@@ -320,12 +319,12 @@ struct LocalLibraryView: View {
 
                 Menu {
                     Button {
-                        DispatchQueue.main.async { activePicker = .audioFiles }
+                        presentPicker(.audioFiles)
                     } label: {
                         Label("导入音频文件", systemImage: "music.note")
                     }
                     Button {
-                        DispatchQueue.main.async { activePicker = .folder }
+                        presentPicker(.folder)
                     } label: {
                         Label("关联音乐文件夹", systemImage: "folder.badge.plus")
                     }
@@ -373,28 +372,6 @@ struct LocalLibraryView: View {
         .navigationDestination(isPresented: $showWiFiTransfer) {
             WiFiTransferView()
         }
-        .sheet(item: $activePicker) { mode in
-            DocumentPickerSheet(
-                mode: mode,
-                onPicked: { urls in
-                    activePicker = nil
-                    Task {
-                        switch mode {
-                        case .audioFiles:
-                            await handleAudioImport(urls)
-                        case .folder:
-                            await handleFolderImport(urls)
-                        case .pluginScripts, .backupJSON, .lrcFiles, .m3uFiles:
-                            break
-                        }
-                    }
-                },
-                onCancelled: {
-                    activePicker = nil
-                }
-            )
-            .ignoresSafeArea()
-        }
         .task {
             if !env.localLibraryManager.folders.isEmpty && env.localLibraryManager.folderTracksById.isEmpty {
                 await env.localLibraryManager.refreshFolders()
@@ -411,6 +388,21 @@ struct LocalLibraryView: View {
             BatchAddToPlaylistSheet(tracks: batch)
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+    }
+
+    private func presentPicker(_ mode: LocalDocumentPickerMode) {
+        DocumentPickerPresenter.shared.present(mode: mode) { urls in
+            Task {
+                switch mode {
+                case .audioFiles:
+                    await handleAudioImport(urls)
+                case .folder:
+                    await handleFolderImport(urls)
+                case .pluginScripts, .backupJSON, .lrcFiles, .m3uFiles:
+                    break
+                }
+            }
         }
     }
 

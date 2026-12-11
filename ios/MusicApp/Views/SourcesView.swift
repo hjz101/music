@@ -7,8 +7,6 @@ struct SourcesView: View {
 
     @State private var showURLImport = false
     @State private var importURLString = ""
-    @State private var showFileImporter = false
-    @State private var showBackupImporter = false
     @State private var isImporting = false
     @State private var isRefreshingSubs = false
     @State private var importFeedback: String?
@@ -63,27 +61,6 @@ struct SourcesView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 22) {
-                        if let importFeedback {
-                            HStack(spacing: 10) {
-                                Image(systemName: "info.circle.fill")
-                                    .foregroundStyle(AppTheme.accentPrimary)
-                                Text(importFeedback)
-                                    .font(.footnote)
-                                    .foregroundStyle(AppTheme.textPrimary)
-                                Spacer()
-                                Button {
-                                    self.importFeedback = nil
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(AppTheme.textSecondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(14)
-                            .glassCard(cornerRadius: 18)
-                        }
-
                         playbackAndCacheSection
 
                         if !env.pluginManager.subscriptions.isEmpty {
@@ -95,7 +72,7 @@ struct SourcesView: View {
                                 title: "目录 / 搜索插件",
                                 subtitle: "MusicFree 协议，提供搜歌、歌单与歌词",
                                 actionTitle: "导入",
-                                action: { showFileImporter = true }
+                                action: { presentPluginFilePicker() }
                             )
                             if catalogPlugins.isEmpty {
                                 emptyGlassHint("暂未导入目录插件，点击右上角 + 通过 URL 订阅或本地 .js 文件导入")
@@ -171,6 +148,47 @@ struct SourcesView: View {
                     .padding(.top, 8)
                     .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                 }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if isImporting || importFeedback != nil {
+                        VStack(spacing: 8) {
+                            if isImporting {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                        .tint(AppTheme.accentPrimary)
+                                    Text("正在解析并导入音源插件...")
+                                        .font(.footnote.weight(.medium))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Spacer()
+                                }
+                                .padding(12)
+                                .glassCard(cornerRadius: 16)
+                            }
+                            if let importFeedback {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "info.circle.fill")
+                                        .foregroundStyle(AppTheme.accentPrimary)
+                                    Text(importFeedback)
+                                        .font(.footnote)
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Spacer()
+                                    Button {
+                                        self.importFeedback = nil
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(14)
+                                .glassCard(cornerRadius: 18)
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.top, 6)
+                        .padding(.bottom, 6)
+                    }
+                }
             }
             .navigationTitle("源管理")
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -184,7 +202,7 @@ struct SourcesView: View {
                             Label("从 URL / 订阅导入", systemImage: "link")
                         }
                         Button {
-                            DispatchQueue.main.async { showFileImporter = true }
+                            presentPluginFilePicker()
                         } label: {
                             Label("导入本地 .js 文件", systemImage: "doc")
                         }
@@ -215,34 +233,6 @@ struct SourcesView: View {
             }
             .onAppear {
                 activeAppIconName = UIApplication.shared.alternateIconName
-            }
-            .sheet(isPresented: $showFileImporter) {
-                DocumentPickerSheet(
-                    mode: .pluginScripts,
-                    onPicked: { urls in
-                        showFileImporter = false
-                        Task { await handleFileImport(.success(urls)) }
-                    },
-                    onCancelled: {
-                        showFileImporter = false
-                    }
-                )
-                .ignoresSafeArea()
-            }
-            .sheet(isPresented: $showBackupImporter) {
-                DocumentPickerSheet(
-                    mode: .backupJSON,
-                    onPicked: { urls in
-                        showBackupImporter = false
-                        if let url = urls.first {
-                            handleBackupImport(url: url)
-                        }
-                    },
-                    onCancelled: {
-                        showBackupImporter = false
-                    }
-                )
-                .ignoresSafeArea()
             }
             .alert(
                 "更新远端密码",
@@ -1158,7 +1148,11 @@ struct SourcesView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        showBackupImporter = true
+                        DocumentPickerPresenter.shared.present(mode: .backupJSON) { urls in
+                            if let url = urls.first {
+                                handleBackupImport(url: url)
+                            }
+                        }
                     } label: {
                         Label("导入 JSON", systemImage: "square.and.arrow.down")
                             .font(.subheadline.weight(.semibold))
@@ -1379,7 +1373,10 @@ struct SourcesView: View {
 
     private func handleBackupImport(url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+            DocumentPickerPresenter.cleanupTemporaryCopyIfNeeded(url)
+        }
         do {
             let data = try Data(contentsOf: url)
             let summary = try LibraryBackupService.importJSON(
@@ -1535,6 +1532,12 @@ struct SourcesView: View {
         }
     }
 
+    private func presentPluginFilePicker() {
+        DocumentPickerPresenter.shared.present(mode: .pluginScripts) { urls in
+            Task { await handleFileImport(.success(urls)) }
+        }
+    }
+
     private func handleFileImport(_ result: Result<[URL], Error>) async {
         isImporting = true
         defer { isImporting = false }
@@ -1542,13 +1545,37 @@ struct SourcesView: View {
         case .failure(let err):
             importFeedback = LogRedactor.redact(err.localizedDescription)
         case .success(let urls):
+            guard !urls.isEmpty else {
+                importFeedback = "未选择任何文件"
+                return
+            }
+            let maxScriptBytes = 5 * 1024 * 1024
             var importedNames: [String] = []
             var errors: [String] = []
             for url in urls {
                 let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                defer {
+                    if accessed { url.stopAccessingSecurityScopedResource() }
+                    DocumentPickerPresenter.cleanupTemporaryCopyIfNeeded(url)
+                }
                 do {
-                    let code = try String(contentsOf: url, encoding: .utf8)
+                    if let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                       fileSize > maxScriptBytes {
+                        errors.append("\(url.lastPathComponent): 文件超过 5 MB 上限")
+                        continue
+                    }
+                    let data = try Data(contentsOf: url)
+                    guard data.count <= maxScriptBytes else {
+                        errors.append("\(url.lastPathComponent): 文件超过 5 MB 上限")
+                        continue
+                    }
+                    guard var code = LyricOverrideStore.decodeText(from: data) else {
+                        errors.append("\(url.lastPathComponent): 无法识别文本编码")
+                        continue
+                    }
+                    if code.hasPrefix("\u{FEFF}") {
+                        code.removeFirst()
+                    }
                     let rec = try await env.pluginManager.importPlugin(code: code, sourceURL: nil)
                     importedNames.append(rec.name)
                 } catch {

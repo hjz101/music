@@ -5,7 +5,6 @@ struct LibraryView: View {
     @Environment(AppEnvironment.self) private var env
     @State private var showCreatePlaylist = false
     @State private var showImportPlaylist = false
-    @State private var showM3UImporter = false
     @State private var showAddRemoteSource = false
     @State private var showPlaylistSetOps = false
     @State private var newPlaylistName = ""
@@ -113,7 +112,11 @@ struct LibraryView: View {
                             Label("从链接导入歌单", systemImage: "link.badge.plus")
                         }
                         Button {
-                            DispatchQueue.main.async { showM3UImporter = true }
+                            DocumentPickerPresenter.shared.present(mode: .m3uFiles) { urls in
+                                if let url = urls.first {
+                                    importM3UFile(url: url)
+                                }
+                            }
                         } label: {
                             Label("导入 M3U / M3U8 歌单", systemImage: "doc.text")
                         }
@@ -151,27 +154,15 @@ struct LibraryView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
-            .sheet(isPresented: $showM3UImporter) {
-                DocumentPickerSheet(
-                    mode: .m3uFiles,
-                    onPicked: { urls in
-                        showM3UImporter = false
-                        if let url = urls.first {
-                            importM3UFile(url: url)
-                        }
-                    },
-                    onCancelled: {
-                        showM3UImporter = false
-                    }
-                )
-                .ignoresSafeArea()
-            }
         }
     }
 
     private func importM3UFile(url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+            DocumentPickerPresenter.cleanupTemporaryCopyIfNeeded(url)
+        }
         do {
             if let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
                fileSize > 5 * 1024 * 1024 {
