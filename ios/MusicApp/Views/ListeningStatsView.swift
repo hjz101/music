@@ -131,33 +131,46 @@ struct ListeningStatsView: View {
             GlassSectionHeader(title: "最常听歌手")
             VStack(spacing: 12) {
                 ForEach(Array(artists.enumerated()), id: \.element.id) { idx, item in
-                    HStack(spacing: 12) {
-                        Text("\(idx + 1)")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(idx == 0 ? AppTheme.accentPrimary : AppTheme.textTertiary)
-                            .frame(width: 20)
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(item.artist)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.textPrimary)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text("\(item.playCount) 次")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(AppTheme.textSecondary)
-                            }
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(AppTheme.surfaceSubtle)
-                                    Capsule()
-                                        .fill(AppTheme.primaryGradient)
-                                        .frame(width: max(8, geo.size.width * (Double(item.playCount) / Double(maxPlays))))
+                    NavigationLink {
+                        EntityDetailView(
+                            query: MusicEntityQuery(
+                                kind: .artist,
+                                name: EntityDetailAggregator.primaryArtistName(from: item.artist)
+                            )
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text("\(idx + 1)")
+                                .font(.caption.bold().monospacedDigit())
+                                .foregroundStyle(idx == 0 ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                                .frame(width: 20)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(item.artist)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("\(item.playCount) 次")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(AppTheme.textTertiary)
                                 }
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(AppTheme.surfaceSubtle)
+                                        Capsule()
+                                            .fill(AppTheme.primaryGradient)
+                                            .frame(width: max(8, geo.size.width * (Double(item.playCount) / Double(maxPlays))))
+                                    }
+                                }
+                                .frame(height: 5)
                             }
-                            .frame(height: 5)
                         }
                     }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(14)

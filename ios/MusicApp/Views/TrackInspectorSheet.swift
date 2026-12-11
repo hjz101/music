@@ -161,6 +161,40 @@ struct TrackInspectorSheet: View {
                             }
                             .listRowBackground(AppTheme.surfaceRow)
                         }
+                        if EntityDetailAggregator.isMeaningfulName(activeTrack.artist) {
+                            NavigationLink {
+                                EntityDetailView(
+                                    query: MusicEntityQuery(
+                                        kind: .artist,
+                                        name: EntityDetailAggregator.primaryArtistName(from: activeTrack.artist),
+                                        artworkURL: activeTrack.artworkURL
+                                    )
+                                )
+                            } label: {
+                                Label("查看歌手「\(EntityDetailAggregator.primaryArtistName(from: activeTrack.artist))」", systemImage: "person.wave.2")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.textPrimary)
+                            }
+                            .listRowBackground(AppTheme.surfaceRow)
+                        }
+
+                        if let album = activeTrack.album, EntityDetailAggregator.isMeaningfulName(album) {
+                            NavigationLink {
+                                EntityDetailView(
+                                    query: MusicEntityQuery(
+                                        kind: .album,
+                                        name: album,
+                                        secondaryArtist: EntityDetailAggregator.primaryArtistName(from: activeTrack.artist),
+                                        artworkURL: activeTrack.artworkURL
+                                    )
+                                )
+                            } label: {
+                                Label("查看专辑《\(album)》", systemImage: "opticaldisc")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.textPrimary)
+                            }
+                            .listRowBackground(AppTheme.surfaceRow)
+                        }
                     }
 
                     Section("基础信息") {

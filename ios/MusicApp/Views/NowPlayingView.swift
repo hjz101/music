@@ -12,6 +12,7 @@ struct NowPlayingView: View {
     @State private var showSleepTimer = false
     @State private var showEqualizer = false
     @State private var showInspector = false
+    @State private var selectedEntityQuery: MusicEntityQuery?
     @State private var showLrcImporter = false
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
@@ -204,6 +205,14 @@ struct NowPlayingView: View {
                 .preferredColorScheme(env.appearanceMode.colorScheme)
             }
         }
+        .sheet(item: $selectedEntityQuery) { entityQuery in
+            NavigationStack {
+                EntityDetailView(query: entityQuery, showsDoneButton: true)
+            }
+            .environment(env)
+            .preferredColorScheme(env.appearanceMode.colorScheme)
+            .tint(AppTheme.accentInk)
+        }
         .sheet(isPresented: $showLrcImporter) {
             DocumentPickerSheet(
                 mode: .lrcFiles,
@@ -311,10 +320,54 @@ struct NowPlayingView: View {
                             .font(isCompact ? .headline.bold() : .title2.bold())
                             .foregroundStyle(AppTheme.textPrimary)
                             .lineLimit(1)
-                        Text(track?.artist ?? "选择歌曲开始聆听")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            if let track, EntityDetailAggregator.isMeaningfulName(track.artist) {
+                                Button {
+                                    selectedEntityQuery = MusicEntityQuery(
+                                        kind: .artist,
+                                        name: EntityDetailAggregator.primaryArtistName(from: track.artist),
+                                        artworkURL: track.artworkURL
+                                    )
+                                } label: {
+                                    HStack(spacing: 2) {
+                                        Text(track.artist)
+                                            .lineLimit(1)
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                    }
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Text(track?.artist ?? "选择歌曲开始聆听")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
+
+                            if let track,
+                               let album = track.album,
+                               EntityDetailAggregator.isMeaningfulName(album) {
+                                Text("·")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textTertiary)
+                                Button {
+                                    selectedEntityQuery = MusicEntityQuery(
+                                        kind: .album,
+                                        name: album,
+                                        secondaryArtist: EntityDetailAggregator.primaryArtistName(from: track.artist),
+                                        artworkURL: track.artworkURL
+                                    )
+                                } label: {
+                                    Text("《\(album)》")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(AppTheme.accentPrimary.opacity(0.9))
+                                        .lineLimit(1)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
 
                     Spacer(minLength: 4)
