@@ -29,6 +29,8 @@ public protocol AudioPlayerBackend: AnyObject {
     func seek(to time: TimeInterval)
     func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float)
     func applyEqualizer(_ settings: EqualizerSettings)
+    func setPlaybackRate(_ rate: Float)
+    func setVolume(_ volume: Float)
 }
 
 public extension AudioPlayerBackend {
@@ -37,6 +39,8 @@ public extension AudioPlayerBackend {
     }
 
     func applyEqualizer(_ settings: EqualizerSettings) {}
+    func setPlaybackRate(_ rate: Float) {}
+    func setVolume(_ volume: Float) {}
 }
 
 @MainActor
@@ -63,6 +67,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private var cachedArtworkURL: URL?
     private var pendingSeekTime: TimeInterval?
     private var isCurrentItemReady = false
+    private var desiredPlaybackRate: Float = 1.0
     #if os(iOS)
     private var cachedArtwork: MPMediaItemArtwork?
     #endif
@@ -115,6 +120,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             asset = AVURLAsset(url: source.url, options: options)
         }
         let item = AVPlayerItem(asset: asset)
+        item.audioTimePitchAlgorithm = .spectral
 
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
@@ -172,6 +178,22 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
         player.play()
+        if abs(desiredPlaybackRate - 1.0) > 0.01 {
+            player.rate = desiredPlaybackRate
+        }
+    }
+
+    public func setPlaybackRate(_ rate: Float) {
+        let clamped = min(2.0, max(0.5, rate.isFinite ? rate : 1.0))
+        desiredPlaybackRate = clamped
+        if player.timeControlStatus == .playing || player.rate > 0 {
+            player.rate = clamped
+        }
+    }
+
+    public func setVolume(_ volume: Float) {
+        let clamped = min(1.0, max(0.0, volume.isFinite ? volume : 1.0))
+        player.volume = clamped
     }
 
     public func pause() {

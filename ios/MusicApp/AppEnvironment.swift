@@ -18,6 +18,8 @@ final class AppEnvironment {
     static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
     static let appearanceModeKey = "com.hjz101.music.appearanceMode"
     static let equalizerSettingsKey = "com.hjz101.music.equalizerSettings"
+    static let playbackRateKey = "com.hjz101.music.playbackRate"
+    static let crossfadeDurationKey = "com.hjz101.music.crossfadeDuration"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
@@ -29,6 +31,18 @@ final class AppEnvironment {
                 UserDefaults.standard.set(data, forKey: Self.equalizerSettingsKey)
             }
             playerService.equalizerSettings = equalizerSettings
+        }
+    }
+    var playbackRate: Float {
+        didSet {
+            UserDefaults.standard.set(playbackRate, forKey: Self.playbackRateKey)
+            playerService.playbackRate = playbackRate
+        }
+    }
+    var crossfadeDuration: TimeInterval {
+        didSet {
+            UserDefaults.standard.set(crossfadeDuration, forKey: Self.crossfadeDurationKey)
+            playerService.crossfadeDuration = crossfadeDuration
         }
     }
     private var hasBootstrapped = false
@@ -112,6 +126,10 @@ final class AppEnvironment {
         } else {
             self.equalizerSettings = EqualizerSettings()
         }
+        let savedRate = UserDefaults.standard.float(forKey: Self.playbackRateKey)
+        self.playbackRate = (savedRate >= 0.5 && savedRate <= 2.0) ? savedRate : 1.0
+        let savedCrossfade = UserDefaults.standard.double(forKey: Self.crossfadeDurationKey)
+        self.crossfadeDuration = (savedCrossfade >= 0 && savedCrossfade <= 8.0) ? savedCrossfade : 0.0
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -145,9 +163,14 @@ final class AppEnvironment {
             },
             onTrackStarted: { track in
                 libStore.recordPlay(track)
+            },
+            onListenSecondsAccumulated: { track, seconds in
+                libStore.recordListenDuration(seconds, for: track)
             }
         )
         self.playerService.equalizerSettings = self.equalizerSettings
+        self.playerService.playbackRate = self.playbackRate
+        self.playerService.crossfadeDuration = self.crossfadeDuration
     }
 
     func bootstrapIfNeeded() async {

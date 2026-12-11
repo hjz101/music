@@ -84,6 +84,29 @@ public final class AudioPlayerService {
     public var equalizerSettings: EqualizerSettings = EqualizerSettings() {
         didSet { backend.applyEqualizer(equalizerSettings) }
     }
+    public var playbackRate: Float = 1.0 {
+        didSet {
+            let clamped = min(2.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
+            if playbackRate != clamped {
+                playbackRate = clamped
+                return
+            }
+            backend.setPlaybackRate(clamped)
+            syncNowPlaying()
+        }
+    }
+    public var crossfadeDuration: TimeInterval = 0 {
+        didSet {
+            let clamped = min(8.0, max(0.0, crossfadeDuration.isFinite ? crossfadeDuration : 0))
+            if crossfadeDuration != clamped {
+                crossfadeDuration = clamped
+                return
+            }
+            if clamped == 0 {
+                cancelFadeAndRestoreVolume()
+            }
+        }
+    }
     public private(set) var activeQuality: AudioQuality?
     public private(set) var activeResolverId: String?
     public private(set) var lyrics: LyricDocument?
@@ -109,13 +132,17 @@ public final class AudioPlayerService {
     private let cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)?
     private let onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)?
     private let onTrackStarted: (@MainActor (Track) -> Void)?
+    private let onListenSecondsAccumulated: (@MainActor (Track, TimeInterval) -> Void)?
 
     private var playbackGeneration: UInt64 = 0
     private var activeLoadTask: Task<Void, Never>?
     private var activeLyricTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
+    private var fadeTask: Task<Void, Never>?
     private var lastLoadedTrackKey: String?
     private var lastPersistedProgressTime: TimeInterval = -10
+    private var lastObservedTime: TimeInterval?
+    private var pendingListenSeconds: TimeInterval = 0
 
     public init(
         backend: any AudioPlayerBackend,
@@ -126,7 +153,8 @@ public final class AudioPlayerService {
         localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)? = nil,
         cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)? = nil,
         onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)? = nil,
-        onTrackStarted: (@MainActor (Track) -> Void)? = nil
+        onTrackStarted: (@MainActor (Track) -> Void)? = nil,
+        onListenSecondsAccumulated: (@MainActor (Track, TimeInterval) -> Void)? = nil
     ) {
         self.backend = backend
         self.playbackResolver = playbackResolver
@@ -137,6 +165,7 @@ public final class AudioPlayerService {
         self.cacheKeyProvider = cacheKeyProvider
         self.onSnapshotChanged = onSnapshotChanged
         self.onTrackStarted = onTrackStarted
+        self.onListenSecondsAccumulated = onListenSecondsAccumulated
         wireBackendCallbacks()
     }
 
@@ -166,14 +195,8 @@ public final class AudioPlayerService {
         guard queue.indices.contains(index) else { return }
         queue.remove(at: index)
         if queue.isEmpty {
-            activeLoadTask?.cancel()
-            activeLyricTask?.cancel()
-            playbackGeneration &+= 1
-            currentIndex = nil
-            status = .idle
-            backend.pause()
-            lyrics = nil
-            lastLoadedTrackKey = nil
+            clearQueue()
+            return
         } else if let cur = currentIndex {
             if index < cur {
                 currentIndex = cur - 1
@@ -183,6 +206,42 @@ public final class AudioPlayerService {
                 return
             }
         }
+        persistSnapshot()
+    }
+
+    public func moveQueueItem(fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard !queue.isEmpty, !source.isEmpty else { return }
+        let activeOldIndex = currentIndex
+        var tagged = queue.enumerated().map { (oldIndex: $0.offset, track: $0.element) }
+        let moving = source.sorted().compactMap { tagged.indices.contains($0) ? tagged[$0] : nil }
+        let adjustedDest = destination - source.filter { $0 < destination }.count
+        for idx in source.sorted(by: >) where tagged.indices.contains(idx) {
+            tagged.remove(at: idx)
+        }
+        let target = max(0, min(adjustedDest, tagged.count))
+        tagged.insert(contentsOf: moving, at: target)
+        queue = tagged.map(\.track)
+        if let activeOldIndex {
+            currentIndex = tagged.firstIndex { $0.oldIndex == activeOldIndex }
+        }
+        persistSnapshot()
+    }
+
+    public func clearQueue() {
+        flushPendingListenSeconds()
+        cancelFadeAndRestoreVolume()
+        activeLoadTask?.cancel()
+        activeLyricTask?.cancel()
+        playbackGeneration &+= 1
+        queue = []
+        currentIndex = nil
+        currentTime = 0
+        duration = 0
+        lastObservedTime = nil
+        status = .idle
+        backend.pause()
+        lyrics = nil
+        lastLoadedTrackKey = nil
         persistSnapshot()
     }
 
@@ -208,6 +267,8 @@ public final class AudioPlayerService {
     }
 
     public func pause() {
+        flushPendingListenSeconds()
+        cancelFadeAndRestoreVolume()
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
         playbackGeneration &+= 1
@@ -241,7 +302,9 @@ public final class AudioPlayerService {
 
     public func seek(to time: TimeInterval) {
         let clamped = max(0, duration > 0 ? min(time, duration) : time)
+        cancelFadeAndRestoreVolume()
         currentTime = clamped
+        lastObservedTime = clamped
         lastPersistedProgressTime = clamped
         backend.seek(to: clamped)
         syncNowPlaying()
@@ -334,6 +397,8 @@ public final class AudioPlayerService {
     private func loadAndPlay(index: Int, seekTo startPosition: TimeInterval) {
         guard queue.indices.contains(index) else { return }
 
+        flushPendingListenSeconds()
+        cancelFadeAndRestoreVolume()
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
         playbackGeneration &+= 1
@@ -344,6 +409,7 @@ public final class AudioPlayerService {
         currentIndex = index
         let track = queue[index]
         currentTime = startPosition
+        lastObservedTime = startPosition
         lastPersistedProgressTime = startPosition
         duration = track.duration ?? 0
         activeQuality = nil
@@ -373,6 +439,8 @@ public final class AudioPlayerService {
             if startPosition > 0 {
                 backend.seek(to: startPosition)
             }
+            backend.setPlaybackRate(playbackRate)
+            beginFadeInIfEnabled(startPosition: startPosition)
             backend.play()
             status = .playing
             onTrackStarted?(track)
@@ -398,6 +466,8 @@ public final class AudioPlayerService {
                         if startPosition > 0 {
                             self.backend.seek(to: startPosition)
                         }
+                        self.backend.setPlaybackRate(self.playbackRate)
+                        self.beginFadeInIfEnabled(startPosition: startPosition)
                         self.backend.play()
                         self.status = .playing
                         self.onTrackStarted?(track)
@@ -500,7 +570,26 @@ public final class AudioPlayerService {
     private func wireBackendCallbacks() {
         backend.onTimeUpdate = { [weak self] seconds in
             guard let self, self.status == .playing || self.status == .paused else { return }
+            if self.status == .playing, let prev = self.lastObservedTime {
+                let delta = seconds - prev
+                if delta > 0 && delta <= 5.0 {
+                    self.pendingListenSeconds += delta
+                    if self.pendingListenSeconds >= 5.0 {
+                        self.flushPendingListenSeconds()
+                    }
+                }
+            }
+            self.lastObservedTime = seconds
             self.currentTime = seconds
+            if self.status == .playing && self.crossfadeDuration > 0 && self.duration > self.crossfadeDuration * 2 {
+                let remaining = self.duration - seconds
+                if remaining >= 0 && remaining <= self.crossfadeDuration {
+                    self.fadeTask?.cancel()
+                    self.fadeTask = nil
+                    let ratio = max(0.05, min(1.0, Float(remaining / self.crossfadeDuration)))
+                    self.backend.setVolume(ratio)
+                }
+            }
             if abs(seconds - self.lastPersistedProgressTime) >= 5.0 {
                 self.lastPersistedProgressTime = seconds
                 self.persistSnapshot()
@@ -544,8 +633,48 @@ public final class AudioPlayerService {
             track: track,
             elapsed: currentTime,
             duration: duration,
-            rate: status == .playing ? 1.0 : 0.0
+            rate: status == .playing ? playbackRate : 0.0
         )
+    }
+
+    private func beginFadeInIfEnabled(startPosition: TimeInterval) {
+        fadeTask?.cancel()
+        fadeTask = nil
+        guard crossfadeDuration > 0 && startPosition == 0 else {
+            backend.setVolume(1.0)
+            return
+        }
+        let fadeSeconds = min(crossfadeDuration, 2.5)
+        let steps = 18
+        let stepNs = UInt64((fadeSeconds / Double(steps)) * 1_000_000_000)
+        backend.setVolume(0.05)
+        fadeTask = Task { [weak self] in
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNs)
+                guard !Task.isCancelled, let self else { return }
+                let vol = 0.05 + 0.95 * (Float(step) / Float(steps))
+                self.backend.setVolume(vol)
+            }
+            await MainActor.run { [weak self] in
+                self?.fadeTask = nil
+            }
+        }
+    }
+
+    private func cancelFadeAndRestoreVolume() {
+        fadeTask?.cancel()
+        fadeTask = nil
+        backend.setVolume(1.0)
+    }
+
+    private func flushPendingListenSeconds() {
+        guard pendingListenSeconds >= 1.0, let track = currentTrack else {
+            pendingListenSeconds = 0
+            return
+        }
+        let seconds = pendingListenSeconds
+        pendingListenSeconds = 0
+        onListenSecondsAccumulated?(track, seconds)
     }
 
     private func persistSnapshot() {

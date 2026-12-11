@@ -155,14 +155,30 @@ struct NowPlayingView: View {
 
                         let displayedQuality = player.activeQuality ?? player.preferredQuality
                         Menu {
-                            ForEach(AudioQuality.allCases, id: \.self) { quality in
-                                Button {
-                                    player.reloadCurrentWithQuality(quality)
-                                } label: {
-                                    if quality == displayedQuality {
-                                        Label(quality.displayName, systemImage: "checkmark")
-                                    } else {
-                                        Text(quality.displayName)
+                            Section("切换音质") {
+                                ForEach(AudioQuality.allCases, id: \.self) { quality in
+                                    Button {
+                                        player.reloadCurrentWithQuality(quality)
+                                    } label: {
+                                        if quality == displayedQuality {
+                                            Label(quality.displayName, systemImage: "checkmark")
+                                        } else {
+                                            Text(quality.displayName)
+                                        }
+                                    }
+                                }
+                            }
+                            Section("播放倍速") {
+                                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as [Float], id: \.self) { rate in
+                                    Button {
+                                        env.playbackRate = rate
+                                    } label: {
+                                        let label = rate == 1.0 ? "1.0x（正常）" : String(format: "%.2gx", rate)
+                                        if abs(env.playbackRate - rate) < 0.01 {
+                                            Label(label, systemImage: "checkmark")
+                                        } else {
+                                            Text(label)
+                                        }
                                     }
                                 }
                             }
@@ -170,7 +186,11 @@ struct NowPlayingView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "waveform")
                                     .font(.system(size: 10, weight: .semibold))
-                                Text(qualityBadgeText(displayedQuality))
+                                Text(
+                                    abs(env.playbackRate - 1.0) > 0.01
+                                        ? "\(qualityBadgeText(displayedQuality)) · \(String(format: "%.2gx", env.playbackRate))"
+                                        : qualityBadgeText(displayedQuality)
+                                )
                                     .font(.caption2.weight(.semibold))
                             }
                             .foregroundStyle(AppTheme.textSecondary)
@@ -179,7 +199,7 @@ struct NowPlayingView: View {
                             .background(AppTheme.surfacePill, in: Capsule())
                             .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                         }
-                        .accessibilityLabel("切换音质")
+                        .accessibilityLabel("切换音质与倍速")
 
                         if let track {
                             if track.sourceKind != .local {

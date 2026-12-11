@@ -51,7 +51,10 @@ struct LibraryView: View {
                         playlistsCarouselSection
 
                         if !env.libraryStore.playHistory.isEmpty {
-                            recentHistoryEntryCard
+                            HStack(spacing: 12) {
+                                recentHistoryEntryCard
+                                listeningStatsEntryCard
+                            }
                         }
 
                         if !env.remoteLibraryManager.sources.isEmpty {
@@ -574,31 +577,58 @@ struct LibraryView: View {
                 kind: .history
             )
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(AppTheme.primaryGradient)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 34, height: 34)
                     .background(AppTheme.surfaceSubtle, in: Circle())
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("最近播放")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppTheme.textPrimary)
-                    Text("共 \(env.libraryStore.playHistory.count) 首 · 最近听过 \(env.libraryStore.playHistory.first?.title ?? "")")
+                    Text("\(env.libraryStore.playHistory.count) 首记录")
                         .font(.caption)
                         .foregroundStyle(AppTheme.textSecondary)
                         .lineLimit(1)
                 }
 
-                Spacer()
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.textTertiary)
+                Spacer(minLength: 2)
             }
-            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(13)
             .glassCard(cornerRadius: 20, tint: AppTheme.accentPrimary)
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    private var listeningStatsEntryCard: some View {
+        NavigationLink {
+            ListeningStatsView()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "chart.bar.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(AppTheme.roseGradient)
+                    .frame(width: 34, height: 34)
+                    .background(AppTheme.surfaceSubtle, in: Circle())
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("听歌统计")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("时长与排行")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(13)
+            .glassCard(cornerRadius: 20, tint: AppTheme.accentRose)
         }
         .buttonStyle(TactileScaleButtonStyle())
     }

@@ -106,12 +106,20 @@ public final class PlayHistoryRecord {
     public var trackJSON: Data
     public var playedAt: Date
     public var playCount: Int
+    public var totalListenSeconds: TimeInterval = 0
 
-    public init(trackKey: String, trackJSON: Data, playedAt: Date = Date(), playCount: Int = 1) {
+    public init(
+        trackKey: String,
+        trackJSON: Data,
+        playedAt: Date = Date(),
+        playCount: Int = 1,
+        totalListenSeconds: TimeInterval = 0
+    ) {
         self.trackKey = trackKey
         self.trackJSON = trackJSON
         self.playedAt = playedAt
         self.playCount = playCount
+        self.totalListenSeconds = totalListenSeconds
     }
 
     public func decodedTrack() -> Track? {

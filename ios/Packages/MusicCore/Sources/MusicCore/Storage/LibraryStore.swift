@@ -2,6 +2,59 @@ import Foundation
 import Observation
 import SwiftData
 
+public struct TopTrackStat: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let track: Track
+    public let playCount: Int
+    public let listenSeconds: TimeInterval
+
+    public init(id: String, track: Track, playCount: Int, listenSeconds: TimeInterval) {
+        self.id = id
+        self.track = track
+        self.playCount = playCount
+        self.listenSeconds = listenSeconds
+    }
+}
+
+public struct TopArtistStat: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let artist: String
+    public let playCount: Int
+    public let listenSeconds: TimeInterval
+
+    public init(artist: String, playCount: Int, listenSeconds: TimeInterval) {
+        self.id = artist
+        self.artist = artist
+        self.playCount = playCount
+        self.listenSeconds = listenSeconds
+    }
+}
+
+public struct ListeningStats: Equatable, Sendable {
+    public let totalPlays: Int
+    public let uniqueTrackCount: Int
+    public let totalListenSeconds: TimeInterval
+    public let topTracks: [TopTrackStat]
+    public let topArtists: [TopArtistStat]
+    public let sourceCounts: [SourceKind: Int]
+
+    public init(
+        totalPlays: Int,
+        uniqueTrackCount: Int,
+        totalListenSeconds: TimeInterval,
+        topTracks: [TopTrackStat],
+        topArtists: [TopArtistStat],
+        sourceCounts: [SourceKind: Int]
+    ) {
+        self.totalPlays = totalPlays
+        self.uniqueTrackCount = uniqueTrackCount
+        self.totalListenSeconds = totalListenSeconds
+        self.topTracks = topTracks
+        self.topArtists = topArtists
+        self.sourceCounts = sourceCounts
+    }
+}
+
 @Observable
 @MainActor
 public final class LibraryStore {
@@ -250,6 +303,84 @@ public final class LibraryStore {
             try? modelContext.save()
             reload()
         }
+    }
+
+    public func recordListenDuration(_ seconds: TimeInterval, for track: Track) {
+        guard hasPlayHistoryEntity, seconds.isFinite, seconds > 0 else { return }
+        let key = Self.trackKey(track)
+        let descriptor = FetchDescriptor<PlayHistoryRecord>(
+            predicate: #Predicate { $0.trackKey == key }
+        )
+        if let existing = (try? modelContext.fetch(descriptor))?.first {
+            existing.totalListenSeconds += seconds
+            try? modelContext.save()
+        }
+    }
+
+    public func computeListeningStats() -> ListeningStats {
+        guard hasPlayHistoryEntity else {
+            return ListeningStats(
+                totalPlays: 0,
+                uniqueTrackCount: 0,
+                totalListenSeconds: 0,
+                topTracks: [],
+                topArtists: [],
+                sourceCounts: [:]
+            )
+        }
+        let descriptor = FetchDescriptor<PlayHistoryRecord>(
+            sortBy: [SortDescriptor(\.playCount, order: .reverse), SortDescriptor(\.playedAt, order: .reverse)]
+        )
+        let records = (try? modelContext.fetch(descriptor)) ?? []
+
+        var totalPlays = 0
+        var totalSeconds: TimeInterval = 0
+        var topTracks: [TopTrackStat] = []
+        var artistBuckets: [String: (plays: Int, seconds: TimeInterval)] = [:]
+        var sourceCounts: [SourceKind: Int] = [:]
+
+        for rec in records {
+            guard let track = rec.decodedTrack() else { continue }
+            totalPlays += rec.playCount
+            let estSeconds = rec.totalListenSeconds > 0
+                ? rec.totalListenSeconds
+                : TimeInterval(rec.playCount) * (track.duration ?? 0)
+            totalSeconds += estSeconds
+            sourceCounts[track.sourceKind, default: 0] += rec.playCount
+
+            let artistName = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            let artistKey = artistName.isEmpty ? "未知歌手" : artistName
+            let prev = artistBuckets[artistKey] ?? (0, 0)
+            artistBuckets[artistKey] = (prev.plays + rec.playCount, prev.seconds + estSeconds)
+
+            if topTracks.count < 10 {
+                topTracks.append(
+                    TopTrackStat(
+                        id: rec.trackKey,
+                        track: track,
+                        playCount: rec.playCount,
+                        listenSeconds: estSeconds
+                    )
+                )
+            }
+        }
+
+        let topArtists = artistBuckets
+            .map { TopArtistStat(artist: $0.key, playCount: $0.value.plays, listenSeconds: $0.value.seconds) }
+            .sorted { lhs, rhs in
+                if lhs.playCount != rhs.playCount { return lhs.playCount > rhs.playCount }
+                return lhs.listenSeconds > rhs.listenSeconds
+            }
+            .prefix(6)
+
+        return ListeningStats(
+            totalPlays: totalPlays,
+            uniqueTrackCount: records.count,
+            totalListenSeconds: totalSeconds,
+            topTracks: topTracks,
+            topArtists: Array(topArtists),
+            sourceCounts: sourceCounts
+        )
     }
 
     private func findPlaylist(id: String) -> UserPlaylistRecord? {

@@ -412,6 +412,34 @@ struct SourcesView: View {
                 .glassCard(cornerRadius: 20)
             }
             .buttonStyle(.plain)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("切歌淡入淡出")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text(env.crossfadeDuration > 0 ? "曲尾与新歌平滑过渡 \(String(format: "%.1f", env.crossfadeDuration)) 秒" : "已关闭")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                Spacer()
+                Picker(
+                    "淡入淡出",
+                    selection: Binding(
+                        get: { env.crossfadeDuration },
+                        set: { env.crossfadeDuration = $0 }
+                    )
+                ) {
+                    Text("关").tag(0.0 as TimeInterval)
+                    Text("1.5s").tag(1.5 as TimeInterval)
+                    Text("3s").tag(3.0 as TimeInterval)
+                    Text("5s").tag(5.0 as TimeInterval)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 196)
+            }
+            .padding(14)
+            .glassCard(cornerRadius: 20)
         }
     }
 
