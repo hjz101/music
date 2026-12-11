@@ -24,11 +24,11 @@ struct EqualizerSheet: View {
                             )
                         ) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("启用 5 段均衡器")
+                                Text(settings.use10BandMode ? "启用 10 段专业均衡器" : "启用 5 段均衡器")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.textPrimary)
                                 Text(
-                                    settings.isEffectivelyActive
+                                    settings.isEffectivelyActive || (settings.isEnabled && settings.silenceSkipEnabled)
                                         ? activeStatusSummary(settings)
                                         : "当前为直通模式（零额外开销）"
                                 )
@@ -41,43 +41,48 @@ struct EqualizerSheet: View {
                         .glassCard(cornerRadius: 20)
 
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("音效预设")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.textPrimary)
+                            HStack {
+                                Text("音效预设")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Spacer()
+                                Picker("段数", selection: Binding(
+                                    get: { env.equalizerSettings.use10BandMode },
+                                    set: { use10 in
+                                        var next = env.equalizerSettings
+                                        next.use10BandMode = use10
+                                        if use10 && !next.tenBandGainsDB.contains(where: { abs($0) >= 0.05 }) && next.bandGainsDB.contains(where: { abs($0) >= 0.05 }) {
+                                            next.tenBandGainsDB = EqualizerSettings.interpolate5To10Bands(next.bandGainsDB)
+                                        }
+                                        env.equalizerSettings = next
+                                    }
+                                )) {
+                                    Text("5 段").tag(false)
+                                    Text("10 段").tag(true)
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 132)
+                            }
 
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach(EqualizerPreset.allCases, id: \.self) { preset in
                                         let selected = settings.preset == preset
                                         Button {
+                                            var next = env.equalizerSettings
+                                            next.preset = preset
                                             if preset == .flat {
-                                                let keepPreamp = env.equalizerSettings.preampGainDB
-                                                let keepBalance = env.equalizerSettings.balance
-                                                let keepLoudness = env.equalizerSettings.loudnessNormalizationEnabled
-                                                env.equalizerSettings = EqualizerSettings(
-                                                    isEnabled: abs(keepPreamp) >= 0.05 || abs(keepBalance) >= 0.01 || keepLoudness,
-                                                    preset: .flat,
-                                                    bandGainsDB: EqualizerPreset.flat.defaultGainsDB,
-                                                    preampGainDB: keepPreamp,
-                                                    balance: keepBalance,
-                                                    loudnessNormalizationEnabled: keepLoudness
-                                                )
+                                                next.bandGainsDB = EqualizerPreset.flat.defaultGainsDB
+                                                next.tenBandGainsDB = EqualizerPreset.flat.defaultTenBandGainsDB
+                                                next.isEnabled = next.isEffectivelyActive || next.silenceSkipEnabled
                                             } else if preset == .custom {
-                                                var next = env.equalizerSettings
                                                 next.isEnabled = true
-                                                next.preset = .custom
-                                                env.equalizerSettings = next
                                             } else {
-                                                var next = EqualizerSettings.preset(
-                                                    preset,
-                                                    enabled: true,
-                                                    preampGainDB: env.equalizerSettings.preampGainDB,
-                                                    balance: env.equalizerSettings.balance,
-                                                    loudnessNormalizationEnabled: env.equalizerSettings.loudnessNormalizationEnabled
-                                                )
+                                                next.bandGainsDB = preset.defaultGainsDB
+                                                next.tenBandGainsDB = preset.defaultTenBandGainsDB
                                                 next.isEnabled = true
-                                                env.equalizerSettings = next
                                             }
+                                            env.equalizerSettings = next
                                         } label: {
                                             Text(preset.displayName)
                                                 .font(.caption.weight(.semibold))
@@ -101,11 +106,13 @@ struct EqualizerSheet: View {
                             }
                         }
 
-                        VStack(spacing: 14) {
-                            ForEach(0..<EqualizerSettings.bandLabels.count, id: \.self) { index in
-                                let gain = index < settings.bandGainsDB.count ? settings.bandGainsDB[index] : 0
+                        VStack(spacing: settings.use10BandMode ? 10 : 14) {
+                            let labels = settings.use10BandMode ? EqualizerSettings.tenBandLabels : EqualizerSettings.bandLabels
+                            let activeGains = settings.use10BandMode ? settings.tenBandGainsDB : settings.bandGainsDB
+                            ForEach(0..<labels.count, id: \.self) { index in
+                                let gain = index < activeGains.count ? activeGains[index] : 0
                                 HStack(spacing: 12) {
-                                    Text(EqualizerSettings.bandLabels[index])
+                                    Text(labels[index])
                                         .font(.caption.monospacedDigit().weight(.semibold))
                                         .foregroundStyle(AppTheme.textSecondary)
                                         .frame(width: 44, alignment: .leading)
@@ -113,15 +120,23 @@ struct EqualizerSheet: View {
                                     Slider(
                                         value: Binding(
                                             get: {
-                                                index < env.equalizerSettings.bandGainsDB.count
-                                                    ? env.equalizerSettings.bandGainsDB[index]
-                                                    : 0
+                                                let arr = env.equalizerSettings.use10BandMode
+                                                    ? env.equalizerSettings.tenBandGainsDB
+                                                    : env.equalizerSettings.bandGainsDB
+                                                return index < arr.count ? arr[index] : 0
                                             },
                                             set: { newVal in
                                                 var next = env.equalizerSettings
-                                                var gains = EqualizerSettings.normalizedGains(next.bandGainsDB)
-                                                gains[index] = (newVal * 2).rounded() / 2
-                                                next.bandGainsDB = gains
+                                                let snapped = (newVal * 2).rounded() / 2
+                                                if next.use10BandMode {
+                                                    var gains = EqualizerSettings.normalizedTenBandGains(next.tenBandGainsDB)
+                                                    gains[index] = snapped
+                                                    next.tenBandGainsDB = gains
+                                                } else {
+                                                    var gains = EqualizerSettings.normalizedGains(next.bandGainsDB)
+                                                    gains[index] = snapped
+                                                    next.bandGainsDB = gains
+                                                }
                                                 next.preset = .custom
                                                 next.isEnabled = true
                                                 env.equalizerSettings = next
@@ -137,6 +152,104 @@ struct EqualizerSheet: View {
                                         .frame(width: 56, alignment: .trailing)
                                 }
                             }
+                        }
+                        .padding(16)
+                        .glassCard(cornerRadius: 22)
+
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("AutoEQ 耳机频响补偿")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("叠加 10 段哈曼曲线补偿，可与自定义均衡器同时使用")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                Spacer()
+                                Picker("耳机型号", selection: Binding(
+                                    get: { env.equalizerSettings.headphoneProfile },
+                                    set: { profile in
+                                        var next = env.equalizerSettings
+                                        next.headphoneProfile = profile
+                                        if profile != .none { next.isEnabled = true }
+                                        env.equalizerSettings = next
+                                    }
+                                )) {
+                                    ForEach(HeadphoneEQProfile.allCases) { profile in
+                                        Text(profile.displayName).tag(profile)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                            }
+
+                            Divider().opacity(0.35)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("立体声场扩展（Mid / Side）")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Spacer()
+                                    Button {
+                                        var next = env.equalizerSettings
+                                        next.stereoWidth = 1.0
+                                        env.equalizerSettings = next
+                                    } label: {
+                                        Text("\(Int((settings.stereoWidth * 100).rounded()))%")
+                                            .font(.caption.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(abs(settings.stereoWidth - 1.0) < 0.01 ? AppTheme.textTertiary : AppTheme.accentPrimary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                HStack(spacing: 10) {
+                                    Text("单声道")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                    Slider(
+                                        value: Binding(
+                                            get: { env.equalizerSettings.stereoWidth },
+                                            set: { newVal in
+                                                var next = env.equalizerSettings
+                                                let snapped = (newVal * 20).rounded() / 20
+                                                next.stereoWidth = abs(snapped - 1.0) < 0.03 ? 1.0 : snapped
+                                                if abs(next.stereoWidth - 1.0) >= 0.01 { next.isEnabled = true }
+                                                env.equalizerSettings = next
+                                            }
+                                        ),
+                                        in: EqualizerSettings.minStereoWidth...EqualizerSettings.maxStereoWidth
+                                    )
+                                    .tint(AppTheme.accentPrimary)
+                                    .disabled(settings.vocalRemovalEnabled)
+                                    Text("宽声场")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+
+                            Divider().opacity(0.35)
+
+                            Toggle(
+                                isOn: Binding(
+                                    get: { env.equalizerSettings.vocalRemovalEnabled },
+                                    set: { enabled in
+                                        var next = env.equalizerSettings
+                                        next.vocalRemovalEnabled = enabled
+                                        if enabled { next.isEnabled = true }
+                                        env.equalizerSettings = next
+                                    }
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("人声消除（伴奏模式）")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("衰减居中人声频段同时保留 180Hz 以下低频鼓点")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .tint(AppTheme.accentPrimary)
                         }
                         .padding(16)
                         .glassCard(cornerRadius: 22)
@@ -190,10 +303,58 @@ struct EqualizerSheet: View {
                                 )
                             ) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("自动响度均衡（ReplayGain / RMS）")
+                                    Text("动态 RMS 响度均衡")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(AppTheme.textPrimary)
                                     Text("实时平滑不同曲目与音源的音量差异，防止切歌忽大忽小")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .tint(AppTheme.accentPrimary)
+
+                            Divider().opacity(0.35)
+
+                            Toggle(
+                                isOn: Binding(
+                                    get: { env.equalizerSettings.replayGainEnabled },
+                                    set: { enabled in
+                                        var next = env.equalizerSettings
+                                        next.replayGainEnabled = enabled
+                                        if enabled { next.isEnabled = true }
+                                        env.equalizerSettings = next
+                                    }
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("ReplayGain / Sound Check 标签")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("读取本地/离线音频内嵌响度标签并防削波补偿（切歌生效）")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .tint(AppTheme.accentPrimary)
+
+                            Divider().opacity(0.35)
+
+                            Toggle(
+                                isOn: Binding(
+                                    get: { env.equalizerSettings.silenceSkipEnabled },
+                                    set: { enabled in
+                                        var next = env.equalizerSettings
+                                        next.silenceSkipEnabled = enabled
+                                        if enabled { next.isEnabled = true }
+                                        env.equalizerSettings = next
+                                    }
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("静音跳过（播客 / 尾奏留白）")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("持续静音超过 1.6 秒时自动略过空白段")
                                         .font(.caption2)
                                         .foregroundStyle(AppTheme.textSecondary)
                                 }
@@ -274,12 +435,26 @@ struct EqualizerSheet: View {
     }
 
     private func activeStatusSummary(_ settings: EqualizerSettings) -> String {
-        var parts = ["预设：\(settings.preset.displayName)"]
+        var parts = [settings.use10BandMode ? "10段 · \(settings.preset.displayName)" : "预设：\(settings.preset.displayName)"]
+        if settings.headphoneProfile != .none {
+            parts.append(settings.headphoneProfile.displayName)
+        }
+        if settings.vocalRemovalEnabled {
+            parts.append("伴奏模式")
+        } else if abs(settings.stereoWidth - 1.0) >= 0.01 {
+            parts.append("声场 \(Int((settings.stereoWidth * 100).rounded()))%")
+        }
         if abs(settings.preampGainDB) >= 0.05 {
             parts.append(String(format: "前级 %+.1f dB", settings.preampGainDB))
         }
         if settings.loudnessNormalizationEnabled {
-            parts.append("响度均衡")
+            parts.append("RMS 均衡")
+        }
+        if settings.replayGainEnabled {
+            parts.append("ReplayGain")
+        }
+        if settings.silenceSkipEnabled {
+            parts.append("静音跳过")
         }
         if abs(settings.balance) >= 0.01 {
             parts.append(balanceLabel(settings.balance))

@@ -223,6 +223,13 @@ public final class AudioPlayerService {
         return Array(repeating: 0, count: count)
     }
 
+    public func currentVisualizerSnapshot() -> AudioVisualizerSnapshot {
+        guard status == .playing, spectrumVisualizerEnabled else {
+            return .silent()
+        }
+        return backend.readVisualizerSnapshot()
+    }
+
     /// Updates metadata (title, artist, album, artwork) for matching tracks in the active queue without interrupting playback.
     public func updateTrackMetadata(_ updated: Track) {
         let key = trackKey(updated)
@@ -370,6 +377,9 @@ public final class AudioPlayerService {
     private var playbackGeneration: UInt64 = 0
     private var activeLoadTask: Task<Void, Never>?
     private var activeLyricTask: Task<Void, Never>?
+    private var activeReplayGainTask: Task<Void, Never>?
+    private var silenceDetectedSince: Date?
+    private var lastSilenceSkipAt: Date = .distantPast
     private var preloadTask: Task<Void, Never>?
     private var preloadInFlightKey: String?
     private var preloadedNextTrack: PreloadedNextTrack?
@@ -844,6 +854,9 @@ public final class AudioPlayerService {
         cancelFadeAndRestoreVolume(restoreSleepFade: false)
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
+        activeReplayGainTask?.cancel()
+        backend.setTrackReplayGainDB(0)
+        silenceDetectedSince = nil
         playbackGeneration &+= 1
         let generation = playbackGeneration
 
@@ -956,6 +969,17 @@ public final class AudioPlayerService {
 
         let localFileURL = cachedOrOffline?.isLocalFile == true ? cachedOrOffline?.url : nil
         loadLyrics(for: track, origin: origin, localFileURL: localFileURL, generation: generation)
+        if let localFileURL, equalizerSettings.isEnabled && equalizerSettings.replayGainEnabled {
+            activeReplayGainTask = Task { [weak self] in
+                let rg = await ReplayGainReader.read(from: localFileURL)
+                guard !Task.isCancelled else { return }
+                let gainDB = rg?.effectiveSafeGainDB ?? 0
+                await MainActor.run { [weak self] in
+                    guard let self, self.playbackGeneration == generation else { return }
+                    self.backend.setTrackReplayGainDB(gainDB)
+                }
+            }
+        }
     }
 
     private func loadLyrics(
@@ -1301,6 +1325,7 @@ public final class AudioPlayerService {
                 self.lastPresentationNotifyTime = seconds
                 self.onNowPlayingPresentationChanged?()
             }
+            self.evaluateSilenceSkipIfNeeded(currentSeconds: seconds)
             self.preloadNextTrackIfNeeded(currentSeconds: seconds)
         }
         backend.onDurationUpdate = { [weak self] secs in
@@ -1388,6 +1413,37 @@ public final class AudioPlayerService {
         guard let track = currentTrack, duration > 0 else { return }
         guard pendingInitialSeekTarget == nil else { return }
         longAudioBookmarkStore?.recordProgress(currentTime, duration: duration, for: track, forceFlush: forceFlush)
+    }
+
+    private func evaluateSilenceSkipIfNeeded(currentSeconds: TimeInterval) {
+        guard equalizerSettings.isEnabled,
+              equalizerSettings.silenceSkipEnabled,
+              status == .playing,
+              abLoop == nil,
+              duration > 15.0,
+              currentSeconds > 1.0,
+              currentSeconds < duration - 1.5 else {
+            silenceDetectedSince = nil
+            return
+        }
+        let snap = backend.readVisualizerSnapshot()
+        let now = Date()
+        if snap.isSilent {
+            if let since = silenceDetectedSince {
+                if now.timeIntervalSince(since) >= 1.6 && now.timeIntervalSince(lastSilenceSkipAt) >= 0.8 {
+                    lastSilenceSkipAt = now
+                    silenceDetectedSince = now
+                    let nextPos = min(duration - 0.5, currentSeconds + 1.2)
+                    if nextPos > currentSeconds + 0.2 {
+                        performSeek(to: nextPos, isLoopJump: false)
+                    }
+                }
+            } else {
+                silenceDetectedSince = now
+            }
+        } else {
+            silenceDetectedSince = nil
+        }
     }
 
     private func beginFadeInIfEnabled(startPosition: TimeInterval) {

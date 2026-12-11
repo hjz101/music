@@ -47,8 +47,10 @@ public protocol AudioPlayerBackend: AnyObject {
     func seek(to time: TimeInterval)
     func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float)
     func applyEqualizer(_ settings: EqualizerSettings)
+    func setTrackReplayGainDB(_ db: Double)
     func setSpectrumEnabled(_ enabled: Bool)
     func readSpectrumBands() -> [Float]
+    func readVisualizerSnapshot() -> AudioVisualizerSnapshot
     func setPlaybackRate(_ rate: Float)
     func setVolume(_ volume: Float)
     func setLikeCommandState(isEnabled: Bool, isActive: Bool)
@@ -63,8 +65,10 @@ public extension AudioPlayerBackend {
     func preload(source: ResolvedMediaSource, cacheKey: String?) {}
     func clearPreload() {}
     func applyEqualizer(_ settings: EqualizerSettings) {}
+    func setTrackReplayGainDB(_ db: Double) {}
     func setSpectrumEnabled(_ enabled: Bool) {}
     func readSpectrumBands() -> [Float] { [] }
+    func readVisualizerSnapshot() -> AudioVisualizerSnapshot { .silent() }
     func setPlaybackRate(_ rate: Float) {}
     func setVolume(_ volume: Float) {}
     func setLikeCommandState(isEnabled: Bool, isActive: Bool) {}
@@ -348,6 +352,11 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         updateAudioTapAttachment(allowDetachOnActiveItem: true)
     }
 
+    public func setTrackReplayGainDB(_ db: Double) {
+        equalizerController.updateTrackReplayGainDB(db)
+        updateAudioTapAttachment(allowDetachOnActiveItem: false)
+    }
+
     public func setSpectrumEnabled(_ enabled: Bool) {
         equalizerController.setSpectrumEnabled(enabled)
         // Never detach an already-playing item's audioMix when hibernating spectrum in background;
@@ -357,6 +366,10 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     public func readSpectrumBands() -> [Float] {
         equalizerController.spectrumSink.snapshot()
+    }
+
+    public func readVisualizerSnapshot() -> AudioVisualizerSnapshot {
+        equalizerController.spectrumSink.snapshotFull()
     }
 
     private func updateAudioTapAttachment(allowDetachOnActiveItem: Bool) {

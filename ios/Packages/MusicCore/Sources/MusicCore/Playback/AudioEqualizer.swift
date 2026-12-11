@@ -40,24 +40,91 @@ public enum EqualizerPreset: String, Codable, CaseIterable, Sendable {
         case .electronic: return [5.0, 2.0, 0.0, 2.5, 5.0]
         }
     }
+    /// 10-band ISO octave gain curve in dB for [31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k] Hz.
+    public var defaultTenBandGainsDB: [Double] {
+        switch self {
+        case .flat, .custom: return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        case .pop: return [-1.5, -0.5, 1.5, 3.0, 4.0, 3.5, 2.0, 1.0, -0.5, -1.0]
+        case .rock: return [4.5, 3.5, 2.5, 0.5, -1.5, -1.0, 1.5, 3.0, 4.0, 4.5]
+        case .classical: return [3.5, 2.5, 1.5, 0.5, -1.0, -0.5, 1.0, 2.0, 3.0, 3.5]
+        case .vocal: return [-2.5, -1.5, 0.0, 1.5, 3.5, 4.5, 3.5, 2.0, 0.5, 0.0]
+        case .bassBoost: return [6.5, 5.5, 4.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]
+        case .electronic: return [5.5, 4.0, 2.0, 0.5, 0.0, 0.5, 2.0, 3.0, 4.5, 5.0]
+        }
+    }
+}
+
+/// Curated Harman-target 10-band AutoEQ compensation profiles for popular headphones/earbuds.
+public enum HeadphoneEQProfile: String, Codable, CaseIterable, Identifiable, Sendable {
+    case none
+    case airPodsPro2
+    case airPodsMax
+    case sonyWH1000XM5
+    case sonyWF1000XM5
+    case sennheiserHD650
+    case sennheiserIE600
+    case boseQCUltra
+    case moondropBlessing3
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .none: return "关闭"
+        case .airPodsPro2: return "AirPods Pro 2"
+        case .airPodsMax: return "AirPods Max"
+        case .sonyWH1000XM5: return "Sony WH-1000XM5"
+        case .sonyWF1000XM5: return "Sony WF-1000XM5"
+        case .sennheiserHD650: return "Sennheiser HD 650"
+        case .sennheiserIE600: return "Sennheiser IE 600"
+        case .boseQCUltra: return "Bose QC Ultra"
+        case .moondropBlessing3: return "Moondrop Blessing 3"
+        }
+    }
+
+    /// 10-band compensation gains in dB at [31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k] Hz.
+    public var tenBandCompensationDB: [Double] {
+        switch self {
+        case .none: return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        case .airPodsPro2: return [0.8, 0.4, -0.8, -1.2, 0.3, 0.8, -0.5, 1.4, 2.0, 1.5]
+        case .airPodsMax: return [1.2, 0.5, -0.6, -0.5, 0.4, 1.0, 2.2, 1.8, -0.8, 1.0]
+        case .sonyWH1000XM5: return [-2.5, -3.2, -3.5, -2.0, 0.8, 1.5, 2.5, 1.8, 1.0, 1.2]
+        case .sonyWF1000XM5: return [-1.5, -1.2, -1.5, -0.8, 0.4, 0.8, 1.8, 2.5, 1.2, 0.8]
+        case .sennheiserHD650: return [5.5, 3.2, 0.5, -1.4, -0.8, -0.3, 0.5, 1.0, 1.2, 1.8]
+        case .sennheiserIE600: return [-0.5, -0.8, -0.4, 0.4, 0.6, 0.2, -0.8, -1.2, -2.0, 0.5]
+        case .boseQCUltra: return [-1.8, -2.2, -1.8, -0.8, 0.6, 1.0, 1.6, 1.2, -1.0, 0.8]
+        case .moondropBlessing3: return [2.4, 1.6, 0.6, 0.2, 0.0, -0.2, -0.6, -0.8, 0.6, 1.2]
+        }
+    }
 }
 
 public struct EqualizerSettings: Codable, Equatable, Sendable {
     public static let bandFrequenciesHz: [Double] = [60, 230, 910, 3600, 14000]
     public static let bandLabels: [String] = ["60Hz", "230Hz", "910Hz", "3.6k", "14k"]
+    public static let tenBandFrequenciesHz: [Double] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+    public static let tenBandLabels: [String] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
     public static let minGainDB: Double = -12.0
     public static let maxGainDB: Double = 12.0
     public static let minPreampDB: Double = -6.0
     public static let maxPreampDB: Double = 6.0
     public static let minBalance: Double = -1.0
     public static let maxBalance: Double = 1.0
+    public static let minStereoWidth: Double = 0.0
+    public static let maxStereoWidth: Double = 2.0
 
     public var isEnabled: Bool
     public var preset: EqualizerPreset
     public var bandGainsDB: [Double]
+    public var use10BandMode: Bool
+    public var tenBandGainsDB: [Double]
+    public var headphoneProfile: HeadphoneEQProfile
     public var preampGainDB: Double
     public var balance: Double
+    public var stereoWidth: Double
+    public var vocalRemovalEnabled: Bool
     public var loudnessNormalizationEnabled: Bool
+    public var replayGainEnabled: Bool
+    public var silenceSkipEnabled: Bool
 
     public init(
         isEnabled: Bool = false,
@@ -65,14 +132,28 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         bandGainsDB: [Double] = [0, 0, 0, 0, 0],
         preampGainDB: Double = 0,
         balance: Double = 0,
-        loudnessNormalizationEnabled: Bool = false
+        loudnessNormalizationEnabled: Bool = false,
+        use10BandMode: Bool = false,
+        tenBandGainsDB: [Double] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        headphoneProfile: HeadphoneEQProfile = .none,
+        stereoWidth: Double = 1.0,
+        vocalRemovalEnabled: Bool = false,
+        replayGainEnabled: Bool = false,
+        silenceSkipEnabled: Bool = false
     ) {
         self.isEnabled = isEnabled
         self.preset = preset
         self.bandGainsDB = Self.normalizedGains(bandGainsDB)
+        self.use10BandMode = use10BandMode
+        self.tenBandGainsDB = Self.normalizedTenBandGains(tenBandGainsDB)
+        self.headphoneProfile = headphoneProfile
         self.preampGainDB = Self.normalizedPreamp(preampGainDB)
         self.balance = Self.normalizedBalance(balance)
+        self.stereoWidth = Self.normalizedStereoWidth(stereoWidth)
+        self.vocalRemovalEnabled = vocalRemovalEnabled
         self.loudnessNormalizationEnabled = loudnessNormalizationEnabled
+        self.replayGainEnabled = replayGainEnabled
+        self.silenceSkipEnabled = silenceSkipEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -81,22 +162,37 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.preset = try container.decodeIfPresent(EqualizerPreset.self, forKey: .preset) ?? .flat
         let rawGains = try container.decodeIfPresent([Double].self, forKey: .bandGainsDB) ?? []
         self.bandGainsDB = Self.normalizedGains(rawGains)
+        self.use10BandMode = try container.decodeIfPresent(Bool.self, forKey: .use10BandMode) ?? false
+        let rawTen = try container.decodeIfPresent([Double].self, forKey: .tenBandGainsDB) ?? []
+        self.tenBandGainsDB = Self.normalizedTenBandGains(rawTen)
+        self.headphoneProfile = try container.decodeIfPresent(HeadphoneEQProfile.self, forKey: .headphoneProfile) ?? .none
         let rawPreamp = try container.decodeIfPresent(Double.self, forKey: .preampGainDB) ?? 0
         self.preampGainDB = Self.normalizedPreamp(rawPreamp)
         let rawBalance = try container.decodeIfPresent(Double.self, forKey: .balance) ?? 0
         self.balance = Self.normalizedBalance(rawBalance)
+        let rawWidth = try container.decodeIfPresent(Double.self, forKey: .stereoWidth) ?? 1.0
+        self.stereoWidth = Self.normalizedStereoWidth(rawWidth)
+        self.vocalRemovalEnabled = try container.decodeIfPresent(Bool.self, forKey: .vocalRemovalEnabled) ?? false
         self.loudnessNormalizationEnabled = try container.decodeIfPresent(Bool.self, forKey: .loudnessNormalizationEnabled) ?? false
+        self.replayGainEnabled = try container.decodeIfPresent(Bool.self, forKey: .replayGainEnabled) ?? false
+        self.silenceSkipEnabled = try container.decodeIfPresent(Bool.self, forKey: .silenceSkipEnabled) ?? false
     }
 
     public var hasNonFlatBands: Bool {
-        bandGainsDB.contains { abs($0) >= 0.05 }
+        if use10BandMode {
+            return tenBandGainsDB.contains { abs($0) >= 0.05 } || headphoneProfile != .none
+        }
+        return bandGainsDB.contains { abs($0) >= 0.05 } || headphoneProfile != .none
     }
 
     public var isEffectivelyActive: Bool {
         isEnabled && (
             abs(preampGainDB) >= 0.05
             || abs(balance) >= 0.01
+            || abs(stereoWidth - 1.0) >= 0.01
+            || vocalRemovalEnabled
             || loudnessNormalizationEnabled
+            || replayGainEnabled
             || hasNonFlatBands
         )
     }
@@ -106,13 +202,23 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         enabled: Bool = true,
         preampGainDB: Double = 0,
         balance: Double = 0,
-        loudnessNormalizationEnabled: Bool = false
+        loudnessNormalizationEnabled: Bool = false,
+        use10BandMode: Bool = false,
+        headphoneProfile: HeadphoneEQProfile = .none,
+        stereoWidth: Double = 1.0,
+        vocalRemovalEnabled: Bool = false,
+        replayGainEnabled: Bool = false,
+        silenceSkipEnabled: Bool = false
     ) -> EqualizerSettings {
         let shouldEnable = enabled && (
             preset != .flat
             || abs(preampGainDB) >= 0.05
             || abs(balance) >= 0.01
+            || abs(stereoWidth - 1.0) >= 0.01
+            || vocalRemovalEnabled
+            || headphoneProfile != .none
             || loudnessNormalizationEnabled
+            || replayGainEnabled
         )
         return EqualizerSettings(
             isEnabled: shouldEnable,
@@ -120,7 +226,14 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
             bandGainsDB: preset.defaultGainsDB,
             preampGainDB: preampGainDB,
             balance: balance,
-            loudnessNormalizationEnabled: loudnessNormalizationEnabled
+            loudnessNormalizationEnabled: loudnessNormalizationEnabled,
+            use10BandMode: use10BandMode,
+            tenBandGainsDB: preset.defaultTenBandGainsDB,
+            headphoneProfile: headphoneProfile,
+            stereoWidth: stereoWidth,
+            vocalRemovalEnabled: vocalRemovalEnabled,
+            replayGainEnabled: replayGainEnabled,
+            silenceSkipEnabled: silenceSkipEnabled
         )
     }
 
@@ -134,6 +247,11 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         return min(maxBalance, max(minBalance, value))
     }
 
+    public static func normalizedStereoWidth(_ value: Double) -> Double {
+        guard value.isFinite else { return 1.0 }
+        return min(maxStereoWidth, max(minStereoWidth, value))
+    }
+
     public static func normalizedGains(_ gains: [Double]) -> [Double] {
         var result = Array(repeating: 0.0, count: bandFrequenciesHz.count)
         for i in 0..<min(gains.count, result.count) {
@@ -142,57 +260,126 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         }
         return result
     }
+
+    public static func normalizedTenBandGains(_ gains: [Double]) -> [Double] {
+        var result = Array(repeating: 0.0, count: tenBandFrequenciesHz.count)
+        for i in 0..<min(gains.count, result.count) {
+            let value = gains[i].isFinite ? gains[i] : 0.0
+            result[i] = min(maxGainDB, max(minGainDB, value))
+        }
+        return result
+    }
+
+    /// Maps a 5-band curve onto 10 octave bands via linear interpolation (used when combining 5-band EQ with 10-band AutoEQ).
+    public static func interpolate5To10Bands(_ fiveBand: [Double]) -> [Double] {
+        let g = normalizedGains(fiveBand)
+        // [60, 230, 910, 3600, 14000] -> [31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k]
+        return [
+            g[0],
+            g[0],
+            0.5 * (g[0] + g[1]),
+            g[1],
+            0.5 * (g[1] + g[2]),
+            g[2],
+            0.5 * (g[2] + g[3]),
+            g[3],
+            0.5 * (g[3] + g[4]),
+            g[4]
+        ]
+    }
 }
 
 /// Immutable biquad filter setup built off the audio render thread and swapped atomically under a short lock.
 final class EqualizerBiquadPlan: @unchecked Sendable {
     let sampleRate: Double
     let setup: vDSP_biquad_Setup?
+    let sectionCount: Int
     let linearPreamp: Float
     let leftGain: Float
     let rightGain: Float
+    let stereoWidth: Float
+    let vocalRemovalEnabled: Bool
     let loudnessNormalizationEnabled: Bool
     let isBypass: Bool
 
-    init(sampleRate: Double, settings: EqualizerSettings) {
+    init(sampleRate: Double, settings: EqualizerSettings, trackReplayGainDB: Double = 0) {
         self.sampleRate = max(8000, sampleRate)
         let clampedPreamp = EqualizerSettings.normalizedPreamp(settings.preampGainDB)
-        self.linearPreamp = abs(clampedPreamp) >= 0.05 ? Float(pow(10.0, clampedPreamp / 20.0)) : 1.0
+        let rgOffset = (settings.isEnabled && settings.replayGainEnabled && trackReplayGainDB.isFinite)
+            ? max(-12.0, min(12.0, trackReplayGainDB))
+            : 0.0
+        let totalPreampDB = clampedPreamp + rgOffset
+        self.linearPreamp = abs(totalPreampDB) >= 0.05 ? Float(pow(10.0, totalPreampDB / 20.0)) : 1.0
         let clampedBalance = EqualizerSettings.normalizedBalance(settings.balance)
         self.leftGain = clampedBalance > 0.01 ? Float(1.0 - clampedBalance) : 1.0
         self.rightGain = clampedBalance < -0.01 ? Float(1.0 + clampedBalance) : 1.0
+        self.stereoWidth = Float(EqualizerSettings.normalizedStereoWidth(settings.stereoWidth))
+        self.vocalRemovalEnabled = settings.isEnabled && settings.vocalRemovalEnabled
         self.loudnessNormalizationEnabled = settings.isEnabled && settings.loudnessNormalizationEnabled
 
-        guard settings.isEffectivelyActive else {
+        let active = settings.isEffectivelyActive || (settings.isEnabled && abs(rgOffset) >= 0.05)
+        guard active else {
             self.setup = nil
+            self.sectionCount = 0
             self.isBypass = true
             return
         }
 
-        let gains = EqualizerSettings.normalizedGains(settings.bandGainsDB)
-        let needsBiquad = gains.contains { abs($0) >= 0.05 }
-        if needsBiquad {
-            let sectionCount = EqualizerSettings.bandFrequenciesHz.count
-            var coefficients: [Double] = []
-            coefficients.reserveCapacity(sectionCount * 5)
-            for (idx, freq) in EqualizerSettings.bandFrequenciesHz.enumerated() {
-                coefficients.append(contentsOf: EqualizerDSP.peakingCoefficients(
-                    frequency: freq,
-                    sampleRate: self.sampleRate,
-                    gainDB: gains[idx],
-                    q: 1.15
-                ))
+        let useTenBand = settings.use10BandMode || settings.headphoneProfile != .none
+        if useTenBand {
+            let baseTen = settings.use10BandMode
+                ? EqualizerSettings.normalizedTenBandGains(settings.tenBandGainsDB)
+                : EqualizerSettings.interpolate5To10Bands(settings.bandGainsDB)
+            let comp = settings.headphoneProfile.tenBandCompensationDB
+            let combined = (0..<10).map { idx in
+                max(EqualizerSettings.minGainDB, min(EqualizerSettings.maxGainDB, baseTen[idx] + comp[idx]))
             }
-            self.setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(sectionCount))
+            if combined.contains(where: { abs($0) >= 0.05 }) {
+                var coefficients: [Double] = []
+                coefficients.reserveCapacity(10 * 5)
+                for (idx, freq) in EqualizerSettings.tenBandFrequenciesHz.enumerated() {
+                    coefficients.append(contentsOf: EqualizerDSP.peakingCoefficients(
+                        frequency: freq,
+                        sampleRate: self.sampleRate,
+                        gainDB: combined[idx],
+                        q: 1.41
+                    ))
+                }
+                self.setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(10))
+                self.sectionCount = 10
+            } else {
+                self.setup = nil
+                self.sectionCount = 0
+            }
         } else {
-            self.setup = nil
+            let gains = EqualizerSettings.normalizedGains(settings.bandGainsDB)
+            if gains.contains(where: { abs($0) >= 0.05 }) {
+                let count = EqualizerSettings.bandFrequenciesHz.count
+                var coefficients: [Double] = []
+                coefficients.reserveCapacity(count * 5)
+                for (idx, freq) in EqualizerSettings.bandFrequenciesHz.enumerated() {
+                    coefficients.append(contentsOf: EqualizerDSP.peakingCoefficients(
+                        frequency: freq,
+                        sampleRate: self.sampleRate,
+                        gainDB: gains[idx],
+                        q: 1.15
+                    ))
+                }
+                self.setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(count))
+                self.sectionCount = count
+            } else {
+                self.setup = nil
+                self.sectionCount = 0
+            }
         }
 
-        let hasGainStage = abs(self.linearPreamp - 1.0) >= 0.001
+        let hasGainOrStereoStage = abs(self.linearPreamp - 1.0) >= 0.001
             || abs(self.leftGain - 1.0) >= 0.001
             || abs(self.rightGain - 1.0) >= 0.001
+            || abs(self.stereoWidth - 1.0) >= 0.01
+            || self.vocalRemovalEnabled
             || self.loudnessNormalizationEnabled
-        self.isBypass = (self.setup == nil && !hasGainStage)
+        self.isBypass = (self.setup == nil && !hasGainOrStereoStage)
     }
 
     deinit {
@@ -202,14 +389,17 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
     }
 }
 
-/// Pure Swift + Accelerate (`vDSP_biquad`) 5-band parametric peaking EQ, stereo balance, and RMS loudness processor.
+/// Pure Swift + Accelerate (`vDSP_biquad`) 5/10-band parametric EQ, AutoEQ, Mid/Side stereo width,
+/// bass-preserving vocal removal, ReplayGain, stereo balance, and RMS loudness processor.
 /// Pre-allocates all delay & scratch buffers in `init` so `process(...)` performs zero heap allocations.
 public final class EqualizerDSP: @unchecked Sendable {
     public let sampleRate: Double
-    private let sectionCount: Int
+    private let maxSectionCount: Int
     private var plan: EqualizerBiquadPlan
     private var channelDelays: [[Float]]
     private var channelScratch: [[Float]]
+    private let vocalBassAlpha: Float
+    private var vocalBassLPState: Float = 0
 
     // Real-time slow-RMS loudness normalizer state (linked across all active channels).
     private static let targetRMS: Float = 0.1585      // ~ -16 dBFS
@@ -224,20 +414,22 @@ public final class EqualizerDSP: @unchecked Sendable {
         sampleRate: Double,
         settings: EqualizerSettings,
         channelCount: Int = 2,
-        maxFrames: Int = 4096
+        maxFrames: Int = 4096,
+        trackReplayGainDB: Double = 0
     ) {
         self.sampleRate = max(8000, sampleRate)
-        self.sectionCount = EqualizerSettings.bandFrequenciesHz.count
-        self.plan = EqualizerBiquadPlan(sampleRate: self.sampleRate, settings: settings)
+        self.maxSectionCount = EqualizerSettings.tenBandFrequenciesHz.count
+        self.plan = EqualizerBiquadPlan(sampleRate: self.sampleRate, settings: settings, trackReplayGainDB: trackReplayGainDB)
         let safeChannels = max(1, channelCount)
-        let delayLen = 2 * self.sectionCount + 2
+        let delayLen = 2 * self.maxSectionCount + 2
         let safeFrames = max(256, maxFrames)
         self.channelDelays = (0..<safeChannels).map { _ in Array(repeating: 0, count: delayLen) }
         self.channelScratch = (0..<safeChannels).map { _ in Array(repeating: 0, count: safeFrames) }
+        self.vocalBassAlpha = Float(1.0 - exp(-2.0 * Double.pi * 180.0 / self.sampleRate))
     }
 
-    public func configure(settings: EqualizerSettings) {
-        let nextPlan = EqualizerBiquadPlan(sampleRate: sampleRate, settings: settings)
+    public func configure(settings: EqualizerSettings, trackReplayGainDB: Double = 0) {
+        let nextPlan = EqualizerBiquadPlan(sampleRate: sampleRate, settings: settings, trackReplayGainDB: trackReplayGainDB)
         _ = swapPlan(nextPlan)
     }
 
@@ -245,13 +437,14 @@ public final class EqualizerDSP: @unchecked Sendable {
     func swapPlan(_ nextPlan: EqualizerBiquadPlan) -> EqualizerBiquadPlan {
         let previous = self.plan
         self.plan = nextPlan
-        // Only clear biquad delay state when entering active processing from bypass to avoid audible clicks during live slider drags.
-        if previous.isBypass {
+        // Clear biquad delay state when leaving bypass or changing section count (5 <-> 10) to avoid transients.
+        if previous.isBypass || previous.sectionCount != nextPlan.sectionCount {
             for i in channelDelays.indices {
                 for j in channelDelays[i].indices {
                     channelDelays[i][j] = 0
                 }
             }
+            vocalBassLPState = 0
         }
         if !nextPlan.loudnessNormalizationEnabled || previous.isBypass {
             smoothedRMS = Self.targetRMS
@@ -259,6 +452,36 @@ public final class EqualizerDSP: @unchecked Sendable {
             activeBlockAutoGain = 1.0
         }
         return previous
+    }
+
+    /// Applies Mid/Side stereo width expansion or bass-preserving center vocal attenuation (zero heap allocation).
+    private func applyMidSideStereo(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
+        if plan.vocalRemovalEnabled {
+            let alpha = vocalBassAlpha
+            var lp = vocalBassLPState
+            for i in 0..<count {
+                let l = left[i]
+                let r = right[i]
+                let mid = 0.5 * (l + r)
+                let side = 0.5 * (l - r)
+                lp += alpha * (mid - lp)
+                // Preserve low-end bass (<180Hz) in Mid while cutting center-panned vocals by ~18 dB.
+                let attenuatedMid = lp + (mid - lp) * 0.12
+                left[i] = attenuatedMid + side
+                right[i] = attenuatedMid - side
+            }
+            vocalBassLPState = lp.isFinite ? lp : 0
+        } else if abs(plan.stereoWidth - 1.0) >= 0.01 {
+            let width = plan.stereoWidth
+            for i in 0..<count {
+                let l = left[i]
+                let r = right[i]
+                let mid = 0.5 * (l + r)
+                let side = 0.5 * (l - r) * width
+                left[i] = mid + side
+                right[i] = mid - side
+            }
+        }
     }
 
     private func balanceGain(forChannel channel: Int, activeChannels: Int) -> Float {
@@ -353,11 +576,12 @@ public final class EqualizerDSP: @unchecked Sendable {
         applyGainAndClip(channel: channel, samples: samples, count: count, activeChannels: activeChannels)
     }
 
-    /// Processes a stereo pair jointly so RMS/peak loudness metering sees both Left and Right channels before gain is applied.
+    /// Processes a stereo pair jointly so RMS/peak loudness metering and Mid/Side stereo see both Left and Right channels.
     public func processStereoPair(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
         guard !plan.isBypass, count > 0, channelDelays.count >= 2 else { return }
         let m0 = applyBiquadAndMeasure(channel: 0, samples: left, count: count)
         let m1 = applyBiquadAndMeasure(channel: 1, samples: right, count: count)
+        applyMidSideStereo(left: left, right: right, count: count)
         if plan.loudnessNormalizationEnabled {
             updateLinkedLoudnessGain(
                 maxRMS: max(m0.rms, m1.rms),
@@ -387,6 +611,21 @@ public final class EqualizerDSP: @unchecked Sendable {
             let metrics = applyBiquadAndMeasure(channel: ch, samples: ptr, count: count)
             maxRMS = max(maxRMS, metrics.rms)
             maxPeak = max(maxPeak, metrics.peak)
+        }
+
+        if activeChannels >= 2,
+           let lData = bufferList[0].mData,
+           let rData = bufferList[1].mData {
+            let lCount = min(frameCount, Int(bufferList[0].mDataByteSize) / MemoryLayout<Float>.size)
+            let rCount = min(frameCount, Int(bufferList[1].mDataByteSize) / MemoryLayout<Float>.size)
+            let stereoCount = min(lCount, rCount)
+            if stereoCount > 0 {
+                applyMidSideStereo(
+                    left: lData.assumingMemoryBound(to: Float.self),
+                    right: rData.assumingMemoryBound(to: Float.self),
+                    count: stereoCount
+                )
+            }
         }
 
         if plan.loudnessNormalizationEnabled {
@@ -427,6 +666,35 @@ public final class EqualizerDSP: @unchecked Sendable {
                 }
                 maxRMS = max(maxRMS, metrics.0)
                 maxPeak = max(maxPeak, metrics.1)
+            }
+
+            if processChannels >= 2 {
+                // Apply Mid/Side stereo using index loops on channelScratch[0]/[1] (zero aliasing violations).
+                if plan.vocalRemovalEnabled {
+                    let alpha = vocalBassAlpha
+                    var lp = vocalBassLPState
+                    for f in 0..<chunkFrames {
+                        let l = channelScratch[0][f]
+                        let r = channelScratch[1][f]
+                        let mid = 0.5 * (l + r)
+                        let side = 0.5 * (l - r)
+                        lp += alpha * (mid - lp)
+                        let attMid = lp + (mid - lp) * 0.12
+                        channelScratch[0][f] = attMid + side
+                        channelScratch[1][f] = attMid - side
+                    }
+                    vocalBassLPState = lp.isFinite ? lp : 0
+                } else if abs(plan.stereoWidth - 1.0) >= 0.01 {
+                    let width = plan.stereoWidth
+                    for f in 0..<chunkFrames {
+                        let l = channelScratch[0][f]
+                        let r = channelScratch[1][f]
+                        let mid = 0.5 * (l + r)
+                        let side = 0.5 * (l - r) * width
+                        channelScratch[0][f] = mid + side
+                        channelScratch[1][f] = mid - side
+                    }
+                }
             }
 
             if plan.loudnessNormalizationEnabled {
@@ -479,6 +747,7 @@ final class EqualizerTapInstance: @unchecked Sendable {
     private weak var controller: EqualizerTapController?
     private let spectrumSink: AudioSpectrumSink
     private let spectrumEnabledFlag: RealtimeBoolFlag
+    private let silenceMonitorFlag: RealtimeBoolFlag
     private let lockPtr: UnsafeMutablePointer<os_unfair_lock_s>
     private var dsp: EqualizerDSP?
     private var spectrumAnalyzer: AudioSpectrumAnalyzer?
@@ -489,6 +758,7 @@ final class EqualizerTapInstance: @unchecked Sendable {
         self.controller = controller
         self.spectrumSink = controller.spectrumSink
         self.spectrumEnabledFlag = controller.spectrumEnabledFlag
+        self.silenceMonitorFlag = controller.silenceMonitorFlag
         self.lockPtr = .allocate(capacity: 1)
         self.lockPtr.initialize(to: os_unfair_lock_s())
     }
@@ -518,13 +788,14 @@ final class EqualizerTapInstance: @unchecked Sendable {
     func prepare(maxFrames: CMItemCount, format: AudioStreamBasicDescription) {
         let sr = format.mSampleRate > 0 ? format.mSampleRate : 44100
         let channels = max(1, Int(format.mChannelsPerFrame))
-        let settings = controller?.currentSettings() ?? EqualizerSettings()
+        let (settings, rgDB) = controller?.currentSettingsAndReplayGain() ?? (EqualizerSettings(), 0)
         // Construct DSP & pre-allocate all buffers outside the render lock
         let builtDSP = EqualizerDSP(
             sampleRate: sr,
             settings: settings,
             channelCount: channels,
-            maxFrames: max(256, Int(maxFrames))
+            maxFrames: max(256, Int(maxFrames)),
+            trackReplayGainDB: rgDB
         )
         let builtSpectrum = AudioSpectrumAnalyzer(
             sampleRate: sr,
@@ -572,12 +843,12 @@ final class EqualizerTapInstance: @unchecked Sendable {
         let isFloat32 = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0 && format.mBitsPerChannel == 32
         guard isFloat32 else { return }
 
-        // Read strong RealtimeBoolFlag directly — zero weak ARC retain/release on the real-time audio thread.
-        let captureSpectrum = spectrumEnabledFlag.tryGet()
+        // Read strong RealtimeBoolFlags directly — zero weak ARC retain/release on the real-time audio thread.
+        let captureAnalysis = spectrumEnabledFlag.tryGet() || silenceMonitorFlag.tryGet()
         let isNonInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
         if isNonInterleaved {
             dsp.processNonInterleaved(bufferList: bufferList, frameCount: Int(frameCount))
-            if captureSpectrum {
+            if captureAnalysis {
                 spectrumAnalyzer?.processNonInterleaved(bufferList: bufferList, frameCount: Int(frameCount))
             }
         } else if let first = bufferList.first, let mData = first.mData {
@@ -587,7 +858,7 @@ final class EqualizerTapInstance: @unchecked Sendable {
             guard frames > 0 else { return }
             let interleaved = mData.assumingMemoryBound(to: Float.self)
             dsp.processInterleaved(samples: interleaved, frames: frames, channels: channels)
-            if captureSpectrum {
+            if captureAnalysis {
                 spectrumAnalyzer?.processInterleaved(samples: interleaved, frames: frames, channels: channels)
             }
         }
@@ -602,8 +873,10 @@ final class EqualizerTapController: @unchecked Sendable {
 
     let spectrumSink = AudioSpectrumSink(bandCount: 24)
     let spectrumEnabledFlag = RealtimeBoolFlag(false)
+    let silenceMonitorFlag = RealtimeBoolFlag(false)
     private let lockPtr: UnsafeMutablePointer<os_unfair_lock_s>
     private var settings: EqualizerSettings = EqualizerSettings()
+    private var trackReplayGainDB: Double = 0
     private var activeInstances: [WeakTap] = []
 
     init() {
@@ -618,34 +891,52 @@ final class EqualizerTapController: @unchecked Sendable {
 
     func setSpectrumEnabled(_ enabled: Bool) {
         spectrumEnabledFlag.set(enabled)
-        if !enabled {
+        if !enabled && !silenceMonitorFlag.get() {
             spectrumSink.reset()
         }
     }
 
     var needsAudioTap: Bool {
         os_unfair_lock_lock(lockPtr)
-        let eqActive = settings.isEffectivelyActive
+        let eqActive = settings.isEffectivelyActive || (settings.isEnabled && abs(trackReplayGainDB) >= 0.05)
         os_unfair_lock_unlock(lockPtr)
-        return eqActive || spectrumEnabledFlag.get()
+        return eqActive || spectrumEnabledFlag.get() || silenceMonitorFlag.get()
     }
 
     func update(settings: EqualizerSettings) {
+        silenceMonitorFlag.set(settings.isEnabled && settings.silenceSkipEnabled)
         let liveInstances: [EqualizerTapInstance]
+        let rgDB: Double
         os_unfair_lock_lock(lockPtr)
         self.settings = settings
+        rgDB = self.trackReplayGainDB
         activeInstances.removeAll { $0.value == nil }
         liveInstances = activeInstances.compactMap(\.value)
         os_unfair_lock_unlock(lockPtr)
+        broadcastPlan(settings: settings, rgDB: rgDB, to: liveInstances)
+    }
 
-        // Build vDSP setups off-lock per distinct sample rate, then swap briefly into each tap.
+    func updateTrackReplayGainDB(_ db: Double) {
+        let clamped = db.isFinite ? max(-12.0, min(12.0, db)) : 0
+        let liveInstances: [EqualizerTapInstance]
+        let curSettings: EqualizerSettings
+        os_unfair_lock_lock(lockPtr)
+        self.trackReplayGainDB = clamped
+        curSettings = self.settings
+        activeInstances.removeAll { $0.value == nil }
+        liveInstances = activeInstances.compactMap(\.value)
+        os_unfair_lock_unlock(lockPtr)
+        broadcastPlan(settings: curSettings, rgDB: clamped, to: liveInstances)
+    }
+
+    private func broadcastPlan(settings: EqualizerSettings, rgDB: Double, to liveInstances: [EqualizerTapInstance]) {
         var plansByRate: [Int: EqualizerBiquadPlan] = [:]
         for instance in liveInstances {
             let sr = instance.activeSampleRate()
             guard sr > 0 else { continue }
             let rateKey = Int(sr.rounded())
             let plan = plansByRate[rateKey] ?? {
-                let p = EqualizerBiquadPlan(sampleRate: sr, settings: settings)
+                let p = EqualizerBiquadPlan(sampleRate: sr, settings: settings, trackReplayGainDB: rgDB)
                 plansByRate[rateKey] = p
                 return p
             }()
@@ -657,6 +948,12 @@ final class EqualizerTapController: @unchecked Sendable {
         os_unfair_lock_lock(lockPtr)
         defer { os_unfair_lock_unlock(lockPtr) }
         return settings
+    }
+
+    func currentSettingsAndReplayGain() -> (EqualizerSettings, Double) {
+        os_unfair_lock_lock(lockPtr)
+        defer { os_unfair_lock_unlock(lockPtr) }
+        return (settings, trackReplayGainDB)
     }
 
     fileprivate func registerAndFetchSettings(instance: EqualizerTapInstance) -> EqualizerSettings {
