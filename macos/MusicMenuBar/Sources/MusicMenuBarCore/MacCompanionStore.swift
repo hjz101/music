@@ -9,7 +9,7 @@ public enum MenuBarLabelFormatter {
         isPlaying: Bool,
         activeLyricLine: String?,
         showLyricsInMenuBar: Bool,
-        maxLength: Int = 28
+        maxLength: Int = 20
     ) -> String {
         guard let track else { return "" }
         let raw: String
@@ -58,6 +58,7 @@ public final class MacCompanionStore {
 
     private var bootstrapTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
+    private static let eqSettingsKey = "com.hjz101.music.menubar.equalizerSettings"
 
     public init(inMemory: Bool = false, baseDirectory: URL? = nil, secretStore: (any SecretStore)? = nil) {
         let schema = Schema([
@@ -92,9 +93,11 @@ public final class MacCompanionStore {
                 url: supportRoot.appendingPathComponent("music-menubar.store")
             )
         }
+        var fellBackToMemory = false
         do {
             self.modelContainer = try ModelContainer(for: schema, configurations: [config])
         } catch {
+            fellBackToMemory = true
             self.modelContainer = try! ModelContainer(
                 for: schema,
                 configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
@@ -164,6 +167,27 @@ public final class MacCompanionStore {
             }
         )
         self.playerService.lyricCacheStore = lrcCache
+        if !inMemory,
+           let data = UserDefaults.standard.data(forKey: Self.eqSettingsKey),
+           let savedEQ = try? JSONDecoder().decode(EqualizerSettings.self, from: data) {
+            self.playerService.equalizerSettings = savedEQ
+        }
+        if fellBackToMemory {
+            self.statusMessage = "数据库初始化失败，已降级为临时内存模式（退出后改动不会保存）"
+        }
+    }
+
+    public func applyEqualizerPreset(_ preset: EqualizerPreset) {
+        var updated = playerService.equalizerSettings
+        let base = EqualizerSettings.preset(preset, enabled: preset != .flat)
+        updated.preset = preset
+        updated.isEnabled = preset != .flat
+        updated.bandGainsDB = base.bandGainsDB
+        updated.tenBandGainsDB = base.tenBandGainsDB
+        playerService.equalizerSettings = updated
+        if let data = try? JSONEncoder().encode(updated) {
+            UserDefaults.standard.set(data, forKey: Self.eqSettingsKey)
+        }
     }
 
     public var currentActiveLyricLine: String? {
@@ -200,41 +224,66 @@ public final class MacCompanionStore {
     }
 
     public func performSearch() {
+        searchTask?.cancel()
+        searchTask = nil
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            isSearching = false
             searchResults = []
             return
         }
         let providers = pluginManager.enabledCatalogProviders() + remoteLibraryManager.enabledSearchProviders()
         guard !providers.isEmpty else {
+            isSearching = false
             statusMessage = "请先在「曲库与源」中导入目录插件"
             return
         }
-        searchTask?.cancel()
         isSearching = true
         statusMessage = nil
         searchTask = Task { @MainActor in
             var merged: [Track] = []
             var seen = Set<String>()
-            for provider in providers {
-                if Task.isCancelled { return }
-                if let page = try? await provider.search(query: trimmed, page: 1, type: .music) {
-                    for track in page.tracks {
-                        let key = "\(track.sourceId)::\(track.id)"
-                        if seen.insert(key).inserted {
-                            merged.append(track)
+            var errors: [String] = []
+
+            await withTaskGroup(of: (String, Result<SearchPage, Error>).self) { group in
+                for provider in providers {
+                    let name = provider.displayName
+                    group.addTask {
+                        do {
+                            let page = try await provider.search(query: trimmed, page: 1, type: .music)
+                            return (name, .success(page))
+                        } catch {
+                            return (name, .failure(error))
                         }
                     }
                 }
+                for await (name, result) in group {
+                    if Task.isCancelled { return }
+                    switch result {
+                    case .success(let page):
+                        for track in page.tracks {
+                            let key = "\(track.sourceId)::\(track.id)"
+                            if seen.insert(key).inserted {
+                                merged.append(track)
+                            }
+                        }
+                    case .failure(let err):
+                        errors.append("\(name): \(LogRedactor.redact(err.localizedDescription))")
+                    }
+                }
             }
-            if !Task.isCancelled {
-                searchResults = merged
-                isSearching = false
+            guard !Task.isCancelled else { return }
+            searchResults = merged
+            isSearching = false
+            if merged.isEmpty && !errors.isEmpty {
+                statusMessage = "搜索失败：\(errors.first ?? "")"
             }
         }
     }
 
     public func importPluginFile(url: URL) async {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         do {
             let code = try String(contentsOf: url, encoding: .utf8)
             let record = try await pluginManager.importPlugin(code: code, sourceURL: nil)

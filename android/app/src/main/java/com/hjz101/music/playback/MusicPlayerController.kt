@@ -1,6 +1,7 @@
 package com.hjz101.music.playback
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -17,19 +18,24 @@ import com.hjz101.music.model.PlayMode
 import com.hjz101.music.model.Track
 import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.storage.PluginRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 
 data class PlaybackUiState(
     val queue: List<Track> = emptyList(),
@@ -51,11 +57,54 @@ class MusicPlayerController(
     context: Context,
     private val repository: PluginRepository
 ) {
+    private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val okHttpClient = OkHttpClient()
+    private val loadGeneration = AtomicLong(0L)
+
+    // Safe redirect interceptor: blocks HTTPS->HTTP downgrade & strips Authorization/Cookie cross-origin.
+    private val safeRedirectInterceptor = Interceptor { chain ->
+        val sensitive = setOf("authorization", "cookie", "proxy-authorization", "x-api-key", "x-request-key")
+        var req = chain.request()
+        var redirects = 0
+        while (true) {
+            val resp = chain.proceed(req)
+            if (resp.code in setOf(301, 302, 303, 307, 308) && redirects < 5) {
+                val loc = resp.header("Location")
+                val nextUrl = if (!loc.isNullOrBlank()) req.url.resolve(loc) else null
+                if (nextUrl != null && (nextUrl.scheme == "http" || nextUrl.scheme == "https")) {
+                    resp.close()
+                    if (req.url.scheme == "https" && nextUrl.scheme == "http") {
+                        throw IOException("Blocked unsafe HTTPS -> HTTP stream redirect")
+                    }
+                    val sameOrigin = req.url.scheme == nextUrl.scheme &&
+                        req.url.host == nextUrl.host &&
+                        req.url.port == nextUrl.port
+                    val builder = req.newBuilder().url(nextUrl)
+                    if (!sameOrigin) {
+                        for (name in req.headers.names()) {
+                            if (name.lowercase() in sensitive) builder.removeHeader(name)
+                        }
+                    }
+                    req = builder.build()
+                    redirects++
+                    continue
+                }
+            }
+            return@Interceptor resp
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("Unreachable")
+    }
+
+    private val okHttpClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(safeRedirectInterceptor)
+        .build()
+
     private val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
 
-    private val exoPlayer: ExoPlayer = ExoPlayer.Builder(context.applicationContext)
+    val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .setAudioAttributes(
             AudioAttributes.Builder()
@@ -122,6 +171,7 @@ class MusicPlayerController(
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
         } else if (exoPlayer.mediaItemCount > 0) {
+            ensureMediaServiceStarted()
             exoPlayer.play()
         } else if (_state.value.currentIndex >= 0) {
             loadAndPlay(_state.value.currentIndex)
@@ -176,8 +226,11 @@ class MusicPlayerController(
     private fun loadAndPlay(index: Int) {
         val curQueue = _state.value.queue
         val track = curQueue.getOrNull(index) ?: return
+        val gen = loadGeneration.incrementAndGet()
         loadJob?.cancel()
-        exoPlayer.pause()
+        // Stop buffering prior item cleanly before mutating request headers for the new item
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
         _state.update {
             it.copy(
                 currentIndex = index,
@@ -190,7 +243,19 @@ class MusicPlayerController(
         }
 
         loadJob = scope.launch {
-            val resolved = repository.resolveMedia(track, _state.value.preferredQuality)
+            val resolved = try {
+                repository.resolveMedia(track, _state.value.preferredQuality)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
+                if (loadGeneration.get() == gen) {
+                    _state.update { it.copy(isLoading = false, errorMessage = LogRedactor.redact(err.message ?: "解析失败")) }
+                }
+                return@launch
+            }
+            ensureActive()
+            if (loadGeneration.get() != gen) return@launch
+
             if (resolved == null) {
                 _state.update { it.copy(isLoading = false, errorMessage = "无法解析该歌曲的播放链接") }
                 return@launch
@@ -208,19 +273,28 @@ class MusicPlayerController(
                 .setMediaMetadata(metadata)
                 .build()
 
+            ensureMediaServiceStarted()
             exoPlayer.setMediaItem(item)
             exoPlayer.prepare()
             exoPlayer.play()
             _state.update { it.copy(activeQuality = resolved.quality, isLoading = false) }
 
-            val lyricDoc = repository.fetchLyrics(track)
-            if (_state.value.currentTrack?.stableKey == track.stableKey) {
+            val lyricDoc = runCatching { repository.fetchLyrics(track) }.getOrNull()
+            ensureActive()
+            if (loadGeneration.get() == gen && _state.value.currentTrack?.stableKey == track.stableKey) {
                 _state.update { it.copy(lyrics = lyricDoc) }
             }
         }
     }
 
+    private fun ensureMediaServiceStarted() {
+        runCatching {
+            appContext.startService(Intent(appContext, MusicPlaybackService::class.java))
+        }
+    }
+
     fun release() {
+        loadGeneration.incrementAndGet()
         loadJob?.cancel()
         progressJob?.cancel()
         scope.cancel()

@@ -38,6 +38,22 @@ enum class PluginProtocolKind {
     QT
 }
 
+object PlatformCode {
+    fun normalize(raw: String?): String? {
+        val cleaned = raw?.trim()?.lowercase().orEmpty()
+        if (cleaned.isEmpty()) return null
+        return when {
+            cleaned == "tx" || cleaned.contains("qq") || cleaned.contains("tencent") -> "tx"
+            cleaned == "wy" || cleaned.contains("netease") || cleaned.contains("网易") || cleaned.contains("163") -> "wy"
+            cleaned == "kg" || cleaned.contains("kugou") || cleaned.contains("酷狗") -> "kg"
+            cleaned == "kw" || cleaned.contains("kuwo") || cleaned.contains("酷我") -> "kw"
+            cleaned == "mg" || cleaned.contains("migu") || cleaned.contains("咪咕") -> "mg"
+            cleaned == "qs" || cleaned.contains("qishui") || cleaned.contains("汽水") -> "qs"
+            else -> cleaned
+        }
+    }
+}
+
 @Serializable
 data class Track(
     val id: String,

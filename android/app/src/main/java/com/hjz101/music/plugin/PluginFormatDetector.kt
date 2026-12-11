@@ -35,8 +35,11 @@ object PluginFormatDetector {
             return PluginDetectionResult.Supported(PluginProtocolKind.LX, headerName, headerVersion)
         }
 
-        // QT protocol
-        if (trimmed.contains("globalThis.qt") || Regex("""\bqt\.(register|request)\b""").containsMatchIn(trimmed)) {
+        // QT protocol (defines globalThis.MusicPlugin = { info, getMusicUrl } per shared/js-shims/bootstrap-qt.js)
+        if (trimmed.contains("globalThis.MusicPlugin")
+            || Regex("""\bMusicPlugin\s*=""").containsMatchIn(trimmed)
+            || (trimmed.contains("getMusicUrl") && !trimmed.contains("module.exports"))
+        ) {
             return PluginDetectionResult.Supported(PluginProtocolKind.QT, headerName, headerVersion)
         }
 

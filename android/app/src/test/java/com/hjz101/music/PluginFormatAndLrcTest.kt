@@ -20,11 +20,34 @@ class PluginFormatAndLrcTest {
         val lx = PluginFormatDetector.detect("// @name DemoLX\n// @version 1.2.0\nglobalThis.lx.on(lx.EVENT_NAMES.request, () => {});")
         assertTrue(lx is PluginDetectionResult.Supported && lx.protocol == PluginProtocolKind.LX && lx.headerName == "DemoLX")
 
-        val qt = PluginFormatDetector.detect("globalThis.qt.register('demo', {});")
+        val qt = PluginFormatDetector.detect("globalThis.MusicPlugin = { info: { name: 'DemoQT' }, async getMusicUrl() {} };")
         assertTrue(qt is PluginDetectionResult.Supported && qt.protocol == PluginProtocolKind.QT)
 
         val cr3 = PluginFormatDetector.detect("CR3:encrypted-blob")
         assertTrue(cr3 is PluginDetectionResult.Unsupported)
+    }
+
+    @Test
+    fun nativeCryptoHandlesShortAesKeyEmptyHmacAndNullJson() {
+        // Short AES key (<16 bytes) must pad instead of throwing InvalidKeyException
+        val encHex = NativeCryptoBridge.handle(
+            "aes_encrypt",
+            """{"text":"secret","key":"shortkey","iv":null,"mode":"ecb"}"""
+        )
+        assertTrue(encHex.isNotEmpty())
+
+        // Empty HMAC key must follow RFC 2104 (zero-padded block) without throwing
+        val hmac = NativeCryptoBridge.handle("hmac_sha256", """{"text":"abc","key":""}""")
+        assertEquals(64, hmac.length)
+
+        // Expanded LogRedactor coverage
+        val sensitive = "https://alice:hunter2@api.test/v1?vkey=999 CERU_KEY-secret123 Bearer eyJabc x-api-key=topsecret"
+        val clean = LogRedactor.redact(sensitive)
+        assertTrue(!clean.contains("hunter2"))
+        assertTrue(!clean.contains("999"))
+        assertTrue(!clean.contains("secret123"))
+        assertTrue(!clean.contains("eyJabc"))
+        assertTrue(!clean.contains("topsecret"))
     }
 
     @Test

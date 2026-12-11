@@ -2,12 +2,14 @@ package com.hjz101.music.plugin
 
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.function
+import com.hjz101.music.lyrics.LrcParser
 import com.hjz101.music.model.AudioQuality
 import com.hjz101.music.model.LyricDocument
+import com.hjz101.music.model.PlatformCode
 import com.hjz101.music.model.PluginProtocolKind
 import com.hjz101.music.model.ResolvedMediaSource
 import com.hjz101.music.model.Track
-import com.hjz101.music.lyrics.LrcParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -27,7 +30,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -61,12 +63,18 @@ class QuickJsPluginRuntime(
     private val callSeq = AtomicInteger(1)
     private val pendingCalls = ConcurrentHashMap<Int, CompletableDeferred<String>>()
     private val timers = ConcurrentHashMap<Int, Job>()
+    private val httpJobs = ConcurrentHashMap<Int, Job>()
 
+    @Volatile
+    private var isClosed = false
     private var quickJs: QuickJs? = null
-    private var lxInitedJson: String? = null
+    private var lxInitedDeferred = CompletableDeferred<String>()
+    private var defaultPluginPlatform: String? = null
 
     suspend fun loadPlugin(code: String): LoadedPluginMetadata = runtimeMutex.withLock {
         closeInternal()
+        isClosed = false
+        lxInitedDeferred = CompletableDeferred()
         val qjs = QuickJs.create(Dispatchers.Default)
         quickJs = qjs
 
@@ -91,7 +99,10 @@ class QuickJsPluginRuntime(
             Unit
         }
         qjs.function("__hostLxInited") { args: Array<Any?> ->
-            lxInitedJson = args.getOrNull(0)?.toString()
+            val payload = args.getOrNull(0)?.toString() ?: "{}"
+            if (!lxInitedDeferred.isCompleted) {
+                lxInitedDeferred.complete(payload)
+            }
             Unit
         }
         qjs.function("__nativeSetTimeout") { args: Array<Any?> ->
@@ -100,9 +111,8 @@ class QuickJsPluginRuntime(
             timers[timerId] = ioScope.launch {
                 delay(delayMs)
                 timers.remove(timerId)
-                try {
-                    qjs.evaluate<Any?>("__hostFireTimer($timerId);")
-                } catch (_: Throwable) {
+                if (!isClosed && quickJs === qjs) {
+                    runCatching { qjs.evaluate<Any?>("__hostFireTimer($timerId);") }
                 }
             }
             Unit
@@ -115,12 +125,15 @@ class QuickJsPluginRuntime(
         qjs.function("__nativeHttpRequest") { args: Array<Any?> ->
             val reqJson = args.getOrNull(0)?.toString() ?: "{}"
             val reqId = (args.getOrNull(1) as? Number)?.toInt() ?: return@function Unit
-            ioScope.launch {
-                val respJson = executeNativeHttp(reqJson)
+            httpJobs[reqId] = ioScope.launch {
                 try {
-                    val escaped = JsonPrimitive(respJson).toString()
-                    qjs.evaluate<Any?>("__hostResolveHttp($reqId, $escaped);")
-                } catch (_: Throwable) {
+                    val respJson = executeNativeHttp(reqJson)
+                    if (!isClosed && quickJs === qjs) {
+                        val escaped = JsonPrimitive(respJson).toString()
+                        runCatching { qjs.evaluate<Any?>("__hostResolveHttp($reqId, $escaped);") }
+                    }
+                } finally {
+                    httpJobs.remove(reqId)
                 }
             }
             Unit
@@ -134,16 +147,23 @@ class QuickJsPluginRuntime(
                 val escapedCode = JsonPrimitive(code).toString()
                 val metaJson = qjs.evaluate<String>("__loadMusicFreePlugin($escapedCode);")
                 val metaObj = json.parseToJsonElement(metaJson).jsonObject
+                val platformName = (metaObj["platform"] as? JsonPrimitive)?.contentOrNull ?: pluginId
+                defaultPluginPlatform = PlatformCode.normalize(platformName)
                 LoadedPluginMetadata(
-                    name = metaObj["platform"]?.jsonPrimitive?.contentOrNull ?: pluginId,
-                    version = metaObj["version"]?.jsonPrimitive?.contentOrNull ?: "0.0.0",
-                    supportedPlatforms = listOfNotNull(metaObj["platform"]?.jsonPrimitive?.contentOrNull)
+                    name = platformName,
+                    version = (metaObj["version"] as? JsonPrimitive)?.contentOrNull ?: "0.0.0",
+                    supportedPlatforms = listOfNotNull(defaultPluginPlatform ?: platformName)
                 )
             }
             PluginProtocolKind.LX -> {
                 qjs.evaluate<Any?>(shims.bootstrapLx, "bootstrap-lx.js")
                 qjs.evaluate<Any?>(code, "$pluginId.js")
-                val initedStr = lxInitedJson ?: qjs.evaluate<String>("__lxGetInited();")
+                val syncInited = qjs.evaluate<String>("__lxGetInited();")
+                val initedStr = if (syncInited.isNotBlank()) {
+                    syncInited
+                } else {
+                    withTimeoutOrNull(300L) { lxInitedDeferred.await() } ?: ""
+                }
                 val platforms = parseLxPlatforms(initedStr)
                 val detected = PluginFormatDetector.detect(code) as? PluginDetectionResult.Supported
                 LoadedPluginMetadata(
@@ -155,11 +175,20 @@ class QuickJsPluginRuntime(
             PluginProtocolKind.QT -> {
                 qjs.evaluate<Any?>(shims.bootstrapQt, "bootstrap-qt.js")
                 qjs.evaluate<Any?>(code, "$pluginId.js")
+                val infoStr = qjs.evaluate<String>("__qtGetInfo();")
+                val infoObj = runCatching { json.parseToJsonElement(infoStr).jsonObject }.getOrNull()
                 val detected = PluginFormatDetector.detect(code) as? PluginDetectionResult.Supported
+                val name = (infoObj?.get("name") as? JsonPrimitive)?.contentOrNull
+                    ?: detected?.headerName
+                    ?: pluginId
+                val version = (infoObj?.get("version") as? JsonPrimitive)?.contentOrNull
+                    ?: detected?.headerVersion
+                    ?: "1.0.0"
+                val platforms = parseQtPlatforms(infoObj)
                 LoadedPluginMetadata(
-                    name = detected?.headerName ?: pluginId,
-                    version = detected?.headerVersion ?: "1.0.0",
-                    supportedPlatforms = listOf("tx", "wy", "kw", "kg", "mg")
+                    name = name,
+                    version = version,
+                    supportedPlatforms = platforms.ifEmpty { listOf("tx", "wy", "kw", "kg", "mg") }
                 )
             }
         }
@@ -170,25 +199,35 @@ class QuickJsPluginRuntime(
         val argsJson = JsonArray(listOf(JsonPrimitive(query), JsonPrimitive(page), JsonPrimitive("music"))).toString()
         val payload = invokeAsyncCall("__mfInvoke", "search", argsJson)
         val obj = json.parseToJsonElement(payload).jsonObject
-        if (obj["ok"]?.jsonPrimitive?.content != "true") {
-            throw IllegalStateException(LogRedactor.redact(obj["error"]?.jsonPrimitive?.contentOrNull ?: "搜索失败"))
+        if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") {
+            throw IllegalStateException(LogRedactor.redact((obj["error"] as? JsonPrimitive)?.contentOrNull ?: "搜索失败"))
         }
         val valueObj = obj["value"] as? JsonObject ?: return emptyList()
         val dataArr = valueObj["data"] as? JsonArray ?: return emptyList()
         dataArr.mapNotNull { el ->
             val item = el as? JsonObject ?: return@mapNotNull null
-            val id = item["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val title = item["title"]?.jsonPrimitive?.contentOrNull ?: id
-            val artist = item["artist"]?.jsonPrimitive?.contentOrNull ?: "未知歌手"
+            val id = (item["id"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["songmid"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["hash"] as? JsonPrimitive)?.contentOrNull
+                ?: return@mapNotNull null
+            val title = (item["title"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["name"] as? JsonPrimitive)?.contentOrNull
+                ?: id
+            val artist = (item["artist"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["singer"] as? JsonPrimitive)?.contentOrNull
+                ?: "未知歌手"
+            val normalizedPlatform = PlatformCode.normalize((item["platform"] as? JsonPrimitive)?.contentOrNull)
+                ?: defaultPluginPlatform
             Track(
                 id = id,
                 sourceId = pluginId,
-                platformCode = item["platform"]?.jsonPrimitive?.contentOrNull,
+                platformCode = normalizedPlatform,
                 title = title,
                 artist = artist,
-                album = item["album"]?.jsonPrimitive?.contentOrNull,
-                artworkUrl = item["artwork"]?.jsonPrimitive?.contentOrNull,
-                durationSec = item["duration"]?.jsonPrimitive?.doubleOrNull,
+                album = (item["album"] as? JsonPrimitive)?.contentOrNull,
+                artworkUrl = (item["artwork"] as? JsonPrimitive)?.contentOrNull
+                    ?: (item["pic"] as? JsonPrimitive)?.contentOrNull,
+                durationSec = (item["duration"] as? JsonPrimitive)?.doubleOrNull,
                 rawPayloadJson = item.toString()
             )
         }
@@ -196,23 +235,25 @@ class QuickJsPluginRuntime(
 
     suspend fun resolveMusicFreeMedia(track: Track, quality: AudioQuality): ResolvedMediaSource? = runtimeMutex.withLock {
         require(protocol == PluginProtocolKind.MUSICFREE)
-        val rawObj = track.rawPayloadJson?.let {
-            runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull()
-        } ?: buildJsonObject {
-            put("id", track.id)
-            put("title", track.title)
-            put("artist", track.artist)
-        }
+        val rawObj = buildCanonicalMusicInfoObject(track)
         for (q in quality.fallbackChain()) {
             val argsJson = JsonArray(listOf(rawObj, JsonPrimitive(q.mfKey))).toString()
-            val payload = runCatching { invokeAsyncCall("__mfInvoke", "getMediaSource", argsJson) }.getOrNull()
-                ?: continue
-            val obj = json.parseToJsonElement(payload).jsonObject
-            if (obj["ok"]?.jsonPrimitive?.content != "true") continue
+            val payload = try {
+                invokeAsyncCall("__mfInvoke", "getMediaSource", argsJson)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                continue
+            }
+            val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
+            if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") continue
             val valObj = obj["value"] as? JsonObject ?: continue
-            val url = valObj["url"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+            val url = (valObj["url"] as? JsonPrimitive)?.contentOrNull?.trim() ?: continue
             if (!url.startsWith("http://") && !url.startsWith("https://")) continue
-            val headers = (valObj["headers"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.content } ?: emptyMap()
+            val headers = (valObj["headers"] as? JsonObject)
+                ?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }
+                ?.toMap()
+                ?: emptyMap()
             return ResolvedMediaSource(url = url, headers = headers, quality = q, resolverId = pluginId)
         }
         null
@@ -221,26 +262,42 @@ class QuickJsPluginRuntime(
     suspend fun resolveLxMedia(track: Track, sourcePlatform: String, quality: AudioQuality): ResolvedMediaSource? =
         runtimeMutex.withLock {
             require(protocol == PluginProtocolKind.LX)
-            val musicInfo = track.rawPayloadJson ?: buildJsonObject {
-                put("songmid", track.id)
-                put("id", track.id)
-                put("name", track.title)
-                put("singer", track.artist)
-            }.toString()
+            resolveDirectMedia(fnName = "__lxResolve", track = track, sourcePlatform = sourcePlatform, quality = quality)
+        }
+
+    suspend fun resolveQtMedia(track: Track, sourcePlatform: String, quality: AudioQuality): ResolvedMediaSource? =
+        runtimeMutex.withLock {
+            require(protocol == PluginProtocolKind.QT)
+            val canonicalPlatform = PlatformCode.normalize(sourcePlatform) ?: "tx"
+            val songId = track.id
 
             for (q in quality.fallbackChain()) {
                 val callId = callSeq.getAndIncrement()
                 val deferred = CompletableDeferred<String>()
                 pendingCalls[callId] = deferred
-                val qjs = requireNotNull(quickJs) { "QuickJS runtime not initialized" }
-                val srcLit = JsonPrimitive(sourcePlatform).toString()
-                val qualLit = JsonPrimitive(q.lxKey).toString()
-                val infoLit = JsonPrimitive(musicInfo).toString()
-                qjs.evaluate<Any?>("__lxResolve($callId, $srcLit, $qualLit, $infoLit);")
-                val payload = runCatching { withTimeout(15_000) { deferred.await() } }.getOrNull() ?: continue
-                val obj = json.parseToJsonElement(payload).jsonObject
-                if (obj["ok"]?.jsonPrimitive?.content != "true") continue
-                val url = obj["value"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+                val payload = try {
+                    val qjs = requireNotNull(quickJs) { "QuickJS runtime not initialized" }
+                    val srcLit = JsonPrimitive(canonicalPlatform).toString()
+                    val idLit = JsonPrimitive(songId).toString()
+                    val qualLit = JsonPrimitive(q.lxKey).toString()
+                    qjs.evaluate<Any?>("__qtResolve($callId, $srcLit, $idLit, $qualLit);")
+                    withTimeout(15_000) { deferred.await() }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    continue
+                } finally {
+                    pendingCalls.remove(callId)
+                }
+
+                val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
+                if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") continue
+                val valueEl = obj["value"]
+                val url = when (valueEl) {
+                    is JsonPrimitive -> valueEl.contentOrNull?.trim()
+                    is JsonObject -> (valueEl["url"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    else -> null
+                } ?: continue
                 if (url.startsWith("http://") || url.startsWith("https://")) {
                     return ResolvedMediaSource(url = url, quality = q, resolverId = pluginId)
                 }
@@ -248,23 +305,89 @@ class QuickJsPluginRuntime(
             null
         }
 
+    private suspend fun resolveDirectMedia(
+        fnName: String,
+        track: Track,
+        sourcePlatform: String,
+        quality: AudioQuality
+    ): ResolvedMediaSource? {
+        val canonicalPlatform = PlatformCode.normalize(sourcePlatform) ?: "tx"
+        val musicInfo = buildCanonicalMusicInfoObject(track).toString()
+
+        for (q in quality.fallbackChain()) {
+            val callId = callSeq.getAndIncrement()
+            val deferred = CompletableDeferred<String>()
+            pendingCalls[callId] = deferred
+            val payload = try {
+                val qjs = requireNotNull(quickJs) { "QuickJS runtime not initialized" }
+                val srcLit = JsonPrimitive(canonicalPlatform).toString()
+                val qualLit = JsonPrimitive(q.lxKey).toString()
+                val infoLit = JsonPrimitive(musicInfo).toString()
+                qjs.evaluate<Any?>("$fnName($callId, $srcLit, $qualLit, $infoLit);")
+                withTimeout(15_000) { deferred.await() }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                continue
+            } finally {
+                pendingCalls.remove(callId)
+            }
+
+            val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
+            if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") continue
+            val valueEl = obj["value"]
+            val url = when (valueEl) {
+                is JsonPrimitive -> valueEl.contentOrNull?.trim()
+                is JsonObject -> (valueEl["url"] as? JsonPrimitive)?.contentOrNull?.trim()
+                else -> null
+            } ?: continue
+            if (url.startsWith("http://") || url.startsWith("https://")) {
+                val headers = (valueEl as? JsonObject)?.get("headers")?.let { h ->
+                    (h as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap()
+                } ?: emptyMap()
+                return ResolvedMediaSource(url = url, headers = headers, quality = q, resolverId = pluginId)
+            }
+        }
+        return null
+    }
+
     suspend fun fetchMusicFreeLyric(track: Track): LyricDocument? = runtimeMutex.withLock {
         if (protocol != PluginProtocolKind.MUSICFREE) return null
-        val rawObj = track.rawPayloadJson?.let {
-            runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull()
-        } ?: buildJsonObject {
-            put("id", track.id)
-            put("title", track.title)
-            put("artist", track.artist)
-        }
+        val rawObj = buildCanonicalMusicInfoObject(track)
         val argsJson = JsonArray(listOf(rawObj)).toString()
-        val payload = runCatching { invokeAsyncCall("__mfInvoke", "getLyric", argsJson) }.getOrNull() ?: return null
-        val obj = json.parseToJsonElement(payload).jsonObject
-        if (obj["ok"]?.jsonPrimitive?.content != "true") return null
+        val payload = try {
+            invokeAsyncCall("__mfInvoke", "getLyric", argsJson)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            return null
+        }
+        val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return null
+        if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") return null
         val valObj = obj["value"] as? JsonObject ?: return null
-        val rawLrc = valObj["rawLrc"]?.jsonPrimitive?.contentOrNull ?: return null
-        val translation = valObj["translation"]?.jsonPrimitive?.contentOrNull
+        val rawLrc = (valObj["rawLrc"] as? JsonPrimitive)?.contentOrNull
+            ?: (valObj["lyric"] as? JsonPrimitive)?.contentOrNull
+            ?: (valObj["lrc"] as? JsonPrimitive)?.contentOrNull
+            ?: return null
+        val translation = (valObj["translation"] as? JsonPrimitive)?.contentOrNull
+            ?: (valObj["tlyric"] as? JsonPrimitive)?.contentOrNull
         return LrcParser.parse(rawLrc, translation)
+    }
+
+    private fun buildCanonicalMusicInfoObject(track: Track): JsonObject {
+        val base = track.rawPayloadJson?.let {
+            runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull()
+        }
+        return buildJsonObject {
+            base?.forEach { (k, v) -> put(k, v) }
+            if (base == null || "id" !in base) put("id", track.id)
+            if (base == null || "songmid" !in base) put("songmid", track.id)
+            if (base == null || "hash" !in base) put("hash", track.id)
+            if (base == null || "title" !in base) put("title", track.title)
+            if (base == null || "name" !in base) put("name", track.title)
+            if (base == null || "artist" !in base) put("artist", track.artist)
+            if (base == null || "singer" !in base) put("singer", track.artist)
+        }
     }
 
     private suspend fun invokeAsyncCall(fnName: String, method: String, argsJson: String): String {
@@ -285,15 +408,16 @@ class QuickJsPluginRuntime(
     private suspend fun executeNativeHttp(reqJson: String): String {
         return try {
             val obj = json.parseToJsonElement(reqJson).jsonObject
-            val url = obj["url"]?.jsonPrimitive?.contentOrNull
+            val url = (obj["url"] as? JsonPrimitive)?.contentOrNull
                 ?: return buildJsonObject { put("ok", false); put("error", "Missing URL") }.toString()
-            val method = obj["method"]?.jsonPrimitive?.contentOrNull ?: "GET"
+            val method = (obj["method"] as? JsonPrimitive)?.contentOrNull ?: "GET"
             val headers = (obj["headers"] as? JsonObject)
-                ?.mapValues { it.value.jsonPrimitive.contentOrNull ?: "" }
+                ?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }
+                ?.toMap()
                 ?: emptyMap()
-            val body = obj["body"]?.jsonPrimitive?.contentOrNull
-            val timeoutMs = obj["timeoutMs"]?.jsonPrimitive?.intOrNull?.toLong() ?: 15_000L
-            val followMax = obj["followMax"]?.jsonPrimitive?.intOrNull ?: 5
+            val body = (obj["body"] as? JsonPrimitive)?.contentOrNull
+            val timeoutMs = (obj["timeoutMs"] as? JsonPrimitive)?.intOrNull?.toLong() ?: 15_000L
+            val followMax = (obj["followMax"] as? JsonPrimitive)?.intOrNull ?: 5
 
             val resp = httpClient.send(
                 BridgeHttpRequest(
@@ -313,6 +437,8 @@ class QuickJsPluginRuntime(
                     resp.headers.forEach { (k, v) -> put(k, v) }
                 })
             }.toString()
+        } catch (c: CancellationException) {
+            throw c
         } catch (err: Throwable) {
             buildJsonObject {
                 put("ok", false)
@@ -326,13 +452,22 @@ class QuickJsPluginRuntime(
         return runCatching {
             val root = json.parseToJsonElement(initedJson).jsonObject
             val sources = root["sources"]?.jsonObject ?: return emptyList()
-            sources.keys.toList()
+            sources.keys.mapNotNull { PlatformCode.normalize(it) }.distinct()
         }.getOrDefault(emptyList())
     }
 
+    private fun parseQtPlatforms(infoObj: JsonObject?): List<String> {
+        if (infoObj == null) return emptyList()
+        val sources = infoObj["sources"] as? JsonObject ?: return emptyList()
+        return sources.keys.mapNotNull { PlatformCode.normalize(it) }.distinct()
+    }
+
     private fun closeInternal() {
+        isClosed = true
         timers.values.forEach { it.cancel() }
         timers.clear()
+        httpJobs.values.forEach { it.cancel() }
+        httpJobs.clear()
         pendingCalls.values.forEach { it.cancel() }
         pendingCalls.clear()
         quickJs?.close()

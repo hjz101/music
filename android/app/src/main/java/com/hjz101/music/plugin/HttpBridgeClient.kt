@@ -31,10 +31,23 @@ interface HttpBridgeClient {
 
 object LogRedactor {
     private val secretParamRegex = Regex(
-        """(?i)([?&](?:token|key|api[_-]?key|secret|password|pass|auth|cookie|sign|t|s)=)[^&\s]+"""
+        """(?i)([?&](?:token|key|api[_-]?key|secret|password|pass|auth|cookie|sign|vkey|mask|t|s)=)[^&\s]+"""
+    )
+    private val userInfoRegex = Regex("""(https?://)([^/\s@]+)@""")
+    private val ceruKeyRegex = Regex("""CERU_KEY-[A-Za-z0-9_\-]+""")
+    private val bearerRegex = Regex("""(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]+""")
+    private val headerSecretRegex = Regex(
+        """(?i)("?(?:authorization|cookie|x-api-key|x-request-key|x-auth-token|apiKey|password)"?\s*[:=]\s*"?)([^",\s\r\n}]+)"""
     )
 
-    fun redact(text: String): String = secretParamRegex.replace(text, "$1<redacted>")
+    fun redact(text: String): String {
+        var out = secretParamRegex.replace(text, "$1<redacted>")
+        out = userInfoRegex.replace(out, "$1<redacted>@")
+        out = ceruKeyRegex.replace(out, "CERU_KEY-<redacted>")
+        out = bearerRegex.replace(out, "$1<redacted>")
+        out = headerSecretRegex.replace(out, "$1<redacted>")
+        return out
+    }
 }
 
 class OkHttpBridgeClient(
@@ -45,7 +58,9 @@ class OkHttpBridgeClient(
 ) : HttpBridgeClient {
     companion object {
         private const val MAX_BODY_BYTES = 16L * 1024 * 1024
-        private val SENSITIVE_HEADERS = setOf("authorization", "cookie", "proxy-authorization", "x-api-key")
+        private val SENSITIVE_HEADERS = setOf(
+            "authorization", "cookie", "proxy-authorization", "x-api-key", "x-request-key", "x-auth-token"
+        )
     }
 
     override suspend fun send(request: BridgeHttpRequest): BridgeHttpResponse = withContext(Dispatchers.IO) {
@@ -61,6 +76,7 @@ class OkHttpBridgeClient(
             .writeTimeout(request.timeoutMs.coerceIn(1_000, 60_000), TimeUnit.MILLISECONDS)
             .build()
 
+        val maxRedirects = request.followMax.coerceIn(0, 10)
         var currentUrl = parsed
         var currentMethod = request.method.uppercase()
         var currentHeaders = request.headers
@@ -86,7 +102,7 @@ class OkHttpBridgeClient(
             reqBuilder.method(currentMethod, bodyObj)
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.code in setOf(301, 302, 303, 307, 308) && redirects < request.followMax) {
+                if (resp.code in setOf(301, 302, 303, 307, 308) && redirects < maxRedirects) {
                     val loc = resp.header("Location")
                     val nextUrl = if (!loc.isNullOrBlank()) currentUrl.resolve(loc) else null
                     if (nextUrl != null && (nextUrl.scheme == "http" || nextUrl.scheme == "https")) {
@@ -104,6 +120,10 @@ class OkHttpBridgeClient(
                         if (resp.code == 303 || ((resp.code == 301 || resp.code == 302) && currentMethod == "POST")) {
                             currentMethod = "GET"
                             currentBody = null
+                            currentHeaders = currentHeaders.filterKeys {
+                                !it.equals("Content-Type", ignoreCase = true) &&
+                                    !it.equals("Content-Length", ignoreCase = true)
+                            }
                         }
                         currentUrl = nextUrl
                         redirects++

@@ -4,23 +4,33 @@ import android.content.Context
 import com.hjz101.music.model.AudioQuality
 import com.hjz101.music.model.InstalledPlugin
 import com.hjz101.music.model.LyricDocument
+import com.hjz101.music.model.PlatformCode
 import com.hjz101.music.model.PluginProtocolKind
 import com.hjz101.music.model.ResolvedMediaSource
 import com.hjz101.music.model.Track
 import com.hjz101.music.plugin.BridgeHttpRequest
 import com.hjz101.music.plugin.HttpBridgeClient
+import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.plugin.OkHttpBridgeClient
 import com.hjz101.music.plugin.PluginDetectionResult
 import com.hjz101.music.plugin.PluginFormatDetector
 import com.hjz101.music.plugin.QuickJsPluginRuntime
 import com.hjz101.music.plugin.ShimSources
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class PluginRepository(
     private val storageDir: File,
@@ -32,7 +42,8 @@ class PluginRepository(
     private val pluginsManifestFile = File(storageDir, "plugins.json")
     private val favoritesFile = File(storageDir, "favorites.json")
 
-    private val runtimes = mutableMapOf<String, QuickJsPluginRuntime>()
+    private val repoMutex = Mutex()
+    private val runtimes = ConcurrentHashMap<String, QuickJsPluginRuntime>()
 
     private val _plugins = MutableStateFlow<List<InstalledPlugin>>(emptyList())
     val plugins: StateFlow<List<InstalledPlugin>> = _plugins.asStateFlow()
@@ -46,20 +57,31 @@ class PluginRepository(
         _favorites.value = readJsonList(favoritesFile)
     }
 
-    suspend fun loadAllEnabled() {
-        for (plugin in _plugins.value.filter { it.isEnabled }) {
+    suspend fun loadAllEnabled() = repoMutex.withLock {
+        val snapshot = _plugins.value.filter { it.isEnabled }
+        for (plugin in snapshot) {
             if (runtimes.containsKey(plugin.id)) continue
             val scriptFile = File(pluginsDir, plugin.fileName)
             if (!scriptFile.exists()) continue
-            runCatching {
-                val rt = QuickJsPluginRuntime(plugin.id, plugin.protocol, shims, httpClient)
-                rt.loadPlugin(scriptFile.readText(Charsets.UTF_8))
+            val code = withContext(Dispatchers.IO) { runCatching { scriptFile.readText(Charsets.UTF_8) }.getOrNull() }
+                ?: continue
+            val rt = QuickJsPluginRuntime(plugin.id, plugin.protocol, shims, httpClient)
+            try {
+                rt.loadPlugin(code)
                 runtimes[plugin.id] = rt
+            } catch (c: CancellationException) {
+                rt.close()
+                throw c
+            } catch (_: Throwable) {
+                rt.close()
             }
         }
     }
 
     suspend fun importPlugin(code: String, sourceUrl: String? = null): InstalledPlugin {
+        if (code.toByteArray(Charsets.UTF_8).size > MAX_SCRIPT_BYTES) {
+            throw IllegalArgumentException("插件脚本体积超过 5 MB 上限")
+        }
         val detected = when (val result = PluginFormatDetector.detect(code)) {
             is PluginDetectionResult.Supported -> result
             is PluginDetectionResult.Unsupported -> throw IllegalArgumentException(result.reason)
@@ -74,7 +96,6 @@ class PluginRepository(
         }
 
         val fileName = "$id.js"
-        File(pluginsDir, fileName).writeText(code, Charsets.UTF_8)
         val record = InstalledPlugin(
             id = id,
             name = meta.name.ifBlank { detected.headerName ?: id },
@@ -82,37 +103,58 @@ class PluginRepository(
             protocol = detected.protocol,
             isEnabled = true,
             fileName = fileName,
-            sourceUrl = sourceUrl,
+            sourceUrl = sourceUrl?.let { LogRedactor.redact(it) },
             supportedPlatforms = meta.supportedPlatforms
         )
-        runtimes[id] = runtime
-        _plugins.value = _plugins.value + record
-        writeJsonList(pluginsManifestFile, _plugins.value)
+        repoMutex.withLock {
+            withContext(Dispatchers.IO) {
+                File(pluginsDir, fileName).writeText(code, Charsets.UTF_8)
+            }
+            runtimes[id] = runtime
+            _plugins.update { it + record }
+            withContext(Dispatchers.IO) {
+                writeJsonListAtomically(pluginsManifestFile, _plugins.value)
+            }
+        }
         return record
     }
 
     suspend fun importPluginFromUrl(url: String): InstalledPlugin {
-        val resp = httpClient.send(BridgeHttpRequest(url = url, method = "GET"))
+        val parsed = url.trim().toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("仅支持有效的 http/https 插件地址")
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+            throw IllegalArgumentException("禁止导入包含内嵌账号密码的 URL")
+        }
+        val resp = httpClient.send(BridgeHttpRequest(url = parsed.toString(), method = "GET"))
         if (resp.statusCode !in 200..299) {
             throw IllegalStateException("下载插件失败（HTTP ${resp.statusCode}）")
         }
-        return importPlugin(resp.body, sourceUrl = url)
+        return importPlugin(resp.body, sourceUrl = parsed.toString())
     }
 
-    fun deletePlugin(pluginId: String) {
+    suspend fun deletePlugin(pluginId: String) = repoMutex.withLock {
+        val target = _plugins.value.firstOrNull { it.id == pluginId } ?: return@withLock
         runtimes.remove(pluginId)?.close()
-        val target = _plugins.value.firstOrNull { it.id == pluginId } ?: return
-        File(pluginsDir, target.fileName).delete()
-        _plugins.value = _plugins.value.filterNot { it.id == pluginId }
-        writeJsonList(pluginsManifestFile, _plugins.value)
+        _plugins.update { list -> list.filterNot { it.id == pluginId } }
+        withContext(Dispatchers.IO) {
+            File(pluginsDir, target.fileName).delete()
+            writeJsonListAtomically(pluginsManifestFile, _plugins.value)
+        }
     }
 
     suspend fun searchAll(query: String): List<Track> {
         val results = mutableListOf<Track>()
         val seen = mutableSetOf<String>()
-        for (plugin in _plugins.value.filter { it.isEnabled && it.protocol == PluginProtocolKind.MUSICFREE }) {
+        val catalogPlugins = _plugins.value.filter { it.isEnabled && it.protocol == PluginProtocolKind.MUSICFREE }
+        for (plugin in catalogPlugins) {
             val rt = runtimes[plugin.id] ?: continue
-            val list = runCatching { rt.searchMusicFree(query, page = 1) }.getOrDefault(emptyList())
+            val list = try {
+                rt.searchMusicFree(query, page = 1)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                emptyList()
+            }
             for (t in list) {
                 if (seen.add(t.stableKey)) results.add(t)
             }
@@ -121,38 +163,64 @@ class PluginRepository(
     }
 
     suspend fun resolveMedia(track: Track, quality: AudioQuality): ResolvedMediaSource? {
-        // 1. Try external LX resolvers first (matching iOS PlaybackResolver priority)
-        val platform = track.platformCode ?: "tx"
-        for (plugin in _plugins.value.filter { it.isEnabled && it.protocol == PluginProtocolKind.LX }) {
+        val platform = PlatformCode.normalize(track.platformCode) ?: "tx"
+        // 1. Try external LX & QT direct resolvers first (matching iOS PlaybackResolver priority)
+        val resolvers = _plugins.value.filter {
+            it.isEnabled && (it.protocol == PluginProtocolKind.LX || it.protocol == PluginProtocolKind.QT)
+        }
+        for (plugin in resolvers) {
             val rt = runtimes[plugin.id] ?: continue
-            val resolved = runCatching { rt.resolveLxMedia(track, platform, quality) }.getOrNull()
+            val resolved = try {
+                when (plugin.protocol) {
+                    PluginProtocolKind.LX -> rt.resolveLxMedia(track, platform, quality)
+                    PluginProtocolKind.QT -> rt.resolveQtMedia(track, platform, quality)
+                    PluginProtocolKind.MUSICFREE -> null
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
             if (resolved != null) return resolved
         }
         // 2. Fallback to origin MusicFree plugin
         val originRt = runtimes[track.sourceId]
         if (originRt != null && originRt.protocol == PluginProtocolKind.MUSICFREE) {
-            return runCatching { originRt.resolveMusicFreeMedia(track, quality) }.getOrNull()
+            return try {
+                originRt.resolveMusicFreeMedia(track, quality)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
         }
         return null
     }
 
     suspend fun fetchLyrics(track: Track): LyricDocument? {
         val originRt = runtimes[track.sourceId] ?: return null
-        return runCatching { originRt.fetchMusicFreeLyric(track) }.getOrNull()
-    }
-
-    fun toggleFavorite(track: Track) {
-        val cur = _favorites.value
-        val updated = if (cur.any { it.stableKey == track.stableKey }) {
-            cur.filterNot { it.stableKey == track.stableKey }
-        } else {
-            listOf(track) + cur
+        return try {
+            originRt.fetchMusicFreeLyric(track)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            null
         }
-        _favorites.value = updated
-        writeJsonList(favoritesFile, updated)
     }
 
-    fun isFavorite(track: Track): Boolean = _favorites.value.any { it.stableKey == track.stableKey }
+    suspend fun toggleFavorite(track: Track) = repoMutex.withLock {
+        _favorites.update { cur ->
+            if (cur.any { it.stableKey == track.stableKey }) {
+                cur.filterNot { it.stableKey == track.stableKey }
+            } else {
+                listOf(track) + cur
+            }
+        }
+        val snapshot = _favorites.value
+        withContext(Dispatchers.IO) {
+            writeJsonListAtomically(favoritesFile, snapshot)
+        }
+    }
 
     fun closeAll() {
         runtimes.values.forEach { it.close() }
@@ -165,13 +233,19 @@ class PluginRepository(
             .getOrDefault(emptyList())
     }
 
-    private inline fun <reified T> writeJsonList(file: File, items: List<T>) {
+    private inline fun <reified T> writeJsonListAtomically(file: File, items: List<T>) {
+        file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, "${file.name}.tmp")
         tmp.writeText(json.encodeToString(items), Charsets.UTF_8)
-        tmp.renameTo(file)
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
     }
 
     companion object {
+        const val MAX_SCRIPT_BYTES = 5 * 1024 * 1024
+
         fun loadShimsFromAssets(context: Context): ShimSources {
             fun readAsset(name: String): String =
                 context.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }

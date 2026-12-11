@@ -55,5 +55,18 @@ struct MacCompanionTests {
         store.libraryStore.toggleFavorite(sample)
         #expect(store.libraryStore.isFavorite(sample))
         #expect(store.libraryStore.favorites.count == 1)
+
+        // EQ preset mutation preserves existing M14 DSP properties
+        store.playerService.equalizerSettings.stereoWidth = 1.6
+        store.playerService.equalizerSettings.silenceSkipEnabled = true
+        store.applyEqualizerPreset(.bassBoost)
+        #expect(store.playerService.equalizerSettings.preset == .bassBoost)
+        #expect(store.playerService.equalizerSettings.stereoWidth == 1.6)
+        #expect(store.playerService.equalizerSettings.silenceSkipEnabled == true)
+
+        // Empty search cancels & clears isSearching cleanly
+        store.searchQuery = ""
+        store.performSearch()
+        #expect(store.isSearching == false)
     }
 }

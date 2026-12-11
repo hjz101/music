@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
@@ -55,8 +57,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +97,7 @@ fun MusicAppScreen(
 ) {
     val playback by playerController.state.collectAsState()
     val favorites by repository.favorites.collectAsState()
+    val favoriteKeys = remember(favorites) { favorites.map { it.stableKey }.toSet() }
     val plugins by repository.plugins.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -199,13 +204,13 @@ fun MusicAppScreen(
                         EmptyHint("暂无收藏歌曲", "先在「源管理」导入插件，再前往「搜索」找歌")
                     } else {
                         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            itemsIndexed(favorites) { idx, track ->
+                            itemsIndexed(favorites, key = { idx, t -> "fav:${t.stableKey}:$idx" }) { idx, track ->
                                 TrackItemCard(
                                     track = track,
                                     isFavorite = true,
                                     isPlaying = playback.currentTrack?.stableKey == track.stableKey,
                                     onPlay = { playerController.playTracks(favorites, idx) },
-                                    onToggleFav = { repository.toggleFavorite(track) }
+                                    onToggleFav = { scope.launch { repository.toggleFavorite(track) } }
                                 )
                             }
                         }
@@ -250,13 +255,13 @@ fun MusicAppScreen(
                         }
                     } else {
                         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            itemsIndexed(searchResults) { idx, track ->
+                            itemsIndexed(searchResults, key = { idx, t -> "search:${t.stableKey}:$idx" }) { idx, track ->
                                 TrackItemCard(
                                     track = track,
-                                    isFavorite = repository.isFavorite(track),
+                                    isFavorite = track.stableKey in favoriteKeys,
                                     isPlaying = playback.currentTrack?.stableKey == track.stableKey,
                                     onPlay = { playerController.playTracks(searchResults, idx) },
-                                    onToggleFav = { repository.toggleFavorite(track) }
+                                    onToggleFav = { scope.launch { repository.toggleFavorite(track) } }
                                 )
                             }
                         }
@@ -284,7 +289,7 @@ fun MusicAppScreen(
                             EmptyHint("暂未安装音源插件", "支持 MusicFree / LX / QT 标准 .js 插件")
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                itemsIndexed(plugins) { _, plugin ->
+                                itemsIndexed(plugins, key = { _, p -> p.id }) { _, plugin ->
                                     Card(modifier = Modifier.fillMaxWidth()) {
                                         Row(
                                             modifier = Modifier.padding(14.dp),
@@ -298,7 +303,7 @@ fun MusicAppScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                            IconButton(onClick = { repository.deletePlugin(plugin.id) }) {
+                                            IconButton(onClick = { scope.launch { repository.deletePlugin(plugin.id) } }) {
                                                 Icon(Icons.Default.Delete, contentDescription = "删除插件")
                                             }
                                         }
@@ -349,14 +354,14 @@ fun MusicAppScreen(
     if (showNowPlaying && playback.currentTrack != null) {
         NowPlayingDialog(
             state = playback,
-            isFavorite = playback.currentTrack?.let { repository.isFavorite(it) } == true,
+            isFavorite = playback.currentTrack?.stableKey in favoriteKeys,
             onDismiss = { showNowPlaying = false },
             onTogglePlay = { playerController.togglePlayPause() },
             onPrev = { playerController.previous() },
             onNext = { playerController.next() },
             onSeek = { playerController.seekTo(it) },
             onCycleMode = { playerController.cyclePlayMode() },
-            onToggleFav = { playback.currentTrack?.let { repository.toggleFavorite(it) } }
+            onToggleFav = { playback.currentTrack?.let { t -> scope.launch { repository.toggleFavorite(t) } } }
         )
     }
 }
@@ -464,6 +469,18 @@ private fun NowPlayingDialog(
     onToggleFav: () -> Unit
 ) {
     val track = state.currentTrack ?: return
+    var isDragging by remember(track.stableKey) { mutableStateOf(false) }
+    var dragPositionMs by remember(track.stableKey) { mutableFloatStateOf(0f) }
+    val lyricListState = rememberLazyListState()
+
+    val doc = state.lyrics
+    val activeIdx = doc?.activeLineIndex(state.positionMs / 1000.0)
+    LaunchedEffect(activeIdx) {
+        if (activeIdx != null && activeIdx >= 0) {
+            lyricListState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -514,26 +531,35 @@ private fun NowPlayingDialog(
                 Text(track.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 Spacer(Modifier.height(14.dp))
-                // Synced lyrics pane
-                val doc = state.lyrics
                 if (doc != null && doc.lines.isNotEmpty()) {
-                    val activeIdx = doc.activeLineIndex(state.positionMs / 1000.0)
                     LazyColumn(
+                        state = lyricListState,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        itemsIndexed(doc.lines) { idx, line ->
+                        itemsIndexed(doc.lines, key = { idx, _ -> "lrc:$idx" }) { idx, line ->
                             val isActive = idx == activeIdx
-                            Text(
-                                text = line.text,
-                                style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.clickable {
                                     if (doc.isSynced) onSeek((line.timeSec * 1000).toLong())
                                 }
-                            )
+                            ) {
+                                Text(
+                                    text = line.text,
+                                    style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!line.translation.isNullOrBlank()) {
+                                    Text(
+                                        text = line.translation,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
                     }
                 } else {
@@ -543,13 +569,25 @@ private fun NowPlayingDialog(
                 }
 
                 val dur = state.durationMs.coerceAtLeast(1L)
+                val sliderValue = if (isDragging) {
+                    dragPositionMs.coerceIn(0f, dur.toFloat())
+                } else {
+                    state.positionMs.coerceIn(0L, dur).toFloat()
+                }
                 Slider(
-                    value = state.positionMs.coerceIn(0L, dur).toFloat(),
-                    onValueChange = { onSeek(it.toLong()) },
+                    value = sliderValue,
+                    onValueChange = {
+                        isDragging = true
+                        dragPositionMs = it
+                    },
+                    onValueChangeFinished = {
+                        isDragging = false
+                        onSeek(dragPositionMs.toLong())
+                    },
                     valueRange = 0f..dur.toFloat()
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatMs(state.positionMs), style = MaterialTheme.typography.labelSmall)
+                    Text(formatMs(sliderValue.toLong()), style = MaterialTheme.typography.labelSmall)
                     Text(formatMs(state.durationMs), style = MaterialTheme.typography.labelSmall)
                 }
 
@@ -561,9 +599,10 @@ private fun NowPlayingDialog(
                 ) {
                     IconButton(onClick = onCycleMode) {
                         val icon = when (state.playMode) {
+                            PlayMode.SEQUENTIAL -> Icons.AutoMirrored.Filled.FormatListBulleted
+                            PlayMode.LOOP_ALL -> Icons.Default.Repeat
                             PlayMode.LOOP_ONE -> Icons.Default.RepeatOne
                             PlayMode.SHUFFLE -> Icons.Default.Shuffle
-                            else -> Icons.Default.Repeat
                         }
                         Icon(icon, contentDescription = "播放模式")
                     }

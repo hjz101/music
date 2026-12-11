@@ -6,19 +6,25 @@ import UniformTypeIdentifiers
 
 @main
 struct MusicMenuBarApp: App {
-    @State private var store = MacCompanionStore()
+    @State private var store: MacCompanionStore
+
+    init() {
+        let companion = MacCompanionStore()
+        _store = State(initialValue: companion)
+        Task { @MainActor in
+            await companion.bootstrapIfNeeded()
+        }
+    }
 
     var body: some Scene {
         MenuBarExtra {
             CompanionPopoverView(store: store)
-                .task {
-                    await store.bootstrapIfNeeded()
-                }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: store.playerService.status == .playing ? "waveform" : "music.note")
                 if !store.menuBarTitle.isEmpty {
                     Text(store.menuBarTitle)
+                        .lineLimit(1)
                 }
             }
         }
@@ -60,19 +66,21 @@ private struct CompanionPopoverView: View {
             }
             .padding(12)
 
-            if let msg = store.statusMessage {
+            if let msg = activeBannerMessage {
                 HStack(spacing: 6) {
                     Text(msg)
                         .font(.caption)
                         .lineLimit(2)
                     Spacer()
-                    Button {
-                        store.statusMessage = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
+                    if store.statusMessage != nil {
+                        Button {
+                            store.statusMessage = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -169,14 +177,16 @@ private struct CompanionPopoverView: View {
                         ),
                         in: 0...duration,
                         onEditingChanged: { editing in
-                            isDraggingSlider = editing
-                            if !editing {
+                            if editing {
+                                draftSeekTime = store.playerService.currentTime
+                            } else {
                                 store.playerService.seek(to: draftSeekTime)
                             }
+                            isDraggingSlider = editing
                         }
                     )
                     HStack {
-                        Text(MenuBarLabelFormatter.formatTime(store.playerService.currentTime))
+                        Text(MenuBarLabelFormatter.formatTime(isDraggingSlider ? draftSeekTime : store.playerService.currentTime))
                         Spacer()
                         Text(MenuBarLabelFormatter.formatTime(store.playerService.duration))
                     }
@@ -220,11 +230,14 @@ private struct CompanionPopoverView: View {
 
                     Menu {
                         ForEach(EqualizerPreset.allCases.filter { $0 != .custom }, id: \.self) { preset in
-                            Button(preset.displayName) {
-                                store.playerService.equalizerSettings = EqualizerSettings.preset(
-                                    preset,
-                                    enabled: preset != .flat
-                                )
+                            Button {
+                                store.applyEqualizerPreset(preset)
+                            } label: {
+                                if store.playerService.equalizerSettings.preset == preset {
+                                    Label(preset.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(preset.displayName)
+                                }
                             }
                         }
                     } label: {
@@ -325,7 +338,7 @@ private struct CompanionPopoverView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
             } else {
-                List(Array(store.searchResults.enumerated()), id: \.offset) { idx, track in
+                List(store.searchResults, id: \.macUniqueKey) { track in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(track.title).font(.subheadline.weight(.medium)).lineLimit(1)
@@ -333,8 +346,10 @@ private struct CompanionPopoverView: View {
                         }
                         Spacer()
                         Button {
-                            store.playerService.play(tracks: store.searchResults, startIndex: idx)
-                            selectedTab = .player
+                            if let idx = store.searchResults.firstIndex(where: { $0.macUniqueKey == track.macUniqueKey }) {
+                                store.playerService.play(tracks: store.searchResults, startIndex: idx)
+                                selectedTab = .player
+                            }
                         } label: {
                             Image(systemName: "play.fill")
                         }
@@ -392,10 +407,12 @@ private struct CompanionPopoverView: View {
                 if store.libraryStore.favorites.isEmpty {
                     Text("暂无收藏歌曲").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    ForEach(Array(store.libraryStore.favorites.enumerated()), id: \.offset) { idx, track in
+                    ForEach(store.libraryStore.favorites, id: \.macUniqueKey) { track in
                         Button {
-                            store.playerService.play(tracks: store.libraryStore.favorites, startIndex: idx)
-                            selectedTab = .player
+                            if let idx = store.libraryStore.favorites.firstIndex(where: { $0.macUniqueKey == track.macUniqueKey }) {
+                                store.playerService.play(tracks: store.libraryStore.favorites, startIndex: idx)
+                                selectedTab = .player
+                            }
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(track.title).lineLimit(1)
@@ -411,10 +428,12 @@ private struct CompanionPopoverView: View {
                 if store.localLibraryManager.allTracks.isEmpty {
                     Text("暂无本地音频").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    ForEach(Array(store.localLibraryManager.allTracks.enumerated()), id: \.offset) { idx, track in
+                    ForEach(store.localLibraryManager.allTracks, id: \.macUniqueKey) { track in
                         Button {
-                            store.playerService.play(tracks: store.localLibraryManager.allTracks, startIndex: idx)
-                            selectedTab = .player
+                            if let idx = store.localLibraryManager.allTracks.firstIndex(where: { $0.macUniqueKey == track.macUniqueKey }) {
+                                store.playerService.play(tracks: store.localLibraryManager.allTracks, startIndex: idx)
+                                selectedTab = .player
+                            }
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(track.title).lineLimit(1)
@@ -427,6 +446,12 @@ private struct CompanionPopoverView: View {
             }
         }
         .listStyle(.inset)
+    }
+
+    private var activeBannerMessage: String? {
+        if let msg = store.statusMessage, !msg.isEmpty { return msg }
+        if case .failed(let err) = store.playerService.status { return "播放失败：\(err)" }
+        return nil
     }
 
     private func playModeSymbol(_ mode: PlayMode) -> String {
@@ -443,8 +468,14 @@ private struct CompanionPopoverView: View {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.audio]
-        if panel.runModal() == .OK {
-            Task { await store.importLocalAudio(urls: panel.urls) }
+        panel.level = .floating
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            Task { @MainActor in
+                await store.importLocalAudio(urls: urls)
+            }
         }
     }
 
@@ -453,8 +484,13 @@ private struct CompanionPopoverView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        if panel.runModal() == .OK, let url = panel.url {
-            Task { await store.importLocalFolder(url: url) }
+        panel.level = .floating
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                await store.importLocalFolder(url: url)
+            }
         }
     }
 
@@ -463,8 +499,17 @@ private struct CompanionPopoverView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.javaScript, .sourceCode]
-        if panel.runModal() == .OK, let url = panel.url {
-            Task { await store.importPluginFile(url: url) }
+        panel.level = .floating
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                await store.importPluginFile(url: url)
+            }
         }
     }
+}
+
+private extension Track {
+    var macUniqueKey: String { "\(sourceId)::\(id)" }
 }
