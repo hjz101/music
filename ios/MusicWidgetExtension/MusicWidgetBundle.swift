@@ -15,6 +15,7 @@ struct MusicWidgetExtensionIntentsPackage: AppIntentsPackage {
 struct MusicWidgetBundle: WidgetBundle {
     var body: some Widget {
         MusicNowPlayingWidget()
+        MusicDrivingModeAccessoryWidget()
         MusicLiveActivityWidget()
         MusicPlayPauseControlWidget()
         MusicNextTrackControlWidget()
@@ -100,8 +101,37 @@ struct MusicNowPlayingWidget: Widget {
             MusicNowPlayingWidgetView(entry: entry)
         }
         .configurationDisplayName("正在播放")
-        .description("快速查看当前播放歌曲并后台无感切歌与暂停。")
-        .supportedFamilies([.systemSmall, .systemMedium])
+        .description("支持桌面与锁屏时钟下方查看当前曲目并无感切歌暂停。")
+        .supportedFamilies([
+            .systemSmall,
+            .systemMedium,
+            .accessoryCircular,
+            .accessoryRectangular,
+            .accessoryInline
+        ])
+    }
+}
+
+struct MusicDrivingModeAccessoryWidget: Widget {
+    let kind: String = "MusicDrivingModeAccessoryWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: MusicNowPlayingProvider()) { _ in
+            ZStack {
+                AccessoryWidgetBackground()
+                VStack(spacing: 2) {
+                    Image(systemName: "car.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text("驾驶")
+                        .font(.system(size: 9, weight: .bold))
+                }
+            }
+            .widgetURL(WidgetDeepLink.url(for: .openDrivingMode))
+            .containerBackground(.clear, for: .widget)
+        }
+        .configurationDisplayName("一键驾驶模式")
+        .description("在锁屏时钟下方一键进入 Music 高对比驾驶界面。")
+        .supportedFamilies([.accessoryCircular])
     }
 }
 
@@ -131,24 +161,81 @@ private struct MusicNowPlayingWidgetView: View {
         Color(red: 0.39, green: 0.40, blue: 0.95)
     }
 
+    private var isAccessoryFamily: Bool {
+        switch family {
+        case .accessoryCircular, .accessoryRectangular, .accessoryInline:
+            return true
+        default:
+            return false
+        }
+    }
+
     var body: some View {
         Group {
             switch family {
             case .systemMedium:
                 mediumView
+            case .accessoryCircular:
+                accessoryCircularView
+            case .accessoryRectangular:
+                accessoryRectangularView
+            case .accessoryInline:
+                accessoryInlineView
             default:
                 smallView
             }
         }
         .widgetURL(WidgetDeepLink.url(for: .open))
         .containerBackground(for: .widget) {
-            LinearGradient(
-                colors: colorScheme == .dark
-                    ? [Color(red: 0.10, green: 0.12, blue: 0.22), Color(red: 0.16, green: 0.13, blue: 0.28)]
-                    : [Color(red: 0.94, green: 0.95, blue: 1.0), Color(red: 0.98, green: 0.93, blue: 0.97)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            if isAccessoryFamily {
+                Color.clear
+            } else {
+                LinearGradient(
+                    colors: colorScheme == .dark
+                        ? [Color(red: 0.10, green: 0.12, blue: 0.22), Color(red: 0.16, green: 0.13, blue: 0.28)]
+                        : [Color(red: 0.94, green: 0.95, blue: 1.0), Color(red: 0.98, green: 0.93, blue: 0.97)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+    }
+
+    private var accessoryCircularView: some View {
+        Button(intent: WidgetTogglePlayPauseIntent()) {
+            Gauge(value: snap.hasTrack ? snap.progress : 0.0, in: 0...1) {
+                Image(systemName: snap.isPlaying ? "waveform" : "play.fill")
+                    .font(.system(size: 16, weight: .semibold))
+            }
+            .gaugeStyle(.accessoryCircularCapacity)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var accessoryRectangularView: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: snap.isPlaying ? "waveform" : "music.note")
+                    .font(.caption2.bold())
+                Text(snap.title)
+                    .font(.headline)
+                    .lineLimit(1)
+            }
+            Text(subtitleText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            ProgressView(value: snap.hasTrack ? snap.progress : 0.0, total: 1.0)
+                .progressViewStyle(.linear)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var accessoryInlineView: some View {
+        Label {
+            Text(snap.hasTrack ? "\(snap.title) · \(snap.artist)" : "Music · 未在播放")
+        } icon: {
+            Image(systemName: snap.isPlaying ? "waveform" : "music.note")
         }
     }
 
