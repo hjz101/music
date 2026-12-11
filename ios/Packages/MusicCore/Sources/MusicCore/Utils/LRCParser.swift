@@ -137,7 +137,7 @@ public enum LRCParser {
         options: []
     )
     private static let yrcWordRegex = try! NSRegularExpression(
-        pattern: #"\((\d+),(\d+)(?:,\d+)?\)([^\(]*)"#,
+        pattern: #"\((\d+),(\d+)(?:,\d+)?\)(.*?)(?=\(\d+,\d+(?:,\d+)?\)|$)"#,
         options: []
     )
     private static let offsetRegex = try! NSRegularExpression(
@@ -147,8 +147,15 @@ public enum LRCParser {
 
     public static func parse(lyric: String, translation: String? = nil) -> LyricDocument {
         let mainParsed = parseRaw(lyric)
-        let transEntries = translation.map { parseRaw($0).entries } ?? []
-        let offsetSeconds = TimeInterval(mainParsed.offsetMs) / 1000.0
+        let transParsed = translation.map { parseRaw($0) }
+        let mainOffsetSeconds = TimeInterval(mainParsed.offsetMs) / 1000.0
+        // If translation declares its own [offset:], use it; otherwise inherit main's timeline offset.
+        let effectiveTransOffsetSeconds: TimeInterval
+        if let transParsed, transParsed.hasExplicitOffset {
+            effectiveTransOffsetSeconds = TimeInterval(transParsed.offsetMs) / 1000.0
+        } else {
+            effectiveTransOffsetSeconds = mainOffsetSeconds
+        }
 
         let sortedMain = mainParsed.entries.enumerated().sorted { lhs, rhs in
             if lhs.element.rawTime != rhs.element.rawTime {
@@ -157,7 +164,14 @@ public enum LRCParser {
             return lhs.offset < rhs.offset
         }.map(\.element)
 
-        let sortedTrans = transEntries.sorted { $0.rawTime < $1.rawTime }
+        let sortedTrans: [RawEntry] = (transParsed?.entries ?? []).map { entry in
+            RawEntry(
+                rawTime: max(0, entry.rawTime - effectiveTransOffsetSeconds),
+                text: entry.text,
+                segments: entry.segments
+            )
+        }.sorted { $0.rawTime < $1.rawTime }
+        let offsetSeconds = mainOffsetSeconds
 
         var resultLines: [LyricLine] = []
         resultLines.reserveCapacity(sortedMain.count)
@@ -206,10 +220,12 @@ public enum LRCParser {
                 }
             }
         } else {
+            let hasAnyYRC = sortedMain.contains { !$0.segments.isEmpty }
+            let pairTolerance: TimeInterval = hasAnyYRC ? 0.25 : 0.05
             for index in sortedMain.indices {
                 let entry = sortedMain[index]
-                let matchedTranslation = findNearestTranslation(for: entry.rawTime, in: sortedTrans)
                 let adjustedTime = max(0, entry.rawTime - offsetSeconds)
+                let matchedTranslation = findNearestTranslation(for: adjustedTime, in: sortedTrans, tolerance: pairTolerance)
                 resultLines.append(
                     LyricLine(
                         id: index,
@@ -293,6 +309,10 @@ public enum LRCParser {
             if metadataTagRegex.firstMatch(in: trimmed, options: [], range: range) != nil {
                 continue
             }
+            // Skip NetEase YRC JSON metadata header lines like {"t":0,"c":[{"tx":"作词: "}...]}
+            if trimmed.hasPrefix("{"), trimmed.hasSuffix("}"), trimmed.contains("\"c\":") {
+                continue
+            }
             result.append(LyricLine(id: result.count, time: 0, text: trimmed, translation: nil))
         }
         return result
@@ -357,12 +377,12 @@ public enum LRCParser {
         let matches = inlineWordTimestampRegex.matches(in: withoutLineTags, options: [], range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return [] }
 
-        var rawPairs: [(time: TimeInterval, text: String)] = []
+        var rawPairs: [(time: TimeInterval, text: String, explicitEnd: TimeInterval?)] = []
         let firstLoc = matches[0].range.location
         if firstLoc > 0 {
             let prefix = ns.substring(with: NSRange(location: 0, length: firstLoc))
             if !prefix.isEmpty {
-                rawPairs.append((lineStart, prefix))
+                rawPairs.append((lineStart, prefix, nil))
             }
         }
 
@@ -374,7 +394,10 @@ public enum LRCParser {
             guard textEnd >= textStart else { continue }
             let chunk = ns.substring(with: NSRange(location: textStart, length: textEnd - textStart))
             if !chunk.isEmpty {
-                rawPairs.append((t, chunk))
+                rawPairs.append((t, chunk, nil))
+            } else if !rawPairs.isEmpty {
+                // Closing inline word timestamp (e.g. `<00:10.50>world<00:11.20>`) bounds the previous segment.
+                rawPairs[rawPairs.count - 1].explicitEnd = max(rawPairs[rawPairs.count - 1].time, t)
             }
         }
         guard !rawPairs.isEmpty else { return [] }
@@ -384,7 +407,9 @@ public enum LRCParser {
         for idx in rawPairs.indices {
             let cur = rawPairs[idx]
             let endTime: TimeInterval
-            if idx + 1 < rawPairs.count {
+            if let explicit = cur.explicitEnd {
+                endTime = explicit
+            } else if idx + 1 < rawPairs.count {
                 endTime = max(cur.time, rawPairs[idx + 1].time)
             } else {
                 // Estimate trailing syllable duration (~0.45s) when no closing inline tag is given.
@@ -413,9 +438,10 @@ public enum LRCParser {
         return minutes * 60.0 + seconds + fraction
     }
 
-    private static func parseRaw(_ input: String) -> (entries: [RawEntry], offsetMs: Int) {
+    private static func parseRaw(_ input: String) -> (entries: [RawEntry], offsetMs: Int, hasExplicitOffset: Bool) {
         var entries: [RawEntry] = []
         var offsetMs = 0
+        var hasExplicitOffset = false
 
         let lines = input.components(separatedBy: .newlines)
         for line in lines {
@@ -432,6 +458,7 @@ public enum LRCParser {
                 let valueStr = nsLine.substring(with: offsetMatch.range(at: 1))
                 if let parsed = Int(valueStr) {
                     offsetMs = parsed
+                    hasExplicitOffset = true
                 }
             }
 
@@ -466,12 +493,11 @@ public enum LRCParser {
             }
         }
 
-        return (entries, offsetMs)
+        return (entries, offsetMs, hasExplicitOffset)
     }
 
-    private static func findNearestTranslation(for rawTime: TimeInterval, in sorted: [RawEntry]) -> String? {
+    private static func findNearestTranslation(for rawTime: TimeInterval, in sorted: [RawEntry], tolerance: TimeInterval = 0.05) -> String? {
         guard !sorted.isEmpty else { return nil }
-        let tolerance: TimeInterval = 0.05
         var bestDiff = tolerance + 1
         var bestText: String?
 

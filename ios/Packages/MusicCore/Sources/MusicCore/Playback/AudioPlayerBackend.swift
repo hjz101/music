@@ -436,7 +436,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             let secs = cmTime.seconds
             guard secs.isFinite else { return }
             Task { @MainActor [weak self] in
-                self?.onTimeUpdate?(secs)
+                guard let self, self.isCurrentItemReady, self.pendingSeekTime == nil else { return }
+                self.onTimeUpdate?(secs)
             }
         }
     }

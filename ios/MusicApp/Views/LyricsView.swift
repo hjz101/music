@@ -13,6 +13,7 @@ struct LyricsView: View {
     var onRemoveCustomLRC: (() -> Void)? = nil
     var isPiPSupported: Bool = false
     var isPiPActive: Bool = false
+    var pipErrorMessage: String? = nil
     var onTogglePiP: (() -> Void)? = nil
 
     @AppStorage("com.hjz101.music.lyricFontScale") private var fontScale: Double = 1.0
@@ -77,6 +78,16 @@ struct LyricsView: View {
                     .background(AppTheme.surfacePill, in: Capsule())
                     .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                     .padding(.horizontal, 24)
+                }
+
+                if let pipErrorMessage, !pipErrorMessage.isEmpty {
+                    Text(pipErrorMessage)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.surfacePill, in: Capsule())
+                        .padding(.horizontal, 20)
                 }
 
                 if !document.isSynced {
@@ -167,16 +178,9 @@ struct LyricsView: View {
                     .onChange(of: track.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
                         searchQuery = ""
                         showSearchBar = false
-                        rebuildPronunciationCache(document: document)
                     }
-                    .onChange(of: document) { _, newDoc in
-                        rebuildPronunciationCache(document: newDoc)
-                    }
-                    .onChange(of: pronunciationModeRaw) { _, _ in
-                        rebuildPronunciationCache(document: document)
-                    }
-                    .onAppear {
-                        rebuildPronunciationCache(document: document)
+                    .task(id: pronunciationTaskId(document: document)) {
+                        await rebuildPronunciationCacheOffMain(document: document)
                     }
                     .sheet(isPresented: $showShareCard) {
                         if let track {
@@ -279,20 +283,33 @@ struct LyricsView: View {
         return result
     }
 
-    private func rebuildPronunciationCache(document: LyricDocument?) {
+    private func pronunciationTaskId(document: LyricDocument?) -> String {
+        guard let document, pronunciationMode != .off else {
+            return "off"
+        }
+        return "\(pronunciationModeRaw)|\(document.lines.count)|\(document.lines.first?.text ?? "")|\(document.lines.last?.text ?? "")"
+    }
+
+    private func rebuildPronunciationCacheOffMain(document: LyricDocument?) async {
         let mode = pronunciationMode
         guard mode != .off, let document else {
             pronunciationCache = [:]
             return
         }
-        var next: [Int: String] = [:]
-        next.reserveCapacity(document.lines.count)
-        for line in document.lines {
-            if let romanized = LyricPronunciationEngine.pronunciation(for: line.text, mode: mode) {
-                next[line.id] = romanized
+        let lines = document.lines
+        let computed: [Int: String] = await Task.detached(priority: .userInitiated) {
+            var next: [Int: String] = [:]
+            next.reserveCapacity(lines.count)
+            for line in lines {
+                if Task.isCancelled { return [:] }
+                if let romanized = LyricPronunciationEngine.pronunciation(for: line.text, mode: mode) {
+                    next[line.id] = romanized
+                }
             }
-        }
-        pronunciationCache = next
+            return next
+        }.value
+        guard !Task.isCancelled else { return }
+        pronunciationCache = computed
     }
 
     private func lyricControlsBar(showOffset: Bool, canShare: Bool, hasTranslation: Bool) -> some View {

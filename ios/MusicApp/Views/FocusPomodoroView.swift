@@ -4,6 +4,7 @@ import SwiftUI
 struct FocusPomodoroView: View {
     @Environment(AppEnvironment.self) private var env
     @State private var showSettingsSheet = false
+    @State private var cachedQuickPlaylists: [(id: String, name: String, tracks: [Track])] = []
 
     var body: some View {
         let pomo = env.pomodoroManager
@@ -129,27 +130,24 @@ struct FocusPomodoroView: View {
                                 .foregroundStyle(AppTheme.textSecondary)
                         }
 
-                        if !env.libraryStore.playlists.isEmpty {
+                        if !cachedQuickPlaylists.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    ForEach(env.libraryStore.playlists.prefix(6), id: \.playlistId) { pl in
-                                        let tracks = pl.decodedTracks()
-                                        if !tracks.isEmpty {
-                                            Button {
-                                                env.playerService.play(tracks: tracks, startIndex: 0)
-                                                if !pomo.isRunning && pomo.phase == .focus {
-                                                    pomo.start()
-                                                }
-                                            } label: {
-                                                Label(pl.name, systemImage: "play.fill")
-                                                    .font(.caption.weight(.medium))
-                                                    .padding(.horizontal, 12)
-                                                    .padding(.vertical, 7)
-                                                    .background(AppTheme.surfaceRowActive, in: Capsule())
-                                                    .foregroundStyle(AppTheme.textPrimary)
+                                    ForEach(cachedQuickPlaylists, id: \.id) { pl in
+                                        Button {
+                                            env.playerService.play(tracks: pl.tracks, startIndex: 0)
+                                            if !pomo.isRunning && pomo.phase == .focus {
+                                                pomo.start()
                                             }
-                                            .buttonStyle(.plain)
+                                        } label: {
+                                            Label(pl.name, systemImage: "play.fill")
+                                                .font(.caption.weight(.medium))
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 7)
+                                                .background(AppTheme.surfaceRowActive, in: Capsule())
+                                                .foregroundStyle(AppTheme.textPrimary)
                                         }
+                                        .buttonStyle(.plain)
                                     }
                                 }
                             }
@@ -173,6 +171,26 @@ struct FocusPomodoroView: View {
             PomodoroConfigSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .onAppear {
+            refreshQuickPlaylists()
+        }
+        .onChange(of: playlistsSignature) { _, _ in
+            refreshQuickPlaylists()
+        }
+    }
+
+    private var playlistsSignature: String {
+        env.libraryStore.playlists.prefix(6)
+            .map { "\($0.playlistId):\($0.updatedAt.timeIntervalSinceReferenceDate)" }
+            .joined(separator: "|")
+    }
+
+    private func refreshQuickPlaylists() {
+        cachedQuickPlaylists = env.libraryStore.playlists.prefix(6).compactMap { pl in
+            let tracks = pl.decodedTracks()
+            guard !tracks.isEmpty else { return nil }
+            return (id: pl.playlistId, name: pl.name, tracks: tracks)
         }
     }
 

@@ -52,13 +52,18 @@ public final class LongAudioBookmarkStore {
     private let directory: URL
     private let fileURL: URL
     private let defaults: UserDefaults
+    private var lastPersistAt: Date = .distantPast
 
     public init(directory: URL, defaults: UserDefaults = .standard) {
         self.directory = directory
         self.fileURL = directory.appendingPathComponent("bookmarks.json")
         self.defaults = defaults
         let savedThreshold = defaults.double(forKey: Self.thresholdDefaultsKey)
-        self.autoThresholdSeconds = savedThreshold >= 180 ? savedThreshold : Self.defaultAutoThresholdSeconds
+        if savedThreshold >= 180 {
+            self.autoThresholdSeconds = min(3600, savedThreshold)
+        } else {
+            self.autoThresholdSeconds = Self.defaultAutoThresholdSeconds
+        }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         loadFromDisk()
     }
@@ -104,7 +109,7 @@ public final class LongAudioBookmarkStore {
         return pos
     }
 
-    public func recordProgress(_ positionSeconds: TimeInterval, duration: TimeInterval, for track: Track) {
+    public func recordProgress(_ positionSeconds: TimeInterval, duration: TimeInterval, for track: Track, forceFlush: Bool = false) {
         guard positionSeconds.isFinite, duration.isFinite, duration > 0 else { return }
         guard isLongAudio(track, knownDuration: duration) else { return }
 
@@ -117,7 +122,7 @@ public final class LongAudioBookmarkStore {
         }
         rec.positionSeconds = nextPos
         rec.updatedAt = Date()
-        saveRecord(rec, forKey: key)
+        saveRecord(rec, forKey: key, forceFlush: forceFlush || nextPos == 0)
     }
 
     public func markCompleted(for track: Track) {
@@ -165,17 +170,20 @@ public final class LongAudioBookmarkStore {
 
     // MARK: - Private
 
-    private func saveRecord(_ rec: LongAudioTrackRecord, forKey key: String) {
+    private func saveRecord(_ rec: LongAudioTrackRecord, forKey key: String, forceFlush: Bool = true) {
         if rec.isEmpty {
             recordsByKey.removeValue(forKey: key)
         } else {
             recordsByKey[key] = rec
         }
-        commitMutation()
+        commitMutation(forceFlush: forceFlush)
     }
 
-    private func commitMutation() {
+    private func commitMutation(forceFlush: Bool = true) {
         revision &+= 1
+        let now = Date()
+        guard forceFlush || now.timeIntervalSince(lastPersistAt) >= 10.0 else { return }
+        lastPersistAt = now
         persistToDisk()
     }
 

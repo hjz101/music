@@ -299,9 +299,12 @@ struct TrackInspectorSheet: View {
     @ViewBuilder
     private func longAudioSection(for item: Track) -> some View {
         let _ = env.longAudioBookmarkStore.revision
-        let isAutoLong = (item.duration ?? 0) >= env.longAudioBookmarkStore.autoThresholdSeconds
+        let isCurrentTrack = env.playerService.currentTrack?.id == item.id
+            && env.playerService.currentTrack?.sourceId == item.sourceId
+        let effectiveDuration = max(item.duration ?? 0, isCurrentTrack ? env.playerService.duration : 0)
+        let isAutoLong = effectiveDuration >= env.longAudioBookmarkStore.autoThresholdSeconds
         let isManualLong = env.longAudioBookmarkStore.isManuallyEnabled(for: item)
-        let savedPos = env.longAudioBookmarkStore.savedResumePosition(for: item)
+        let savedPos = env.longAudioBookmarkStore.savedResumePosition(for: item, knownDuration: effectiveDuration)
         let customRate = env.longAudioBookmarkStore.customPlaybackRate(for: item)
         let ratePresets: [Float] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
@@ -330,6 +333,9 @@ struct TrackInspectorSheet: View {
                     Spacer()
                     Button("清除", role: .destructive) {
                         env.longAudioBookmarkStore.markCompleted(for: item)
+                        if isCurrentTrack && env.playerService.currentTime >= 5.0 {
+                            env.playerService.seek(to: 0)
+                        }
                     }
                     .font(.caption)
                 }

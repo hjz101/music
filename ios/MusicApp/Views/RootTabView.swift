@@ -8,10 +8,6 @@ struct RootTabView: View {
         @Bindable var bindableEnv = env
 
         ZStack(alignment: .bottom) {
-            LyricsPiPHostView(controller: env.lyricsPiPController)
-                .frame(width: 1, height: 1)
-                .allowsHitTesting(false)
-
             TabView(selection: $bindableEnv.selectedTab) {
                 LibraryView()
                     .tabItem {
@@ -50,6 +46,7 @@ struct RootTabView: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.86), value: env.playerService.currentTrack?.id)
         .onAppear {
             env.markRootViewMounted()
+            env.lyricsPiPController.ensureAttachedToActiveWindow()
         }
         .fullScreenCover(
             item: $bindableEnv.activeCover,

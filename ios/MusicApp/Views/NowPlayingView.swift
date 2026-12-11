@@ -25,7 +25,6 @@ struct NowPlayingView: View {
     @State private var isHeartBurstFavorited = true
     @State private var heartBurstTask: Task<Void, Never>?
     @State private var isFastForwarding2x = false
-    @State private var savedRateBeforeBoost: Float?
 
     private var visualStyle: PlayerVisualStyle {
         PlayerVisualStyle(rawValue: visualStyleRaw) ?? .frostedCover
@@ -220,7 +219,11 @@ struct NowPlayingView: View {
         )
         .onChange(of: player.currentTrack.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
             lyricOffsetSeconds = 0
+            env.lyricsPiPController.updateLyricOffset(0)
             endTemporaryFastForward()
+        }
+        .onChange(of: lyricOffsetSeconds) { _, newOffset in
+            env.lyricsPiPController.updateLyricOffset(newOffset)
         }
         .onChange(of: player.status) { _, newStatus in
             if newStatus != .playing {
@@ -235,11 +238,6 @@ struct NowPlayingView: View {
         .onChange(of: showLyrics) { _, showing in
             if showing {
                 endTemporaryFastForward()
-            }
-        }
-        .onChange(of: env.playbackRate) { _, newRate in
-            if isFastForwarding2x {
-                savedRateBeforeBoost = newRate
             }
         }
         .onAppear {
@@ -347,14 +345,12 @@ struct NowPlayingView: View {
                 },
                 isPiPSupported: env.lyricsPiPController.isSupported,
                 isPiPActive: env.lyricsPiPController.isActive,
+                pipErrorMessage: env.lyricsPiPController.lastError,
                 onTogglePiP: {
                     env.lyricsPiPController.updateLyricOffset(lyricOffsetSeconds)
                     env.lyricsPiPController.toggle()
                 }
             )
-            .onChange(of: lyricOffsetSeconds) { _, newOffset in
-                env.lyricsPiPController.updateLyricOffset(newOffset)
-            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .transition(.opacity)
         } else {
@@ -892,7 +888,6 @@ struct NowPlayingView: View {
     private func endTemporaryFastForward() {
         guard isFastForwarding2x || env.playerService.temporaryPlaybackRateOverride != nil else { return }
         env.playerService.temporaryPlaybackRateOverride = nil
-        savedRateBeforeBoost = nil
         withAnimation(.easeOut(duration: 0.16)) {
             isFastForwarding2x = false
         }

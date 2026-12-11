@@ -381,6 +381,8 @@ public final class AudioPlayerService {
     private var sleepTimerVolumeFactor: Float = 1.0
     private var lastLoadedTrackKey: String?
     private var didApplyAutoResumeForCurrentGeneration = false
+    private var pendingInitialSeekTarget: TimeInterval?
+    private var pendingInitialSeekSetAt: Date = .distantPast
     private var lastPersistedProgressTime: TimeInterval = -10
     private var lastPresentationNotifyTime: TimeInterval = -20
     private var lastObservedTime: TimeInterval?
@@ -542,7 +544,7 @@ public final class AudioPlayerService {
     }
 
     public func clearQueue() {
-        checkpointLongAudioProgress()
+        checkpointLongAudioProgress(forceFlush: true)
         flushPendingListenSeconds()
         cancelFadeAndRestoreVolume()
         invalidatePreload()
@@ -574,15 +576,18 @@ public final class AudioPlayerService {
         case .paused:
             pausedByHeadphoneDisconnect = false
             if let track = currentTrack, lastLoadedTrackKey != trackKey(track) {
-                loadAndPlay(index: currentIndex ?? 0, seekTo: currentTime)
+                loadAndPlay(index: currentIndex ?? 0, seekTo: currentTime, autoResumeBookmark: false)
             } else {
                 backend.play()
                 status = .playing
+                if lyrics == nil, let track = currentTrack {
+                    loadLyrics(for: track, origin: originProviderLookup(track.sourceId), localFileURL: nil, generation: playbackGeneration)
+                }
                 syncNowPlaying()
             }
         case .idle, .failed:
             if let idx = currentIndex, queue.indices.contains(idx) {
-                loadAndPlay(index: idx, seekTo: currentTime)
+                loadAndPlay(index: idx, seekTo: currentTime, autoResumeBookmark: false)
             }
         case .loading:
             break
@@ -591,7 +596,7 @@ public final class AudioPlayerService {
 
     public func pause() {
         pausedByHeadphoneDisconnect = false
-        checkpointLongAudioProgress()
+        checkpointLongAudioProgress(forceFlush: true)
         flushPendingListenSeconds()
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
@@ -623,7 +628,7 @@ public final class AudioPlayerService {
         } else {
             prevIdx = cur > 0 ? cur - 1 : queue.count - 1
         }
-        loadAndPlay(index: prevIdx, seekTo: 0)
+        loadAndPlay(index: prevIdx, seekTo: 0, autoResumeBookmark: prevIdx != cur)
     }
 
     public func seek(to time: TimeInterval) {
@@ -634,6 +639,8 @@ public final class AudioPlayerService {
         let clamped = max(0, duration > 0 ? min(time, duration) : time)
         cancelFadeAndRestoreVolume(restoreSleepFade: false)
         if !isLoopJump {
+            didApplyAutoResumeForCurrentGeneration = true
+            pendingInitialSeekTarget = nil
             abLoopAwaitingReset = false
             if let loop = abLoop, let end = loop.end, clamped >= end {
                 abLoop = nil
@@ -647,6 +654,9 @@ public final class AudioPlayerService {
         lastPersistedProgressTime = clamped
         lastPresentationNotifyTime = clamped
         backend.seek(to: clamped)
+        if !isLoopJump {
+            checkpointLongAudioProgress(forceFlush: true)
+        }
         syncNowPlaying()
         persistSnapshot()
     }
@@ -661,7 +671,7 @@ public final class AudioPlayerService {
     public func reloadCurrentWithQuality(_ quality: AudioQuality) {
         preferredQuality = quality
         guard let idx = currentIndex, queue.indices.contains(idx) else { return }
-        loadAndPlay(index: idx, seekTo: currentTime)
+        loadAndPlay(index: idx, seekTo: currentTime, autoResumeBookmark: false)
     }
 
     public func reloadCurrentLyrics() {
@@ -826,10 +836,10 @@ public final class AudioPlayerService {
 
     // MARK: - Private
 
-    private func loadAndPlay(index: Int, seekTo startPosition: TimeInterval) {
+    private func loadAndPlay(index: Int, seekTo startPosition: TimeInterval, autoResumeBookmark: Bool = true) {
         guard queue.indices.contains(index) else { return }
 
-        checkpointLongAudioProgress()
+        checkpointLongAudioProgress(forceFlush: true)
         flushPendingListenSeconds()
         cancelFadeAndRestoreVolume(restoreSleepFade: false)
         activeLoadTask?.cancel()
@@ -842,12 +852,18 @@ public final class AudioPlayerService {
         currentIndex = index
         let track = queue[index]
         let effectiveStartPosition: TimeInterval
-        if startPosition <= 0, let savedPos = longAudioBookmarkStore?.savedResumePosition(for: track) {
+        if autoResumeBookmark, startPosition <= 0, let savedPos = longAudioBookmarkStore?.savedResumePosition(for: track) {
             effectiveStartPosition = savedPos
             didApplyAutoResumeForCurrentGeneration = true
         } else {
             effectiveStartPosition = startPosition
-            didApplyAutoResumeForCurrentGeneration = startPosition > 0
+            didApplyAutoResumeForCurrentGeneration = !autoResumeBookmark || startPosition > 0
+        }
+        if effectiveStartPosition > 0 {
+            pendingInitialSeekTarget = effectiveStartPosition
+            pendingInitialSeekSetAt = Date()
+        } else {
+            pendingInitialSeekTarget = nil
         }
         let targetKey = trackKey(track)
         let quality = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
@@ -953,11 +969,18 @@ public final class AudioPlayerService {
             return
         }
         let cacheStore = self.lyricCacheStore
-        if let cachedDoc = cacheStore?.loadDocument(for: track), !cachedDoc.lines.isEmpty {
-            self.lyrics = cachedDoc
-        }
-        if let origin, origin.capabilities.contains(.lyric) {
-            activeLyricTask = Task { [weak self] in
+        let localLookup = self.localLyricsLookup
+        activeLyricTask = Task { [weak self] in
+            if let cachedDoc = await Task.detached(priority: .utility, operation: {
+                cacheStore?.loadDocument(for: track)
+            }).value, !cachedDoc.lines.isEmpty, !Task.isCancelled {
+                await MainActor.run { [weak self] in
+                    guard let self, self.playbackGeneration == generation, self.lyrics == nil else { return }
+                    self.lyrics = cachedDoc
+                }
+            }
+
+            if let origin, origin.capabilities.contains(.lyric) {
                 if let payload = try? await origin.fetchLyric(track: track),
                    !Task.isCancelled {
                     let doc = LRCParser.parse(lyric: payload.rawLyric, translation: payload.translation)
@@ -970,20 +993,13 @@ public final class AudioPlayerService {
                         return
                     }
                 }
-                if let fallback = await self?.localLyricsLookup?(track, localFileURL),
-                   !Task.isCancelled {
-                    await MainActor.run { [weak self] in
-                        guard let self, self.playbackGeneration == generation, self.lyrics == nil else { return }
-                        self.lyrics = fallback
-                    }
-                }
             }
-        } else if let lookup = localLyricsLookup {
-            activeLyricTask = Task { [weak self] in
-                guard let doc = await lookup(track, localFileURL), !Task.isCancelled else { return }
+
+            if let fallback = await localLookup?(track, localFileURL),
+               !Task.isCancelled {
                 await MainActor.run { [weak self] in
-                    guard let self, self.playbackGeneration == generation else { return }
-                    self.lyrics = doc
+                    guard let self, self.playbackGeneration == generation, self.lyrics == nil else { return }
+                    self.lyrics = fallback
                 }
             }
         }
@@ -1208,6 +1224,14 @@ public final class AudioPlayerService {
     private func wireBackendCallbacks() {
         backend.onTimeUpdate = { [weak self] seconds in
             guard let self, self.status == .playing || self.status == .paused else { return }
+            if let seekTarget = self.pendingInitialSeekTarget {
+                if abs(seconds - seekTarget) <= 5.0 || Date().timeIntervalSince(self.pendingInitialSeekSetAt) >= 3.0 {
+                    self.pendingInitialSeekTarget = nil
+                } else {
+                    // Ignore pre-seek 0.0 buffering callbacks so long-audio bookmarks are never overwritten.
+                    return
+                }
+            }
             if let loop = self.abLoop, let end = loop.end, self.abLoopAwaitingReset {
                 if seconds < end - 0.1 || Date().timeIntervalSince(self.abLoopSeekInitiatedAt) >= 1.0 {
                     self.abLoopAwaitingReset = false
@@ -1360,9 +1384,10 @@ public final class AudioPlayerService {
         onNowPlayingPresentationChanged?()
     }
 
-    private func checkpointLongAudioProgress() {
+    private func checkpointLongAudioProgress(forceFlush: Bool = false) {
         guard let track = currentTrack, duration > 0 else { return }
-        longAudioBookmarkStore?.recordProgress(currentTime, duration: duration, for: track)
+        guard pendingInitialSeekTarget == nil else { return }
+        longAudioBookmarkStore?.recordProgress(currentTime, duration: duration, for: track, forceFlush: forceFlush)
     }
 
     private func beginFadeInIfEnabled(startPosition: TimeInterval) {

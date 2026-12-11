@@ -4,11 +4,14 @@ import CoreMedia
 import CoreVideo
 import MusicCore
 import Observation
+import os
 import SwiftUI
 import UIKit
 
 /// Floating desktop/background lyrics powered by `AVPictureInPictureController` + `AVSampleBufferDisplayLayer`.
-/// Renders lyric text frames into lightweight `CVPixelBuffer`s only when active text or progress changes.
+/// Hosts the 1×1 display layer directly on the active `UIWindow` so `.fullScreenCover` never detaches it,
+/// mirrors playback state via `OSAllocatedUnfairLock` for off-main AVKit delegate safety,
+/// and observes `isPictureInPicturePossible` before starting PiP.
 @Observable
 @MainActor
 final class LyricsPiPController: NSObject {
@@ -23,16 +26,30 @@ final class LyricsPiPController: NSObject {
         return layer
     }()
 
+    private let playbackPausedLock = OSAllocatedUnfairLock(initialState: true)
     private var pipController: AVPictureInPictureController?
+    @ObservationIgnored private nonisolated(unsafe) var possibleObservation: NSKeyValueObservation?
     private weak var playerService: AudioPlayerService?
-    private var refreshTimer: Timer?
+    @ObservationIgnored private nonisolated(unsafe) var refreshTimer: Timer?
+    private var pendingStartTask: Task<Void, Never>?
+    private var wantsStartWhenPossible = false
     private var lastFrameFingerprint: String?
+    private var lastPTS: CMTime = .invalid
     private var renderSize = CGSize(width: 640, height: 180)
     private var lyricOffsetSeconds: Double = 0
+    private var windowHostView: UIView?
+
+    deinit {
+        refreshTimer?.invalidate()
+        possibleObservation?.invalidate()
+    }
 
     func configure(playerService: AudioPlayerService) {
         self.playerService = playerService
+        syncPausedLock()
         guard isSupported, pipController == nil else { return }
+
+        ensureAttachedToActiveWindow()
         let source = AVPictureInPictureController.ContentSource(
             sampleBufferDisplayLayer: displayLayer,
             playbackDelegate: self
@@ -42,6 +59,42 @@ final class LyricsPiPController: NSObject {
         controller.canStartPictureInPictureAutomaticallyFromInline = false
         controller.requiresLinearPlayback = false
         self.pipController = controller
+
+        possibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] ctrl, _ in
+            let possible = ctrl.isPictureInPicturePossible
+            Task { @MainActor [weak self] in
+                guard let self, possible, self.wantsStartWhenPossible else { return }
+                self.wantsStartWhenPossible = false
+                self.pendingStartTask?.cancel()
+                self.pendingStartTask = nil
+                self.renderCurrentFrame(force: true)
+                self.pipController?.startPictureInPicture()
+            }
+        }
+    }
+
+    func ensureAttachedToActiveWindow() {
+        guard let window = Self.findActiveKeyWindow() else { return }
+        if let host = windowHostView {
+            if host.superview !== window {
+                host.removeFromSuperview()
+                window.addSubview(host)
+            }
+            displayLayer.frame = host.bounds
+            if displayLayer.superlayer !== host.layer {
+                displayLayer.removeFromSuperlayer()
+                host.layer.addSublayer(displayLayer)
+            }
+            return
+        }
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        host.isUserInteractionEnabled = false
+        host.alpha = 0.01
+        host.backgroundColor = .clear
+        displayLayer.frame = host.bounds
+        host.layer.addSublayer(displayLayer)
+        window.addSubview(host)
+        windowHostView = host
     }
 
     func updateLyricOffset(_ offset: Double) {
@@ -56,18 +109,43 @@ final class LyricsPiPController: NSObject {
             lastError = "当前设备不支持画中画"
             return
         }
-        guard let pipController else { return }
+        ensureAttachedToActiveWindow()
+        guard let pipController else {
+            lastError = "画中画控制器尚未就绪，请稍后重试"
+            return
+        }
         if pipController.isPictureInPictureActive {
+            wantsStartWhenPossible = false
+            pendingStartTask?.cancel()
+            pendingStartTask = nil
             pipController.stopPictureInPicture()
         } else {
             lastError = nil
-            // AVSampleBufferDisplayLayer must hold at least one valid video frame before starting PiP.
             renderCurrentFrame(force: true)
-            pipController.startPictureInPicture()
+            if pipController.isPictureInPicturePossible {
+                pipController.startPictureInPicture()
+            } else {
+                wantsStartWhenPossible = true
+                pendingStartTask?.cancel()
+                pendingStartTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    guard let self, !Task.isCancelled, self.wantsStartWhenPossible else { return }
+                    self.wantsStartWhenPossible = false
+                    if self.pipController?.isPictureInPicturePossible == true {
+                        self.renderCurrentFrame(force: true)
+                        self.pipController?.startPictureInPicture()
+                    } else {
+                        self.lastError = "当前系统未允许开启画中画，请检查系统设置中的「自动开启画中画」权限"
+                    }
+                }
+            }
         }
     }
 
     func stop() {
+        wantsStartWhenPossible = false
+        pendingStartTask?.cancel()
+        pendingStartTask = nil
         refreshTimer?.invalidate()
         refreshTimer = nil
         if pipController?.isPictureInPictureActive == true {
@@ -77,10 +155,16 @@ final class LyricsPiPController: NSObject {
     }
 
     func notifyPlaybackStateChanged() {
+        syncPausedLock()
         pipController?.invalidatePlaybackState()
         if isActive {
             renderCurrentFrame(force: false)
         }
+    }
+
+    private func syncPausedLock() {
+        let paused = (playerService?.status != .playing)
+        playbackPausedLock.withLock { $0 = paused }
     }
 
     // MARK: - Frame Rendering
@@ -134,11 +218,23 @@ final class LyricsPiPController: NSObject {
         }
         lastFrameFingerprint = fingerprint
 
-        if displayLayer.sampleBufferRenderer.status == .failed {
-            displayLayer.sampleBufferRenderer.flush()
+        let renderer = displayLayer.sampleBufferRenderer
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            renderer.flush()
         }
+
+        let nowPTS = CMTimeMakeWithSeconds(CACurrentMediaTime(), preferredTimescale: 600)
+        let pts: CMTime
+        if lastPTS.isValid && CMTimeCompare(nowPTS, lastPTS) <= 0 {
+            pts = CMTimeAdd(lastPTS, CMTime(value: 1, timescale: 600))
+        } else {
+            pts = nowPTS
+        }
+        lastPTS = pts
+
         guard let sampleBuffer = Self.makeLyricSampleBuffer(
             size: renderSize,
+            pts: pts,
             header: titleLine,
             primary: primaryText,
             secondary: secondaryText,
@@ -147,11 +243,12 @@ final class LyricsPiPController: NSObject {
         ) else {
             return
         }
-        displayLayer.sampleBufferRenderer.enqueue(sampleBuffer)
+        renderer.enqueue(sampleBuffer)
     }
 
     private static func makeLyricSampleBuffer(
         size: CGSize,
+        pts: CMTime,
         header: String,
         primary: String,
         secondary: String,
@@ -159,7 +256,7 @@ final class LyricsPiPController: NSObject {
         isPlaying: Bool
     ) -> CMSampleBuffer? {
         let width = max(320, Int(size.width.rounded()))
-        let height = max(120, Int(size.height.rounded()))
+        let height = max(140, Int(size.height.rounded()))
 
         var pixelBuffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [
@@ -197,62 +294,68 @@ final class LyricsPiPController: NSObject {
             return nil
         }
 
-        // Flip to UIKit top-left coordinates for crisp NSAttributedString drawing.
         ctx.translateBy(x: 0, y: CGFloat(height))
         ctx.scaleBy(x: 1, y: -1)
 
         UIGraphicsPushContext(ctx)
         defer { UIGraphicsPopContext() }
 
-        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let w = CGFloat(width)
+        let h = CGFloat(height)
         UIColor(red: 0.08, green: 0.09, blue: 0.14, alpha: 1.0).setFill()
-        ctx.fill(bounds)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
 
-        // Subtle header caption
+        // Proportional non-overlapping vertical bands for compact (140pt) through large (400pt) PiP sizes.
+        let padX: CGFloat = max(18, w * 0.04)
+        let contentW = w - padX * 2
+        let headerH = max(18, h * 0.14)
+        let headerY = max(8, h * 0.06)
+        let barH: CGFloat = 4
+        let barY = h - max(10, h * 0.07)
+        let subH: CGFloat = secondary.isEmpty ? 0 : max(22, h * 0.19)
+        let subY = barY - subH - 6
+        let primaryY = headerY + headerH + 4
+        let primaryH = max(28, (secondary.isEmpty ? (barY - 8) : (subY - 4)) - primaryY)
+
         let centerStyle = NSMutableParagraphStyle()
         centerStyle.alignment = .center
         centerStyle.lineBreakMode = .byTruncatingTail
 
         let headerAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 16, weight: .medium),
+            .font: UIFont.systemFont(ofSize: max(12, min(18, h * 0.09)), weight: .medium),
             .foregroundColor: UIColor(white: 0.72, alpha: 0.85),
             .paragraphStyle: centerStyle
         ]
         let statusDot = isPlaying ? "♪ " : "⏸ "
         (statusDot + header as NSString).draw(
-            in: CGRect(x: 24, y: 14, width: CGFloat(width - 48), height: 22),
+            in: CGRect(x: padX, y: headerY, width: contentW, height: headerH),
             withAttributes: headerAttrs
         )
 
-        // Primary lyric line
-        let primaryStyle = NSMutableParagraphStyle()
-        primaryStyle.alignment = .center
-        primaryStyle.lineBreakMode = .byTruncatingTail
+        let primaryFontSize = max(18, min(32, primaryH * 0.44))
         let primaryAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 30, weight: .bold),
+            .font: UIFont.systemFont(ofSize: primaryFontSize, weight: .bold),
             .foregroundColor: UIColor.white,
-            .paragraphStyle: primaryStyle
+            .paragraphStyle: centerStyle
         ]
         (primary as NSString).draw(
-            in: CGRect(x: 24, y: 46, width: CGFloat(width - 48), height: 74),
+            in: CGRect(x: padX, y: primaryY, width: contentW, height: primaryH),
             withAttributes: primaryAttrs
         )
 
-        // Secondary lyric / translation line
         if !secondary.isEmpty {
             let subAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 19, weight: .medium),
+                .font: UIFont.systemFont(ofSize: max(13, min(20, subH * 0.68)), weight: .medium),
                 .foregroundColor: UIColor(red: 0.62, green: 0.82, blue: 1.0, alpha: 0.92),
                 .paragraphStyle: centerStyle
             ]
             (secondary as NSString).draw(
-                in: CGRect(x: 24, y: CGFloat(height - 52), width: CGFloat(width - 48), height: 28),
+                in: CGRect(x: padX, y: subY, width: contentW, height: subH),
                 withAttributes: subAttrs
             )
         }
 
-        // Bottom thin progress track
-        let barRect = CGRect(x: 24, y: CGFloat(height - 14), width: CGFloat(width - 48), height: 4)
+        let barRect = CGRect(x: padX, y: barY, width: contentW, height: barH)
         UIColor(white: 1.0, alpha: 0.18).setFill()
         UIBezierPath(roundedRect: barRect, cornerRadius: 2).fill()
 
@@ -270,10 +373,9 @@ final class LyricsPiPController: NSObject {
             return nil
         }
 
-        let now = CMTimeMakeWithSeconds(CACurrentMediaTime(), preferredTimescale: 600)
         var timing = CMSampleTimingInfo(
             duration: CMTime(value: 1, timescale: 2),
-            presentationTimeStamp: now,
+            presentationTimeStamp: pts,
             decodeTimeStamp: .invalid
         )
         var sampleBuffer: CMSampleBuffer?
@@ -297,13 +399,30 @@ final class LyricsPiPController: NSObject {
         }
         return sampleBuffer
     }
+
+    private static func findActiveKeyWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes where scene.activationState == .foregroundActive {
+            if let key = scene.windows.first(where: \.isKeyWindow) {
+                return key
+            }
+            if let first = scene.windows.first {
+                return first
+            }
+        }
+        return scenes.first?.windows.first
+    }
 }
 
 extension LyricsPiPController: AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         Task { @MainActor [weak self] in
             guard let self else { return }
+            self.wantsStartWhenPossible = false
+            self.pendingStartTask?.cancel()
+            self.pendingStartTask = nil
             self.isActive = true
+            self.lastError = nil
             self.startRefreshTimer()
             self.renderCurrentFrame(force: true)
         }
@@ -323,6 +442,9 @@ extension LyricsPiPController: AVPictureInPictureControllerDelegate {
         failedToStartPictureInPictureWithError error: Error
     ) {
         Task { @MainActor [weak self] in
+            self?.wantsStartWhenPossible = false
+            self?.pendingStartTask?.cancel()
+            self?.pendingStartTask = nil
             self?.isActive = false
             self?.lastError = "启动画中画失败：\(error.localizedDescription)"
         }
@@ -354,9 +476,8 @@ extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
     nonisolated func pictureInPictureControllerIsPlaybackPaused(
         _ pictureInPictureController: AVPictureInPictureController
     ) -> Bool {
-        MainActor.assumeIsolated {
-            playerService?.status != .playing
-        }
+        // Lock-backed state is safe regardless of which queue AVKit invokes this delegate on.
+        playbackPausedLock.withLock { $0 }
     }
 
     nonisolated func pictureInPictureController(
@@ -379,43 +500,12 @@ extension LyricsPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
         completion completionHandler: @escaping () -> Void
     ) {
         let delta = skipInterval.seconds
-        MainActor.assumeIsolated {
-            if let player = self.playerService, delta.isFinite {
+        nonisolated(unsafe) let done = completionHandler
+        Task { @MainActor [weak self] in
+            if let player = self?.playerService, delta.isFinite {
                 player.seek(to: max(0, player.currentTime + delta))
             }
+            done()
         }
-        completionHandler()
-    }
-}
-
-/// Invisible 1×1 host view mounted in `RootTabView` so the `AVSampleBufferDisplayLayer` stays attached to the window hierarchy.
-struct LyricsPiPHostView: UIViewRepresentable {
-    let controller: LyricsPiPController
-
-    final class HostUIView: UIView {
-        weak var displayLayer: AVSampleBufferDisplayLayer?
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            displayLayer?.frame = bounds
-        }
-    }
-
-    func makeUIView(context: Context) -> HostUIView {
-        let view = HostUIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
-        view.isUserInteractionEnabled = false
-        view.alpha = 0.01
-        controller.displayLayer.frame = view.bounds
-        view.layer.addSublayer(controller.displayLayer)
-        view.displayLayer = controller.displayLayer
-        return view
-    }
-
-    func updateUIView(_ uiView: HostUIView, context: Context) {
-        if controller.displayLayer.superlayer !== uiView.layer {
-            controller.displayLayer.removeFromSuperlayer()
-            uiView.layer.addSublayer(controller.displayLayer)
-        }
-        controller.displayLayer.frame = uiView.bounds
     }
 }

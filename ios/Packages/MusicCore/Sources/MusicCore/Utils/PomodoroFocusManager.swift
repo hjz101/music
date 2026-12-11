@@ -73,7 +73,7 @@ public final class PomodoroFocusManager {
     public var onPhaseCompleted: (@MainActor (PomodoroPhase) -> Void)?
 
     public var phaseDurationSeconds: TimeInterval {
-        config.durationSeconds(for: phase)
+        activePhaseTotalSeconds
     }
 
     public var progress: Double {
@@ -83,7 +83,14 @@ public final class PomodoroFocusManager {
 
     private let defaults: UserDefaults
     private var phaseDeadline: Date?
-    private var tickTask: Task<Void, Never>?
+    private var activePhaseTotalSeconds: TimeInterval
+    private var activeFocusMinutes: Int
+    private var cachedDayKey: String = ""
+    @ObservationIgnored private nonisolated(unsafe) var tickTask: Task<Void, Never>?
+
+    deinit {
+        tickTask?.cancel()
+    }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -102,6 +109,8 @@ public final class PomodoroFocusManager {
             loadedConfig = PomodoroConfig()
         }
         self.config = loadedConfig
+        self.activePhaseTotalSeconds = loadedConfig.durationSeconds(for: .focus)
+        self.activeFocusMinutes = loadedConfig.focusMinutes
         self.remainingSeconds = loadedConfig.durationSeconds(for: .focus)
         loadTodayStats(now: Date())
     }
@@ -120,7 +129,9 @@ public final class PomodoroFocusManager {
             defaults.set(encoded, forKey: Self.configDefaultsKey)
         }
         if !isRunning {
-            remainingSeconds = sanitized.durationSeconds(for: phase)
+            activePhaseTotalSeconds = sanitized.durationSeconds(for: phase)
+            activeFocusMinutes = sanitized.focusMinutes
+            remainingSeconds = activePhaseTotalSeconds
         }
     }
 
@@ -128,7 +139,9 @@ public final class PomodoroFocusManager {
         guard !isRunning else { return }
         refreshDayIfNeeded(now: now)
         if remainingSeconds <= 0 {
-            remainingSeconds = config.durationSeconds(for: phase)
+            activePhaseTotalSeconds = config.durationSeconds(for: phase)
+            activeFocusMinutes = config.focusMinutes
+            remainingSeconds = activePhaseTotalSeconds
         }
         isRunning = true
         phaseDeadline = now.addingTimeInterval(remainingSeconds)
@@ -164,7 +177,9 @@ public final class PomodoroFocusManager {
         tickTask = nil
         phaseDeadline = nil
         isRunning = false
-        remainingSeconds = config.durationSeconds(for: phase)
+        activePhaseTotalSeconds = config.durationSeconds(for: phase)
+        activeFocusMinutes = config.focusMinutes
+        remainingSeconds = activePhaseTotalSeconds
     }
 
     public func skipToNextPhase(now: Date = Date(), countFocusIfCompleted: Bool = false) {
@@ -173,13 +188,13 @@ public final class PomodoroFocusManager {
         if finished == .focus && countFocusIfCompleted {
             completedCyclesInRound += 1
             completedFocusCyclesToday += 1
-            completedFocusMinutesToday += config.focusMinutes
+            completedFocusMinutesToday += activeFocusMinutes
             persistTodayStats(now: now)
         }
-        advancePhase(after: finished, now: now, keepRunning: isRunning)
+        advancePhase(after: finished, phaseStart: now, keepRunning: isRunning, triggerAudioCallback: true)
     }
 
-    /// Wall-clock tick (safe to call on app resume or deterministically in unit tests).
+    /// Wall-clock tick with multi-phase overshoot catch-up and stale-suspension safety.
     public func tick(now: Date = Date()) {
         guard isRunning, let deadline = phaseDeadline else { return }
         refreshDayIfNeeded(now: now)
@@ -188,37 +203,87 @@ public final class PomodoroFocusManager {
             remainingSeconds = rem
             return
         }
-        let finished = phase
-        if finished == .focus {
-            completedCyclesInRound += 1
-            completedFocusCyclesToday += 1
-            completedFocusMinutesToday += config.focusMinutes
-            persistTodayStats(now: now)
+
+        // If app was suspended for hours (> 2 full focus+break rounds), finish at most the active phase and pause safely
+        // rather than silently starting music hours later.
+        let overshoot = now.timeIntervalSince(deadline)
+        let maxCatchUpWindow = max(3600, config.durationSeconds(for: .focus) * 2)
+        if overshoot > maxCatchUpWindow {
+            let finished = phase
+            if finished == .focus {
+                completedCyclesInRound += 1
+                completedFocusCyclesToday += 1
+                completedFocusMinutesToday += activeFocusMinutes
+                persistTodayStats(now: now)
+            }
+            onPhaseCompleted?(finished)
+            isRunning = false
+            tickTask?.cancel()
+            tickTask = nil
+            advancePhase(after: finished, phaseStart: now, keepRunning: false, triggerAudioCallback: false)
+            return
         }
-        onPhaseCompleted?(finished)
-        advancePhase(after: finished, now: now, keepRunning: true)
+
+        var cursorDeadline = deadline
+        var lastTransitionedPhase = phase
+        var transitions = 0
+        while cursorDeadline <= now && transitions < 16 {
+            let finished = phase
+            if finished == .focus {
+                completedCyclesInRound += 1
+                completedFocusCyclesToday += 1
+                completedFocusMinutesToday += activeFocusMinutes
+                persistTodayStats(now: now)
+            }
+            onPhaseCompleted?(finished)
+            let next = nextPhase(after: finished)
+            phase = next
+            activePhaseTotalSeconds = config.durationSeconds(for: next)
+            activeFocusMinutes = config.focusMinutes
+            cursorDeadline = cursorDeadline.addingTimeInterval(activePhaseTotalSeconds)
+            lastTransitionedPhase = next
+            transitions += 1
+        }
+
+        phaseDeadline = cursorDeadline
+        remainingSeconds = max(0, cursorDeadline.timeIntervalSince(now))
+
+        // Trigger music pause/resume at most once for the final landed phase (skip unexpected resume after >2m wake lag).
+        if lastTransitionedPhase == .focus {
+            if config.autoResumeMusicOnFocus && overshoot < 120 {
+                onShouldResumeMusic?()
+            }
+        } else if config.autoPauseMusicOnBreak {
+            onShouldPauseMusic?()
+        }
     }
 
-    private func advancePhase(after finished: PomodoroPhase, now: Date, keepRunning: Bool) {
-        let next: PomodoroPhase
+    private func nextPhase(after finished: PomodoroPhase) -> PomodoroPhase {
         switch finished {
         case .focus:
             if completedCyclesInRound > 0 && completedCyclesInRound % config.cyclesPerLongBreak == 0 {
-                next = .longBreak
-            } else {
-                next = .shortBreak
+                return .longBreak
             }
+            return .shortBreak
         case .shortBreak, .longBreak:
-            next = .focus
+            return .focus
         }
+    }
+
+    private func advancePhase(after finished: PomodoroPhase, phaseStart: Date, keepRunning: Bool, triggerAudioCallback: Bool) {
+        let next = nextPhase(after: finished)
         phase = next
-        remainingSeconds = config.durationSeconds(for: next)
+        activePhaseTotalSeconds = config.durationSeconds(for: next)
+        activeFocusMinutes = config.focusMinutes
+        remainingSeconds = activePhaseTotalSeconds
         if keepRunning {
-            phaseDeadline = now.addingTimeInterval(remainingSeconds)
-            if next == .focus && config.autoResumeMusicOnFocus {
-                onShouldResumeMusic?()
-            } else if next != .focus && config.autoPauseMusicOnBreak {
-                onShouldPauseMusic?()
+            phaseDeadline = phaseStart.addingTimeInterval(remainingSeconds)
+            if triggerAudioCallback {
+                if next == .focus && config.autoResumeMusicOnFocus {
+                    onShouldResumeMusic?()
+                } else if next != .focus && config.autoPauseMusicOnBreak {
+                    onShouldPauseMusic?()
+                }
             }
         } else {
             phaseDeadline = nil
@@ -230,17 +295,23 @@ public final class PomodoroFocusManager {
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled else { return }
-                self?.tick(now: Date())
+                guard let self, !Task.isCancelled else { return }
+                self.tick(now: Date())
             }
         }
     }
 
     private func refreshDayIfNeeded(now: Date) {
         let today = Self.localDayKey(for: now)
+        if cachedDayKey == today {
+            return
+        }
+        cachedDayKey = today
         if let data = defaults.data(forKey: Self.statsDefaultsKey),
            let saved = try? JSONDecoder().decode(DailyStats.self, from: data),
            saved.dayKey == today {
+            completedFocusCyclesToday = max(0, saved.cycles)
+            completedFocusMinutesToday = max(0, saved.minutes)
             return
         }
         completedFocusCyclesToday = 0
@@ -250,6 +321,7 @@ public final class PomodoroFocusManager {
 
     private func loadTodayStats(now: Date) {
         let today = Self.localDayKey(for: now)
+        cachedDayKey = today
         guard let data = defaults.data(forKey: Self.statsDefaultsKey),
               let saved = try? JSONDecoder().decode(DailyStats.self, from: data),
               saved.dayKey == today else {
