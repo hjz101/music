@@ -16,6 +16,7 @@ struct PlaylistDetailView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var noticeMessage: String?
+    @State private var exportedM3UURL: URL?
 
     private var playlist: UserPlaylistRecord? {
         env.libraryStore.playlists.first { $0.playlistId == playlistId }
@@ -76,6 +77,17 @@ struct PlaylistDetailView: View {
                     }
                     .padding(.vertical, 4)
                     .listRowBackground(AppTheme.surfaceRow)
+                }
+
+                if let exportedM3UURL {
+                    Section {
+                        ShareLink(item: exportedM3UURL) {
+                            Label("分享 / 保存 M3U8（\(exportedM3UURL.lastPathComponent)）", systemImage: "square.and.arrow.up")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentPrimary)
+                        }
+                        .listRowBackground(AppTheme.surfaceRowActive)
+                    }
                 }
 
                 if let noticeMessage {
@@ -233,6 +245,13 @@ struct PlaylistDetailView: View {
                             Label("一键去重", systemImage: "sparkles")
                         }
                     }
+                    if !rawTracks.isEmpty {
+                        Button {
+                            exportM3U8(name: playlist?.name ?? "歌单", tracks: rawTracks)
+                        } label: {
+                            Label("导出 M3U8 歌单", systemImage: "square.and.arrow.up")
+                        }
+                    }
                     Button {
                         renameText = playlist?.name ?? ""
                         showRenameAlert = true
@@ -273,6 +292,20 @@ struct PlaylistDetailView: View {
             BatchAddToPlaylistSheet(tracks: selectedTracks)
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+    }
+
+    private func exportM3U8(name: String, tracks: [Track]) {
+        let content = M3UPlaylistCodec.export(name: name, tracks: tracks)
+        let safe = name.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileName = (safe.isEmpty ? "playlist" : safe) + ".m3u8"
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        do {
+            try content.write(to: dest, atomically: true, encoding: .utf8)
+            exportedM3UURL = dest
+            noticeMessage = "已生成 M3U8 文件，点击上方链接保存或分享。"
+        } catch {
+            noticeMessage = "导出 M3U8 失败：\(LogRedactor.redact(error.localizedDescription))"
         }
     }
 }

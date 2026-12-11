@@ -478,6 +478,71 @@ public final class LocalLibraryManager {
         reloadRecords()
     }
 
+    public struct LocalAuditResult: Equatable, Sendable {
+        public let removedMissing: Int
+        public let removedDuplicates: Int
+
+        public init(removedMissing: Int, removedDuplicates: Int) {
+            self.removedMissing = removedMissing
+            self.removedDuplicates = removedDuplicates
+        }
+    }
+
+    /// Scans imported single-track records, removing stale/missing files (preserving evicted iCloud items) and duplicates.
+    @discardableResult
+    public func auditAndCleanSingleTracks() -> LocalAuditResult {
+        let descriptor = FetchDescriptor<LocalTrackRecord>(
+            sortBy: [SortDescriptor(\.addedAt, order: .forward)]
+        )
+        let records = (try? modelContext.fetch(descriptor)) ?? []
+        guard !records.isEmpty else {
+            return LocalAuditResult(removedMissing: 0, removedDuplicates: 0)
+        }
+
+        var seenPaths: Set<String> = []
+        var removedMissing = 0
+        var removedDuplicates = 0
+        var artworkToClean: [String] = []
+
+        for record in records {
+            guard let resolved = try? Self.resolveBookmark(record.bookmarkData) else {
+                modelContext.delete(record)
+                if let art = record.artworkFileName { artworkToClean.append(art) }
+                removedMissing += 1
+                continue
+            }
+            let didStart = resolved.url.startAccessingSecurityScopedResource()
+            defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
+
+            let isEvictedICloud = ubiquitousChecker.isEvictedICloudItem(url: resolved.url)
+            if !isEvictedICloud && !FileManager.default.fileExists(atPath: resolved.url.path) {
+                modelContext.delete(record)
+                if let art = record.artworkFileName { artworkToClean.append(art) }
+                removedMissing += 1
+                continue
+            }
+
+            let canonicalPath = resolved.url.standardizedFileURL.resolvingSymlinksInPath().path
+            if !seenPaths.insert(canonicalPath).inserted {
+                modelContext.delete(record)
+                if let art = record.artworkFileName { artworkToClean.append(art) }
+                removedDuplicates += 1
+            }
+        }
+
+        if removedMissing > 0 || removedDuplicates > 0 {
+            if (try? modelContext.save()) != nil {
+                for art in artworkToClean {
+                    try? FileManager.default.removeItem(at: artworkDirectory.appendingPathComponent(art))
+                }
+                reloadRecords()
+            } else {
+                return LocalAuditResult(removedMissing: 0, removedDuplicates: 0)
+            }
+        }
+        return LocalAuditResult(removedMissing: removedMissing, removedDuplicates: removedDuplicates)
+    }
+
     public func releaseActiveScopedAccess() {
         scopeHolder.replace(with: nil)
     }

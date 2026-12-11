@@ -5,8 +5,10 @@ struct LibraryView: View {
     @Environment(AppEnvironment.self) private var env
     @State private var showCreatePlaylist = false
     @State private var showImportPlaylist = false
+    @State private var showM3UImporter = false
     @State private var showAddRemoteSource = false
     @State private var newPlaylistName = ""
+    @State private var importNotice: String?
 
     private var downloadedTracks: [Track] {
         env.downloadManager.downloadedRecords.compactMap { $0.decodedTrack() }
@@ -42,6 +44,27 @@ struct LibraryView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 24) {
+                        if let importNotice {
+                            HStack(spacing: 10) {
+                                Image(systemName: "info.circle.fill")
+                                    .foregroundStyle(AppTheme.accentPrimary)
+                                Text(importNotice)
+                                    .font(.footnote)
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Spacer()
+                                Button {
+                                    self.importNotice = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(14)
+                            .glassCard(cornerRadius: 18)
+                        }
+
                         bentoGridSection
 
                         if !env.downloadManager.activeTasks.isEmpty {
@@ -87,6 +110,11 @@ struct LibraryView: View {
                             Label("从链接导入歌单", systemImage: "link.badge.plus")
                         }
                         Button {
+                            DispatchQueue.main.async { showM3UImporter = true }
+                        } label: {
+                            Label("导入 M3U / M3U8 歌单", systemImage: "doc.text")
+                        }
+                        Button {
                             showAddRemoteSource = true
                         } label: {
                             Label("添加 WebDAV / OpenSubsonic", systemImage: "server.rack")
@@ -115,6 +143,49 @@ struct LibraryView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+            .sheet(isPresented: $showM3UImporter) {
+                DocumentPickerSheet(
+                    mode: .m3uFiles,
+                    onPicked: { urls in
+                        showM3UImporter = false
+                        if let url = urls.first {
+                            importM3UFile(url: url)
+                        }
+                    },
+                    onCancelled: {
+                        showM3UImporter = false
+                    }
+                )
+                .ignoresSafeArea()
+            }
+        }
+    }
+
+    private func importM3UFile(url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            guard let text = LyricOverrideStore.decodeText(from: data) else {
+                importNotice = "无法识别 M3U 文件编码"
+                return
+            }
+            let parsed = M3UPlaylistCodec.parse(text)
+            let candidates: [Track] = env.localLibraryManager.singleTracks
+                + env.localLibraryManager.folderTracksById.values.flatMap { $0 }
+                + env.libraryStore.favorites
+                + downloadedTracks
+                + env.libraryStore.playlists.flatMap { $0.decodedTracks() }
+            let matched = M3UPlaylistCodec.resolveEntries(parsed.entries, matching: candidates)
+            guard !matched.isEmpty else {
+                importNotice = "M3U 共解析 \(parsed.entries.count) 条，但未在当前本地/曲库中匹配到歌曲"
+                return
+            }
+            let title = parsed.name ?? url.deletingPathExtension().lastPathComponent
+            env.libraryStore.importPlaylist(name: title, tracks: matched)
+            importNotice = "已导入歌单「\(title)」，匹配 \(matched.count)/\(parsed.entries.count) 首歌曲"
+        } catch {
+            importNotice = "导入 M3U 失败：\(LogRedactor.redact(error.localizedDescription))"
         }
     }
 

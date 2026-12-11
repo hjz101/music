@@ -112,7 +112,10 @@ struct DownloadManagerTests {
 
         let track = Track(id: "t1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "晴天", artist: "周杰伦")
         manager.enqueue(track: track, preferredQuality: .flac)
-        try await Task.sleep(nanoseconds: 120_000_000)
+        let dlDeadline = Date().addingTimeInterval(2.0)
+        while !manager.isDownloaded(track) && Date() < dlDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
 
         #expect(manager.isDownloaded(track) == true)
         #expect(transportCounter.headersList.first?["Referer"] == "https://music.test")
@@ -275,7 +278,11 @@ struct DownloadManagerTests {
         let track = Track(id: "bad-json", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "Bad", artist: "A")
         let key = DownloadManager.trackKey(track)
         manager.enqueue(track: track, preferredQuality: .q320k)
-        try await Task.sleep(nanoseconds: 120_000_000)
+        let failDeadline = Date().addingTimeInterval(2.0)
+        while Date() < failDeadline {
+            if case .failed? = manager.activeTasks.first(where: { $0.id == key })?.status { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
 
         #expect(manager.isDownloaded(track) == false)
         if case .failed(let msg)? = manager.activeTasks.first(where: { $0.id == key })?.status {

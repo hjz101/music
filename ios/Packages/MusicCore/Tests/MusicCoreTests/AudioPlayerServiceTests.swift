@@ -198,7 +198,7 @@ struct AudioPlayerServiceTests {
         )
 
         service.play(tracks: [makeTrack("bad"), makeTrack("good")], startIndex: 0)
-        try await Task.sleep(nanoseconds: 80_000_000)
+        await service.waitUntilLoadSettles(timeoutSeconds: 2.0)
         if case .failed = service.status {
             // expected
         } else {
@@ -206,7 +206,7 @@ struct AudioPlayerServiceTests {
         }
 
         service.next()
-        try await Task.sleep(nanoseconds: 80_000_000)
+        await service.waitUntilLoadSettles(timeoutSeconds: 2.0)
         #expect(service.status == .playing)
         #expect(service.currentTrack?.id == "good")
     }

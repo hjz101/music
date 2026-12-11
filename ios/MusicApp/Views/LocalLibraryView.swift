@@ -5,7 +5,16 @@ import UniformTypeIdentifiers
 struct LocalLibraryView: View {
     @Environment(AppEnvironment.self) private var env
 
+    private enum LocalBrowseMode: String, CaseIterable, Identifiable {
+        case overview = "全部"
+        case albums = "专辑"
+        case artists = "歌手"
+
+        var id: String { rawValue }
+    }
+
     @State private var activePicker: LocalDocumentPickerMode?
+    @State private var browseMode: LocalBrowseMode = .overview
     @State private var isRefreshing = false
     @State private var feedbackMessage: String?
     @State private var trackForPlaylist: Track?
@@ -59,6 +68,61 @@ struct LocalLibraryView: View {
                     .listRowBackground(AppTheme.surfaceRow)
                 }
 
+                Section {
+                    Picker("浏览方式", selection: $browseMode) {
+                        ForEach(LocalBrowseMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+
+                if browseMode == .albums || browseMode == .artists {
+                    let allLocal = env.localLibraryManager.singleTracks
+                        + env.localLibraryManager.folderTracksById.values.flatMap { $0 }
+                    let filteredLocal = sortOption.apply(to: allLocal, query: filterQuery)
+                    let groups = browseMode == .albums
+                        ? LibraryGrouping.byAlbum(filteredLocal)
+                        : LibraryGrouping.byArtist(filteredLocal)
+                    Section(browseMode == .albums ? "专辑（\(groups.count)）" : "歌手（\(groups.count)）") {
+                        if groups.isEmpty {
+                            Text("暂无可分组的本地音频")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .listRowBackground(AppTheme.surfaceRow)
+                        } else {
+                            ForEach(groups) { group in
+                                NavigationLink {
+                                    LocalTrackGroupDetailView(group: group)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        ArtworkView(
+                                            url: group.artworkURL,
+                                            seed: group.title,
+                                            cornerRadius: 10,
+                                            icon: browseMode == .albums ? "opticaldisc" : "person.fill",
+                                            iconSize: 16
+                                        )
+                                        .frame(width: 44, height: 44)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(group.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(AppTheme.textPrimary)
+                                                .lineLimit(1)
+                                            Text(group.subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                                .listRowBackground(AppTheme.surfaceRow)
+                            }
+                        }
+                    }
+                } else {
                 Section("已关联文件夹（实时同步）") {
                     if env.localLibraryManager.folders.isEmpty {
                         Text("点击右上角 + 关联「文件」App 或 iCloud Drive 中的音乐文件夹")
@@ -205,6 +269,7 @@ struct LocalLibraryView: View {
                         }
                     }
                 }
+                }
             }
             .scrollContentBackground(.hidden)
             .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
@@ -261,6 +326,17 @@ struct LocalLibraryView: View {
                     } label: {
                         Label("关联音乐文件夹", systemImage: "folder.badge.plus")
                     }
+                    Divider()
+                    Button {
+                        let res = env.localLibraryManager.auditAndCleanSingleTracks()
+                        if res.removedMissing == 0 && res.removedDuplicates == 0 {
+                            feedbackMessage = "检查完成，未发现失效或重复单曲"
+                        } else {
+                            feedbackMessage = "清理完成：失效 \(res.removedMissing) 首，重复 \(res.removedDuplicates) 首"
+                        }
+                    } label: {
+                        Label("清理失效与重复单曲", systemImage: "sparkles")
+                    }
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -277,7 +353,7 @@ struct LocalLibraryView: View {
                             await handleAudioImport(urls)
                         case .folder:
                             await handleFolderImport(urls)
-                        case .pluginScripts, .backupJSON, .lrcFiles:
+                        case .pluginScripts, .backupJSON, .lrcFiles, .m3uFiles:
                             break
                         }
                     }
@@ -445,5 +521,58 @@ private struct LocalFolderBrowserView: View {
         } catch {
             errorMessage = LogRedactor.redact(error.localizedDescription)
         }
+    }
+}
+
+private struct LocalTrackGroupDetailView: View {
+    @Environment(AppEnvironment.self) private var env
+    let group: TrackGroup
+
+    var body: some View {
+        ZStack {
+            PastelMeshBackground(artworkURL: group.artworkURL, artworkOpacity: 0.20)
+            List {
+                if !group.tracks.isEmpty {
+                    Section {
+                        Button {
+                            env.playerService.play(tracks: group.tracks, startIndex: 0)
+                        } label: {
+                            HStack {
+                                Image(systemName: "play.fill")
+                                Text("播放全部（\(group.tracks.count) 首）")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(AppTheme.accentInkForeground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(AppTheme.accentInk, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                    }
+                }
+                Section {
+                    ForEach(group.tracks, id: \.self) { track in
+                        Button {
+                            if let idx = group.tracks.firstIndex(where: { $0.id == track.id && $0.sourceId == track.sourceId }) {
+                                env.playerService.play(tracks: group.tracks, startIndex: idx)
+                            }
+                        } label: {
+                            TrackRowContent(
+                                track: track,
+                                isPlaying: env.playerService.currentTrack?.id == track.id
+                                    && env.playerService.currentTrack?.sourceId == track.sourceId
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(AppTheme.surfaceRow)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
+        }
+        .navigationTitle(group.title)
+        .navigationBarTitleDisplayMode(.large)
     }
 }
