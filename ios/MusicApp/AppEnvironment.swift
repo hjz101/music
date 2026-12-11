@@ -16,6 +16,12 @@ final class AppEnvironment {
     let playerService: AudioPlayerService
 
     static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
+    static let appearanceModeKey = "com.hjz101.music.appearanceMode"
+    var appearanceMode: AppAppearanceMode {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
+        }
+    }
     private var hasBootstrapped = false
 
     init() {
@@ -87,6 +93,8 @@ final class AppEnvironment {
             }
         )
 
+        let savedModeRaw = UserDefaults.standard.string(forKey: Self.appearanceModeKey) ?? AppAppearanceMode.light.rawValue
+        self.appearanceMode = AppAppearanceMode(rawValue: savedModeRaw) ?? .light
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager

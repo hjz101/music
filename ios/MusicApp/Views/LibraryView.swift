@@ -97,12 +97,12 @@ struct LibraryView: View {
             .sheet(isPresented: $showImportPlaylist) {
                 ImportPlaylistSheet()
                     .environment(env)
-                    .preferredColorScheme(.light)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
             }
             .sheet(isPresented: $showAddRemoteSource) {
                 AddRemoteSourceSheet()
                     .environment(env)
-                    .preferredColorScheme(.light)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
             }
         }
     }
@@ -251,7 +251,7 @@ struct LibraryView: View {
                                     .font(.caption.bold())
                                     .foregroundStyle(AppTheme.accentInk)
                                     .frame(width: 32, height: 32)
-                                    .background(Color.black.opacity(0.06), in: Circle())
+                                    .background(AppTheme.surfaceSubtle, in: Circle())
                             }
                             .buttonStyle(.plain)
                         case .paused, .failed:
@@ -276,7 +276,7 @@ struct LibraryView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(AppTheme.textSecondary)
                                 .frame(width: 32, height: 32)
-                                .background(Color.black.opacity(0.05), in: Circle())
+                                .background(AppTheme.surfaceSubtle, in: Circle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -320,7 +320,7 @@ struct LibraryView: View {
                                         .foregroundStyle(AppTheme.textPrimary)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(Color.white.opacity(0.84), in: Capsule())
+                                        .background(AppTheme.surfacePill, in: Capsule())
                                         .padding(8)
                                 }
 
@@ -524,8 +524,8 @@ struct LibraryView: View {
                                 .foregroundStyle(AppTheme.textPrimary)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 9)
-                                .background(Color.white.opacity(0.76), in: Capsule())
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.95), lineWidth: 0.8))
+                                .background(AppTheme.surfacePill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
                         }
                         .buttonStyle(TactileScaleButtonStyle())
                     }
@@ -617,7 +617,7 @@ private struct ConceptCBentoCard: View {
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(AppTheme.accentInk)
                             .frame(width: 28, height: 28)
-                            .background(Color.black.opacity(0.06), in: Circle())
+                            .background(AppTheme.surfaceSubtle, in: Circle())
                     }
                     .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.9))
                     .accessibilityLabel("播放\(title)")
@@ -700,7 +700,7 @@ private struct CollectionTracksView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            .listRowBackground(Color.white.opacity(0.75))
+                            .listRowBackground(AppTheme.surfaceRow)
                             .swipeActions {
                                 Button(kind == .favorites ? "取消收藏" : "删除离线", role: .destructive) {
                                     if kind == .favorites {
@@ -745,7 +745,7 @@ private struct RemoteSourcesListView: View {
                             }
                         }
                     }
-                    .listRowBackground(Color.white.opacity(0.75))
+                    .listRowBackground(AppTheme.surfaceRow)
                 }
             }
             .scrollContentBackground(.hidden)

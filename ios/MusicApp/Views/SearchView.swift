@@ -108,7 +108,7 @@ struct SearchView: View {
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistSheet(track: track)
                     .environment(env)
-                    .preferredColorScheme(.light)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
             }
         }
     }
@@ -156,16 +156,16 @@ struct SearchView: View {
                         } label: {
                             Text(provider.displayName)
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(selected ? Color.white : AppTheme.textSecondary)
+                                .foregroundStyle(selected ? AppTheme.accentInkForeground : AppTheme.textSecondary)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7)
                                 .background(
-                                    selected ? AppTheme.accentInk : Color.white.opacity(0.74),
+                                    selected ? AppTheme.accentInk : AppTheme.surfacePill,
                                     in: Capsule()
                                 )
                                 .overlay(
                                     Capsule().strokeBorder(
-                                        selected ? Color.clear : Color.white.opacity(0.95),
+                                        selected ? Color.clear : AppTheme.borderHairline,
                                         lineWidth: 0.8
                                     )
                                 )
@@ -194,12 +194,12 @@ struct SearchView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(
-                    selected ? Color.white.opacity(0.92) : Color.white.opacity(0.55),
+                    selected ? AppTheme.surfaceRowActive : AppTheme.surfacePill,
                     in: Capsule()
                 )
                 .overlay(
                     Capsule().strokeBorder(
-                        selected ? AppTheme.accentInk.opacity(0.18) : Color.white.opacity(0.85),
+                        selected ? AppTheme.accentInk.opacity(0.24) : AppTheme.borderHairline,
                         lineWidth: 0.8
                     )
                 )
@@ -320,7 +320,7 @@ struct SearchView: View {
                                         .foregroundStyle(AppTheme.textPrimary)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)
-                                        .background(Color.white.opacity(0.84), in: Capsule())
+                                        .background(AppTheme.surfacePill, in: Capsule())
                                         .padding(8)
                                 }
                             }
@@ -418,7 +418,7 @@ struct AddToPlaylistSheet: View {
                                 Label(playlist.name, systemImage: "music.note.list")
                                     .foregroundStyle(AppTheme.textPrimary)
                             }
-                            .listRowBackground(Color.white.opacity(0.75))
+                            .listRowBackground(AppTheme.surfaceRow)
                         }
                     }
                 }

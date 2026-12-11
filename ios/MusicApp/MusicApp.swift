@@ -11,7 +11,7 @@ struct MusicApp: App {
         WindowGroup {
             RootTabView()
                 .environment(env)
-                .preferredColorScheme(.light)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
                 .tint(AppTheme.accentInk)
                 .task {
                     await env.bootstrapIfNeeded()

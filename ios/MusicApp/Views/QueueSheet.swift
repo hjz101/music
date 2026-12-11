@@ -22,7 +22,7 @@ struct QueueSheet: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.white.opacity(player.currentIndex == idx ? 0.92 : 0.72))
+                        .listRowBackground(player.currentIndex == idx ? AppTheme.surfaceRowActive : AppTheme.surfaceRow)
                     }
                     .onDelete { offsets in
                         for idx in offsets.sorted(by: >) {

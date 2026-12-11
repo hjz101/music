@@ -27,7 +27,7 @@ struct RemoteLibraryBrowserView: View {
                     Text(errorMessage)
                         .font(.footnote)
                         .foregroundStyle(AppTheme.accentRose)
-                        .listRowBackground(Color.white.opacity(0.75))
+                        .listRowBackground(AppTheme.surfaceRow)
                 }
 
                 if !tracks.isEmpty {
@@ -62,7 +62,7 @@ struct RemoteLibraryBrowserView: View {
                                 }
                             }
                         }
-                        .listRowBackground(Color.white.opacity(0.75))
+                        .listRowBackground(AppTheme.surfaceRow)
                     case .directory(_, let name, let nextPath):
                         NavigationLink {
                             RemoteLibraryBrowserView(sourceId: sourceId, title: name, path: nextPath)
@@ -70,7 +70,7 @@ struct RemoteLibraryBrowserView: View {
                             Label(name, systemImage: nextPath.hasPrefix("album:") ? "square.stack" : "folder")
                                 .foregroundStyle(AppTheme.textPrimary)
                         }
-                        .listRowBackground(Color.white.opacity(0.75))
+                        .listRowBackground(AppTheme.surfaceRow)
                     case .track(let track):
                         Button {
                             if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
@@ -87,7 +87,7 @@ struct RemoteLibraryBrowserView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.white.opacity(0.75))
+                        .listRowBackground(AppTheme.surfaceRow)
                         .contextMenu {
                             Button {
                                 env.playerService.enqueueNext(track)
@@ -139,7 +139,7 @@ struct RemoteLibraryBrowserView: View {
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistSheet(track: track)
                 .environment(env)
-                .preferredColorScheme(.light)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
         }
     }
 

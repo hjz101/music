@@ -34,6 +34,17 @@ public enum PlaybackStatus: Equatable, Sendable {
     case failed(String)
 }
 
+public enum SleepTimerMode: Equatable, Sendable {
+    case off
+    case countdown(TimeInterval)
+    case endOfTrack
+
+    public var isActive: Bool {
+        if case .off = self { return false }
+        return true
+    }
+}
+
 public struct PlaybackSnapshot: Codable, Equatable, Sendable {
     public let queue: [Track]
     public let currentIndex: Int?
@@ -73,6 +84,8 @@ public final class AudioPlayerService {
     public private(set) var activeQuality: AudioQuality?
     public private(set) var activeResolverId: String?
     public private(set) var lyrics: LyricDocument?
+    public private(set) var sleepTimerMode: SleepTimerMode = .off
+    public private(set) var sleepTimerRemaining: TimeInterval?
 
     public var currentTrack: Track? {
         guard let idx = currentIndex, queue.indices.contains(idx) else { return nil }
@@ -95,6 +108,8 @@ public final class AudioPlayerService {
     private var playbackGeneration: UInt64 = 0
     private var activeLoadTask: Task<Void, Never>?
     private var activeLyricTask: Task<Void, Never>?
+    private var sleepTimerTask: Task<Void, Never>?
+    private var sleepTimerDeadline: Date?
     private var lastLoadedTrackKey: String?
     private var lastPersistedProgressTime: TimeInterval = -10
 
@@ -238,6 +253,52 @@ public final class AudioPlayerService {
         loadAndPlay(index: idx, seekTo: currentTime)
     }
 
+    public func setSleepTimer(_ mode: SleepTimerMode) {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        sleepTimerDeadline = nil
+
+        switch mode {
+        case .off:
+            sleepTimerMode = .off
+            sleepTimerRemaining = nil
+        case .endOfTrack:
+            sleepTimerMode = .endOfTrack
+            sleepTimerRemaining = nil
+        case .countdown(let seconds):
+            guard seconds.isFinite, seconds > 0 else {
+                sleepTimerMode = .off
+                sleepTimerRemaining = nil
+                return
+            }
+            sleepTimerMode = .countdown(seconds)
+            let deadline = Date().addingTimeInterval(seconds)
+            sleepTimerDeadline = deadline
+            sleepTimerRemaining = seconds
+            sleepTimerTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let self else { return }
+                    let remaining = deadline.timeIntervalSinceNow
+                    if remaining <= 0 {
+                        self.sleepTimerTask = nil
+                        self.sleepTimerDeadline = nil
+                        self.sleepTimerMode = .off
+                        self.sleepTimerRemaining = nil
+                        self.pause()
+                        return
+                    }
+                    self.sleepTimerRemaining = remaining
+                    let step = min(1.0, max(0.05, remaining))
+                    try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
+                }
+            }
+        }
+    }
+
+    public func cancelSleepTimer() {
+        setSleepTimer(.off)
+    }
+
     public func restore(snapshot: PlaybackSnapshot) {
         queue = snapshot.queue
         if let idx = snapshot.currentIndex, queue.indices.contains(idx) {
@@ -362,6 +423,13 @@ public final class AudioPlayerService {
 
     private func advance(manual: Bool) {
         guard !queue.isEmpty else { return }
+        if !manual && sleepTimerMode == .endOfTrack {
+            cancelSleepTimer()
+            backend.pause()
+            status = .paused
+            syncNowPlaying()
+            return
+        }
         let cur = currentIndex ?? 0
         switch playMode {
         case .loopOne:

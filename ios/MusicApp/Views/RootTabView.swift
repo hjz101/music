@@ -41,7 +41,7 @@ struct RootTabView: View {
         .fullScreenCover(isPresented: $showNowPlaying) {
             NowPlayingView()
                 .environment(env)
-                .preferredColorScheme(.light)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
                 .tint(AppTheme.accentInk)
         }
     }

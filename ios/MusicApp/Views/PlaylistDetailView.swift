@@ -55,7 +55,7 @@ struct PlaylistDetailView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.white.opacity(0.75))
+                        .listRowBackground(AppTheme.surfaceRow)
                     }
                     .onDelete { offsets in
                         for idx in offsets.sorted(by: >) {

@@ -7,6 +7,7 @@ struct NowPlayingView: View {
 
     @State private var showLyrics = false
     @State private var showQueue = false
+    @State private var showSleepTimer = false
     @State private var isScrubbing = false
     @State private var scrubValue: TimeInterval = 0
     @State private var dismissDragY: CGFloat = 0
@@ -26,17 +27,17 @@ struct NowPlayingView: View {
                 // Top handle & subtle controls
                 ZStack {
                     Capsule()
-                        .fill(Color.black.opacity(0.14))
+                        .fill(AppTheme.surfaceSubtle)
                         .frame(width: 36, height: 4.5)
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Button { dismiss() } label: {
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(AppTheme.textPrimary)
                                 .frame(width: 36, height: 36)
-                                .background(Color.white.opacity(0.65), in: Circle())
-                                .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 0.8))
+                                .background(AppTheme.surfacePill, in: Circle())
+                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("收起播放页")
@@ -49,8 +50,34 @@ struct NowPlayingView: View {
                                 .foregroundStyle(AppTheme.textSecondary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(Color.white.opacity(0.55), in: Capsule())
+                                .background(AppTheme.surfacePill, in: Capsule())
                         }
+
+                        Button {
+                            showSleepTimer = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: player.sleepTimerMode.isActive ? "moon.zzz.fill" : "moon.zzz")
+                                    .font(.system(size: 13, weight: .semibold))
+                                if let badge = sleepTimerBadge(player: player) {
+                                    Text(badge)
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                }
+                            }
+                            .foregroundStyle(player.sleepTimerMode.isActive ? AppTheme.accentPrimary : AppTheme.textSecondary)
+                            .padding(.horizontal, player.sleepTimerMode.isActive ? 9 : 0)
+                            .frame(minWidth: 36, minHeight: 36)
+                            .background(AppTheme.surfacePill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("定时关闭")
+
+                        AirPlayRoutePickerView(tintColor: UIColor(AppTheme.textSecondary))
+                            .frame(width: 36, height: 36)
+                            .background(AppTheme.surfacePill, in: Circle())
+                            .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                            .accessibilityLabel("AirPlay 音频输出")
                     }
                 }
                 .padding(.horizontal, 22)
@@ -134,8 +161,8 @@ struct NowPlayingView: View {
                             .foregroundStyle(AppTheme.textSecondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.66), in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.9), lineWidth: 0.7))
+                            .background(AppTheme.surfacePill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                         }
                         .accessibilityLabel("切换音质")
 
@@ -151,8 +178,8 @@ struct NowPlayingView: View {
                                     .font(.system(size: 17, weight: .semibold))
                                     .foregroundStyle(isFav ? AppTheme.accentRose : AppTheme.textSecondary)
                                     .frame(width: 36, height: 36)
-                                    .background(Color.white.opacity(0.65), in: Circle())
-                                    .overlay(Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 0.7))
+                                    .background(AppTheme.surfacePill, in: Circle())
+                                    .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏")
@@ -232,11 +259,11 @@ struct NowPlayingView: View {
                                 .shadow(color: AppTheme.accentInk.opacity(0.26), radius: 14, y: 6)
                             if player.status == .loading {
                                 ProgressView()
-                                    .tint(.white)
+                                    .tint(AppTheme.accentInkForeground)
                             } else {
                                 Image(systemName: player.status == .playing ? "pause.fill" : "play.fill")
                                     .font(.system(size: 24, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(AppTheme.accentInkForeground)
                                     .offset(x: player.status == .playing ? 0 : 2)
                             }
                         }
@@ -298,7 +325,24 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showQueue) {
             QueueSheet()
                 .environment(env)
-                .preferredColorScheme(.light)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showSleepTimer) {
+            SleepTimerSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+    }
+
+    private func sleepTimerBadge(player: AudioPlayerService) -> String? {
+        switch player.sleepTimerMode {
+        case .off:
+            return nil
+        case .endOfTrack:
+            return "本曲"
+        case .countdown:
+            let secs = max(0, Int(ceil(player.sleepTimerRemaining ?? 0)))
+            return String(format: "%d:%02d", secs / 60, secs % 60)
         }
     }
 
@@ -368,7 +412,7 @@ struct NowPlayingView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(AppTheme.accentSecondary)
                 .frame(width: 36, height: 36)
-                .background(Color.white.opacity(0.65), in: Circle())
+                .background(AppTheme.surfacePill, in: Circle())
         } else if let status = env.downloadManager.taskStatus(for: track) {
             switch status {
             case .queued, .downloading:
@@ -378,7 +422,7 @@ struct NowPlayingView: View {
                     ProgressView()
                         .tint(AppTheme.accentSecondary)
                         .frame(width: 36, height: 36)
-                        .background(Color.white.opacity(0.65), in: Circle())
+                        .background(AppTheme.surfacePill, in: Circle())
                 }
                 .buttonStyle(.plain)
             case .paused, .failed:
@@ -389,7 +433,7 @@ struct NowPlayingView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.orange)
                         .frame(width: 36, height: 36)
-                        .background(Color.white.opacity(0.65), in: Circle())
+                        .background(AppTheme.surfacePill, in: Circle())
                 }
                 .buttonStyle(.plain)
             case .completed:
@@ -397,7 +441,7 @@ struct NowPlayingView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(AppTheme.accentSecondary)
                     .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.65), in: Circle())
+                    .background(AppTheme.surfacePill, in: Circle())
             }
         } else {
             Button {
@@ -410,8 +454,8 @@ struct NowPlayingView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(AppTheme.textSecondary)
                     .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.65), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 0.7))
+                    .background(AppTheme.surfacePill, in: Circle())
+                    .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("离线下载")

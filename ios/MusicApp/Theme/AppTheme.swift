@@ -1,18 +1,92 @@
 import MusicCore
 import SwiftUI
+import UIKit
+
+enum AppAppearanceMode: String, CaseIterable, Identifiable {
+    case light
+    case dark
+    case system
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .light: return "雾白"
+        case .dark: return "暗夜"
+        case .system: return "跟随系统"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .light: return .light
+        case .dark: return .dark
+        case .system: return nil
+        }
+    }
+}
 
 enum AppTheme {
-    // Pearl-white airy canvas
-    static let canvasTop = Color(red: 0.97, green: 0.975, blue: 0.99)
-    static let canvasBottom = Color(red: 0.945, green: 0.955, blue: 0.98)
+    private static func adaptive(light: UIColor, dark: UIColor) -> Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? dark : light
+        })
+    }
 
-    // Ink typography tokens (high WCAG contrast on light frosted glass)
-    static let textPrimary = Color(red: 0.11, green: 0.12, blue: 0.16)
-    static let textSecondary = Color(red: 0.40, green: 0.43, blue: 0.50)
-    static let textTertiary = Color(red: 0.58, green: 0.61, blue: 0.68)
+    // Canvas colors (Light: pearl-white Concept C; Dark: obsidian Aurora Glass)
+    static let canvasTop = adaptive(
+        light: UIColor(red: 0.97, green: 0.975, blue: 0.99, alpha: 1),
+        dark: UIColor(red: 0.055, green: 0.06, blue: 0.10, alpha: 1)
+    )
+    static let canvasBottom = adaptive(
+        light: UIColor(red: 0.945, green: 0.955, blue: 0.98, alpha: 1),
+        dark: UIColor(red: 0.03, green: 0.035, blue: 0.065, alpha: 1)
+    )
 
-    // Pastel & refined accent tokens matching Concept C
-    static let accentInk = Color(red: 0.16, green: 0.17, blue: 0.21)        // Crisp dark play button & active ink
+    // Typography ink tokens
+    static let textPrimary = adaptive(
+        light: UIColor(red: 0.11, green: 0.12, blue: 0.16, alpha: 1),
+        dark: UIColor(red: 0.95, green: 0.96, blue: 0.99, alpha: 1)
+    )
+    static let textSecondary = adaptive(
+        light: UIColor(red: 0.40, green: 0.43, blue: 0.50, alpha: 1),
+        dark: UIColor(red: 0.68, green: 0.72, blue: 0.80, alpha: 1)
+    )
+    static let textTertiary = adaptive(
+        light: UIColor(red: 0.58, green: 0.61, blue: 0.68, alpha: 1),
+        dark: UIColor(red: 0.48, green: 0.52, blue: 0.60, alpha: 1)
+    )
+
+    // Accent & adaptive interactive surface tokens
+    static let accentInk = adaptive(
+        light: UIColor(red: 0.16, green: 0.17, blue: 0.21, alpha: 1),
+        dark: UIColor(red: 0.94, green: 0.95, blue: 0.99, alpha: 1)
+    )
+    static let accentInkForeground = adaptive(
+        light: UIColor.white,
+        dark: UIColor(red: 0.08, green: 0.09, blue: 0.14, alpha: 1)
+    )
+    static let surfacePill = adaptive(
+        light: UIColor.white.withAlphaComponent(0.72),
+        dark: UIColor.white.withAlphaComponent(0.12)
+    )
+    static let surfaceRow = adaptive(
+        light: UIColor.white.withAlphaComponent(0.75),
+        dark: UIColor.white.withAlphaComponent(0.08)
+    )
+    static let surfaceRowActive = adaptive(
+        light: UIColor.white.withAlphaComponent(0.92),
+        dark: UIColor.white.withAlphaComponent(0.15)
+    )
+    static let surfaceSubtle = adaptive(
+        light: UIColor.black.withAlphaComponent(0.06),
+        dark: UIColor.white.withAlphaComponent(0.10)
+    )
+    static let borderHairline = adaptive(
+        light: UIColor.white.withAlphaComponent(0.90),
+        dark: UIColor.white.withAlphaComponent(0.18)
+    )
+
     static let accentPrimary = Color(red: 0.45, green: 0.48, blue: 0.96)    // Soft Periwinkle Indigo
     static let accentSecondary = Color(red: 0.25, green: 0.63, blue: 0.98)  // Airy Sky Blue
     static let accentRose = Color(red: 0.98, green: 0.37, blue: 0.50)       // Soft Coral Rose
@@ -50,12 +124,18 @@ enum AppTheme {
     )
 
     static let cardBorderGradient = LinearGradient(
-        colors: [Color.white.opacity(0.95), Color.white.opacity(0.42)],
+        colors: [
+            adaptive(light: UIColor.white.withAlphaComponent(0.95), dark: UIColor.white.withAlphaComponent(0.22)),
+            adaptive(light: UIColor.white.withAlphaComponent(0.42), dark: UIColor.white.withAlphaComponent(0.06))
+        ],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
 
-    static let softShadow = Color(red: 0.38, green: 0.45, blue: 0.62).opacity(0.11)
+    static let softShadow = adaptive(
+        light: UIColor(red: 0.38, green: 0.45, blue: 0.62, alpha: 0.11),
+        dark: UIColor.black.withAlphaComponent(0.36)
+    )
 
     static func deterministicGradient(seed: String) -> LinearGradient {
         let palettes: [[Color]] = [
@@ -101,13 +181,15 @@ struct TactileScaleButtonStyle: ButtonStyle {
     }
 }
 
-/// High-key airy pearl canvas with dreamy pastel peach, sky, and lavender mesh gradients + optional soft album cover wash.
+/// Adaptive liquid-glass canvas: Concept C airy pastel pearl in Light Mode, Aurora obsidian in Dark Mode.
 struct PastelMeshBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
     var artworkURL: URL? = nil
     var artworkOpacity: Double = 0.26
     var isNowPlaying: Bool = false
 
     var body: some View {
+        let isDark = colorScheme == .dark
         ZStack {
             LinearGradient(
                 colors: [AppTheme.canvasTop, AppTheme.canvasBottom],
@@ -117,25 +199,34 @@ struct PastelMeshBackground: View {
 
             GeometryReader { geo in
                 ZStack {
-                    // Warm pastel peach top-left wash (bleeds softly through frosted cards)
                     Circle()
-                        .fill(Color(red: 1.0, green: 0.74, blue: 0.66).opacity(isNowPlaying ? 0.52 : 0.48))
+                        .fill(
+                            isDark
+                                ? Color(red: 0.42, green: 0.36, blue: 0.95).opacity(isNowPlaying ? 0.34 : 0.26)
+                                : Color(red: 1.0, green: 0.74, blue: 0.66).opacity(isNowPlaying ? 0.52 : 0.48)
+                        )
                         .frame(width: geo.size.width * 0.96, height: geo.size.width * 0.96)
-                        .blur(radius: 78)
+                        .blur(radius: 82)
                         .offset(x: -geo.size.width * 0.26, y: -geo.size.height * 0.14)
 
-                    // Airy sky blue top-right wash
                     Circle()
-                        .fill(Color(red: 0.62, green: 0.84, blue: 1.0).opacity(isNowPlaying ? 0.56 : 0.52))
+                        .fill(
+                            isDark
+                                ? Color(red: 0.14, green: 0.55, blue: 0.92).opacity(isNowPlaying ? 0.32 : 0.24)
+                                : Color(red: 0.62, green: 0.84, blue: 1.0).opacity(isNowPlaying ? 0.56 : 0.52)
+                        )
                         .frame(width: geo.size.width * 0.92, height: geo.size.width * 0.92)
-                        .blur(radius: 78)
+                        .blur(radius: 82)
                         .offset(x: geo.size.width * 0.34, y: -geo.size.height * 0.04)
 
-                    // Delicate lavender mid wash
                     Circle()
-                        .fill(Color(red: 0.80, green: 0.73, blue: 1.0).opacity(isNowPlaying ? 0.44 : 0.34))
+                        .fill(
+                            isDark
+                                ? Color(red: 0.74, green: 0.28, blue: 0.62).opacity(isNowPlaying ? 0.24 : 0.18)
+                                : Color(red: 0.80, green: 0.73, blue: 1.0).opacity(isNowPlaying ? 0.44 : 0.34)
+                        )
                         .frame(width: geo.size.width * 0.84, height: geo.size.width * 0.84)
-                        .blur(radius: 88)
+                        .blur(radius: 90)
                         .offset(x: -geo.size.width * 0.08, y: geo.size.height * 0.22)
                 }
             }
@@ -148,18 +239,22 @@ struct PastelMeshBackground: View {
                             .scaledToFill()
                             .blur(radius: isNowPlaying ? 74 : 64)
                             .saturation(1.28)
-                            .opacity(artworkOpacity)
+                            .opacity(isDark ? artworkOpacity * 0.65 : artworkOpacity)
                     }
                 }
                 .allowsHitTesting(false)
             }
 
-            // Light airy pearl veil that preserves pastel bleed-through while keeping ink crisp
             LinearGradient(
-                colors: [
-                    Color.white.opacity(isNowPlaying ? 0.26 : 0.18),
-                    Color.white.opacity(isNowPlaying ? 0.48 : 0.52)
-                ],
+                colors: isDark
+                    ? [
+                        Color.black.opacity(isNowPlaying ? 0.30 : 0.24),
+                        Color.black.opacity(isNowPlaying ? 0.58 : 0.52)
+                    ]
+                    : [
+                        Color.white.opacity(isNowPlaying ? 0.26 : 0.18),
+                        Color.white.opacity(isNowPlaying ? 0.48 : 0.52)
+                    ],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -169,22 +264,24 @@ struct PastelMeshBackground: View {
 }
 
 struct GlassCardModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = 22
     var fillOpacity: Double = 0.56
     var tint: Color = .clear
 
     func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
         content
             .background {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(.ultraThinMaterial)
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(Color.white.opacity(fillOpacity))
+                            .fill(isDark ? Color.white.opacity(0.06) : Color.white.opacity(fillOpacity))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(tint.opacity(0.055))
+                            .fill(tint.opacity(isDark ? 0.09 : 0.055))
                     )
             }
             .overlay {
@@ -224,7 +321,7 @@ struct ArtworkView: View {
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6)
+                        .strokeBorder(AppTheme.borderHairline.opacity(0.6), lineWidth: 0.6)
                 }
         }
     }
@@ -274,8 +371,8 @@ struct GlassSectionHeader: View {
                         .foregroundStyle(AppTheme.accentPrimary)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.75), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.9), lineWidth: 0.7))
+                        .background(AppTheme.surfacePill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                         .shadow(color: AppTheme.softShadow, radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
@@ -294,12 +391,12 @@ struct GlassBadge: View {
             .foregroundStyle(tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
-            .background(tint.opacity(0.12), in: Capsule())
-            .overlay(Capsule().strokeBorder(tint.opacity(0.22), lineWidth: 0.5))
+            .background(tint.opacity(0.14), in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.26), lineWidth: 0.5))
     }
 }
 
-/// Minimalist pastel glass scrubber matching Concept C's ultra-clean light bar.
+/// Minimalist adaptive glass scrubber.
 struct GlassScrubber: View {
     @Binding var value: TimeInterval
     let range: ClosedRange<TimeInterval>
@@ -319,18 +416,18 @@ struct GlassScrubber: View {
             let knobSize: CGFloat = isDragging ? 15 : 10
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.black.opacity(0.09))
+                    .fill(AppTheme.surfaceSubtle)
                     .frame(height: trackHeight)
 
                 Capsule()
-                    .fill(AppTheme.accentInk.opacity(0.65))
+                    .fill(AppTheme.accentInk.opacity(0.72))
                     .frame(width: max(trackHeight, width * progress), height: trackHeight)
 
                 Circle()
-                    .fill(Color.white)
+                    .fill(AppTheme.accentInkForeground)
                     .frame(width: knobSize, height: knobSize)
-                    .overlay(Circle().strokeBorder(AppTheme.accentInk.opacity(0.25), lineWidth: 0.8))
-                    .shadow(color: Color.black.opacity(0.16), radius: 4, y: 1)
+                    .overlay(Circle().strokeBorder(AppTheme.accentInk.opacity(0.32), lineWidth: 0.8))
+                    .shadow(color: AppTheme.softShadow, radius: 4, y: 1)
                     .offset(x: max(0, min(width - knobSize, width * progress - knobSize / 2)))
             }
             .frame(maxHeight: .infinity)
@@ -383,7 +480,7 @@ struct TrackRowContent: View {
 
                 if isPlaying {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Color.white.opacity(0.76))
+                        .fill(AppTheme.surfaceRowActive)
                         .frame(width: 48, height: 48)
                     Image(systemName: "waveform")
                         .font(.subheadline.bold())

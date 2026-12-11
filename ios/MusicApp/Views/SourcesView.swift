@@ -193,12 +193,12 @@ struct SourcesView: View {
             .sheet(item: $selectedPluginForConfig) { plugin in
                 PluginConfigSheet(plugin: plugin)
                     .environment(env)
-                    .preferredColorScheme(.light)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
             }
             .sheet(isPresented: $showAddRemoteSource) {
                 AddRemoteSourceSheet()
                     .environment(env)
-                    .preferredColorScheme(.light)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
             }
             .onAppear {
                 cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
@@ -299,6 +299,33 @@ struct SourcesView: View {
             .tint(AppTheme.accentPrimary)
             .padding(14)
             .glassCard(cornerRadius: 20)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("界面主题")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("雾白玻璃 / 暗夜极光 / 跟随系统")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                Spacer()
+                Picker(
+                    "主题",
+                    selection: Binding(
+                        get: { env.appearanceMode },
+                        set: { env.appearanceMode = $0 }
+                    )
+                ) {
+                    ForEach(AppAppearanceMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 196)
+            }
+            .padding(14)
+            .glassCard(cornerRadius: 20)
         }
     }
 
@@ -342,7 +369,7 @@ struct SourcesView: View {
                             .font(.caption2.bold())
                             .foregroundStyle(idx > 0 ? AppTheme.textPrimary : AppTheme.textTertiary)
                             .frame(width: 26, height: 26)
-                            .background(Color.black.opacity(0.05), in: Circle())
+                            .background(AppTheme.surfaceSubtle, in: Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(idx == 0)
@@ -354,7 +381,7 @@ struct SourcesView: View {
                             .font(.caption2.bold())
                             .foregroundStyle(idx < resolverTotal - 1 ? AppTheme.textPrimary : AppTheme.textTertiary)
                             .frame(width: 26, height: 26)
-                            .background(Color.black.opacity(0.05), in: Circle())
+                            .background(AppTheme.surfaceSubtle, in: Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(idx >= resolverTotal - 1)
@@ -368,7 +395,7 @@ struct SourcesView: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.textSecondary)
                     .frame(width: 34, height: 34)
-                    .background(Color.black.opacity(0.05), in: Circle())
+                    .background(AppTheme.surfaceSubtle, in: Circle())
             }
             .buttonStyle(.plain)
 

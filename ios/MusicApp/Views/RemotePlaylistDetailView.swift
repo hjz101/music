@@ -69,13 +69,13 @@ struct RemotePlaylistDetailView: View {
                                     .foregroundStyle(AppTheme.textPrimary)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 9)
-                                    .background(Color.black.opacity(0.06), in: Capsule())
+                                    .background(AppTheme.surfaceSubtle, in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
-                .listRowBackground(Color.white.opacity(0.75))
+                .listRowBackground(AppTheme.surfaceRow)
 
                 if let errorMessage {
                     Section {
@@ -83,7 +83,7 @@ struct RemotePlaylistDetailView: View {
                             .font(.footnote)
                             .foregroundStyle(AppTheme.accentRose)
                     }
-                    .listRowBackground(Color.white.opacity(0.75))
+                    .listRowBackground(AppTheme.surfaceRow)
                 }
 
                 Section("歌曲列表（\(tracks.count)）") {
@@ -99,7 +99,7 @@ struct RemotePlaylistDetailView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Color.white.opacity(0.75))
+                        .listRowBackground(AppTheme.surfaceRow)
                         .contextMenu {
                             Button {
                                 env.playerService.enqueueNext(track)
@@ -134,7 +134,7 @@ struct RemotePlaylistDetailView: View {
                                 Spacer()
                             }
                         }
-                        .listRowBackground(Color.white.opacity(0.75))
+                        .listRowBackground(AppTheme.surfaceRow)
                     }
                 }
             }

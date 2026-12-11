@@ -79,7 +79,7 @@ struct MiniPlayerBar: View {
                 // Hairline progress bar
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Color.black.opacity(0.05)
+                        AppTheme.surfaceSubtle
                         AppTheme.accentInk.opacity(0.42)
                             .frame(width: geo.size.width * progressRatio)
                     }
@@ -91,13 +91,13 @@ struct MiniPlayerBar: View {
             .background {
                 Capsule()
                     .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(Color.white.opacity(0.64)))
+                    .overlay(Capsule().fill(AppTheme.surfacePill))
             }
             .overlay {
                 Capsule()
                     .strokeBorder(AppTheme.cardBorderGradient, lineWidth: 1.0)
             }
-            .shadow(color: Color(red: 0.32, green: 0.38, blue: 0.52).opacity(0.16), radius: 18, y: 8)
+            .shadow(color: AppTheme.softShadow, radius: 18, y: 8)
             .contentShape(Capsule())
             .onTapGesture(perform: onTap)
         }
