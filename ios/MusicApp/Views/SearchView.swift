@@ -126,6 +126,12 @@ struct SearchView: View {
             .onSubmit(of: .search) {
                 startSearch(reset: true)
             }
+            .onAppear {
+                consumePendingSearchQuery()
+            }
+            .onChange(of: env.pendingSearchQuery) { _, _ in
+                consumePendingSearchQuery()
+            }
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistSheet(track: track)
                     .environment(env)
@@ -282,7 +288,7 @@ struct SearchView: View {
                             Label("下一首播放", systemImage: "text.insert")
                         }
                         Button {
-                            env.libraryStore.toggleFavorite(track)
+                            env.toggleFavorite(track)
                         } label: {
                             Label(
                                 env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏",
@@ -674,6 +680,16 @@ struct SearchView: View {
             }
         }
         return out
+    }
+
+    private func consumePendingSearchQuery() {
+        guard let pending = env.pendingSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !pending.isEmpty else { return }
+        env.pendingSearchQuery = nil
+        query = pending
+        if !providers.isEmpty {
+            startSearch(reset: true)
+        }
     }
 }
 

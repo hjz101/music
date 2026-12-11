@@ -41,6 +41,8 @@ final class AppEnvironment {
 
     var selectedTab: Int = 0
     var activeCover: ActiveFullScreenCover?
+    var shareImportBanner: String?
+    var pendingSearchQuery: String?
     private var pendingCover: ActiveFullScreenCover?
     private var isRootViewMounted: Bool = false
 
@@ -386,8 +388,8 @@ final class AppEnvironment {
         self.playerService.isTrackFavoriteProvider = { [weak libStore] track in
             libStore?.isFavorite(track) ?? false
         }
-        self.playerService.onToggleTrackFavorite = { [weak libStore] track in
-            libStore?.toggleFavorite(track)
+        self.playerService.onToggleTrackFavorite = { [weak self] track in
+            self?.toggleFavorite(track)
         }
         self.playerService.lyricCacheStore = lrcCache
         self.playerService.longAudioBookmarkStore = longAudioStore
@@ -460,8 +462,82 @@ final class AppEnvironment {
         return updated
     }
 
+    func toggleFavorite(_ track: Track) {
+        libraryStore.toggleFavorite(track)
+        let isNowFav = libraryStore.isFavorite(track)
+        guard track.sourceKind == .opensubsonic,
+              let provider = remoteLibraryManager.openSubsonicProvider(forSourceId: track.sourceId) else {
+            return
+        }
+        Task {
+            do {
+                if isNowFav {
+                    try await provider.star(songId: track.id)
+                } else {
+                    try await provider.unstar(songId: track.id)
+                }
+            } catch {
+                // Non-blocking: local favorite remains intact even if server is offline.
+            }
+        }
+    }
+
+    func syncOpenSubsonicStarred(sourceId: String) async throws -> (pulled: Int, pushed: Int) {
+        guard let provider = remoteLibraryManager.openSubsonicProvider(forSourceId: sourceId) else {
+            throw OpenSubsonicError.invalidResponse("未找到 OpenSubsonic 源")
+        }
+        let remoteStarred = try await provider.fetchStarredTracks()
+        let remoteIds = Set(remoteStarred.map(\.id))
+
+        var pulled = 0
+        for track in remoteStarred where !libraryStore.isFavorite(track) {
+            libraryStore.toggleFavorite(track)
+            pulled += 1
+        }
+
+        let localOpenSubsonicFavs = libraryStore.favorites.filter {
+            $0.sourceKind == .opensubsonic && $0.sourceId == sourceId && !remoteIds.contains($0.id)
+        }
+        var pushed = 0
+        for track in localOpenSubsonicFavs {
+            try await provider.star(songId: track.id)
+            pushed += 1
+        }
+        return (pulled, pushed)
+    }
+
+    func pushPlaylistToOpenSubsonic(_ playlist: UserPlaylistRecord, sourceId: String) async throws -> Int {
+        guard let provider = remoteLibraryManager.openSubsonicProvider(forSourceId: sourceId) else {
+            throw OpenSubsonicError.invalidResponse("未找到 OpenSubsonic 源")
+        }
+        let matchingIds = playlist.decodedTracks()
+            .filter { $0.sourceKind == .opensubsonic && $0.sourceId == sourceId }
+            .map(\.id)
+        guard !matchingIds.isEmpty else { return 0 }
+
+        let existingPage = try await provider.searchSheets(query: "", page: 1)
+        if let existing = existingPage.playlists.first(where: { $0.title == playlist.name }) {
+            let detail = try await provider.fetchPlaylistDetail(sheet: existing, page: 1)
+            let remoteExistingIds = Set(detail.tracks.map(\.id))
+            let missingIds = matchingIds.filter { !remoteExistingIds.contains($0) }
+            if !missingIds.isEmpty {
+                try await provider.updateRemotePlaylist(playlistId: existing.id, songIdsToAdd: missingIds)
+            }
+            return missingIds.count
+        } else {
+            _ = try await provider.createRemotePlaylist(name: playlist.name, songIds: matchingIds)
+            return matchingIds.count
+        }
+    }
+
     func handleDeepLink(_ url: URL) async {
         guard let action = WidgetDeepLink.parse(url) else { return }
+        if action == .shareImport {
+            await bootstrapIfNeeded()
+            let directURL = WidgetDeepLink.extractSharedURL(from: url)
+            await drainSharedImportInbox(directURL: directURL)
+            return
+        }
         await handleWidgetAction(action)
     }
 
@@ -516,6 +592,8 @@ final class AppEnvironment {
             await playerService.waitUntilLoadSettles()
         case .openDrivingMode:
             break
+        case .shareImport:
+            await drainSharedImportInbox(directURL: nil)
         }
         liveActivityCoordinator.sync(from: playerService, force: true)
         refreshHomeQuickActions()
@@ -551,6 +629,9 @@ final class AppEnvironment {
         if isForegroundActive {
             applyDownloadNetworkPolicy()
             pomodoroManager.tick()
+            Task { @MainActor [weak self] in
+                await self?.drainSharedImportInbox(directURL: nil)
+            }
         } else if isBackground {
             downloadManager.pauseAll()
             if wifiTransferServer.isRunning {
@@ -780,6 +861,115 @@ final class AppEnvironment {
         }
         bootstrapTask = task
         await task.value
+    }
+
+    /// Drains files and URLs staged by MusicShareExtension via App Group container or direct deep-link fallback.
+    func drainSharedImportInbox(directURL: URL?) async {
+        var items = SharedImportInbox.drainPendingItems()
+        if let directURL {
+            items.append(SharedImportItem(kind: .url, urlString: directURL.absoluteString))
+        }
+        guard !items.isEmpty else { return }
+
+        var importedPlugins = 0
+        var importedAudio = 0
+        var importedLyrics = 0
+        var lastError: String?
+        var routedSearchText: String?
+
+        for item in items {
+            switch item.kind {
+            case .pluginScript:
+                if let fileURL = SharedImportInbox.resolveFileURL(for: item) {
+                    do {
+                        let code = try String(contentsOf: fileURL, encoding: .utf8)
+                        _ = try await pluginManager.importPlugin(code: code, sourceURL: nil)
+                        importedPlugins += 1
+                    } catch {
+                        lastError = LogRedactor.redact(error.localizedDescription)
+                    }
+                    SharedImportInbox.cleanupStagedFile(for: item)
+                }
+
+            case .audioFile:
+                if let fileURL = SharedImportInbox.resolveFileURL(for: item) {
+                    do {
+                        let copiedURL = try copySharedAudioToManagedDirectory(from: fileURL, fileName: item.originalFileName ?? fileURL.lastPathComponent)
+                        _ = try await localLibraryManager.importFile(url: copiedURL)
+                        importedAudio += 1
+                    } catch {
+                        lastError = LogRedactor.redact(error.localizedDescription)
+                    }
+                    SharedImportInbox.cleanupStagedFile(for: item)
+                }
+
+            case .lyricFile:
+                if let fileURL = SharedImportInbox.resolveFileURL(for: item) {
+                    if let current = playerService.currentTrack {
+                        do {
+                            _ = try lyricOverrideStore.saveLyric(fromFileURL: fileURL, for: current)
+                            playerService.reloadCurrentLyrics()
+                            importedLyrics += 1
+                        } catch {
+                            lastError = LogRedactor.redact(error.localizedDescription)
+                        }
+                    } else {
+                        lastError = "请先播放目标歌曲后再分享导入 .lrc 歌词"
+                    }
+                    SharedImportInbox.cleanupStagedFile(for: item)
+                }
+
+            case .url:
+                guard let urlStr = item.urlString, let url = URL(string: urlStr), SharedImportInbox.isSafeHTTPURL(url) else { continue }
+                if url.pathExtension.lowercased() == "js" || url.pathExtension.lowercased() == "json" {
+                    do {
+                        let records = try await pluginManager.importFromURL(url)
+                        importedPlugins += records.count
+                        selectedTab = 3
+                    } catch {
+                        lastError = LogRedactor.redact(error.localizedDescription)
+                    }
+                } else {
+                    let cleanText = item.sharedText?
+                        .replacingOccurrences(of: urlStr, with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    routedSearchText = (cleanText?.isEmpty == false) ? cleanText : urlStr
+                }
+            }
+        }
+
+        var parts: [String] = []
+        if importedPlugins > 0 { parts.append("导入 \(importedPlugins) 个音源插件") }
+        if importedAudio > 0 { parts.append("导入 \(importedAudio) 首本地音频") }
+        if importedLyrics > 0 { parts.append("应用 \(importedLyrics) 份歌词到当前歌曲") }
+        if let routedSearchText {
+            pendingSearchQuery = routedSearchText
+            openSearchTab()
+            parts.append("已填入分享链接/曲目到搜索页")
+        }
+        if !parts.isEmpty {
+            shareImportBanner = "系统分享：" + parts.joined(separator: "、")
+        } else if let lastError {
+            shareImportBanner = "分享导入失败：\(lastError)"
+        }
+    }
+
+    private func copySharedAudioToManagedDirectory(from sourceURL: URL, fileName: String) throws -> URL {
+        guard let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw LocalLibraryError.fileUnavailable
+        }
+        let token = String(UUID().uuidString.prefix(8)).lowercased()
+        let safeName = SharedImportInbox.sanitizeFileName(fileName, fallbackExt: sourceURL.pathExtension.lowercased())
+        let destDir = supportDir
+            .appendingPathComponent("ShareImports", isDirectory: true)
+            .appendingPathComponent(token, isDirectory: true)
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let destURL = destDir.appendingPathComponent(safeName)
+        if FileManager.default.fileExists(atPath: destURL.path) {
+            try FileManager.default.removeItem(at: destURL)
+        }
+        try FileManager.default.copyItem(at: sourceURL, to: destURL)
+        return destURL
     }
 
     /// Re-resolves persisted local track artwork URLs & metadata after app container UUID changes on iOS updates.

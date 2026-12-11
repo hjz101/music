@@ -556,7 +556,7 @@ public final class LocalLibraryManager {
               let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
-        for folderName in ["WiFiImports", "TranscodedAAC"] {
+        for folderName in ["WiFiImports", "TranscodedAAC", "ShareImports"] {
             let root = supportDir.appendingPathComponent(folderName, isDirectory: true).standardizedFileURL.path
             let prefix = root.hasSuffix("/") ? root : root + "/"
             if resolved.path.hasPrefix(prefix) {
@@ -569,7 +569,9 @@ public final class LocalLibraryManager {
     private static func cleanupManagedWiFiImport(fileURL: URL) {
         try? FileManager.default.removeItem(at: fileURL)
         let parent = fileURL.deletingLastPathComponent()
-        if parent.lastPathComponent != "WiFiImports" && parent.lastPathComponent != "TranscodedAAC",
+        if parent.lastPathComponent != "WiFiImports"
+            && parent.lastPathComponent != "TranscodedAAC"
+            && parent.lastPathComponent != "ShareImports",
            let contents = try? FileManager.default.contentsOfDirectory(atPath: parent.path),
            contents.isEmpty {
             try? FileManager.default.removeItem(at: parent)

@@ -83,7 +83,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     public var onPlaybackFailed: (@MainActor (String) -> Void)?
     public var onRemoteCommand: (@MainActor (RemotePlaybackCommand) -> Void)?
 
-    private let player = AVPlayer()
+    private let player = AVQueuePlayer()
+    private weak var activeItem: AVPlayerItem?
     private let streamCacheManager: StreamCacheManager?
     private let equalizerController = EqualizerTapController()
     private var equalizerAttachTask: Task<Void, Never>?
@@ -100,6 +101,10 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         let warmupTask: Task<Void, Never>?
     }
     private var preloadedEntry: PreloadedItemEntry?
+    public var isNextItemEnqueuedForGapless: Bool {
+        guard let item = preloadedEntry?.item else { return false }
+        return player.items().contains { $0 === item }
+    }
     private nonisolated(unsafe) var timeObserver: Any?
     private var itemStatusObservation: NSKeyValueObservation?
     private nonisolated(unsafe) var endObserver: NSObjectProtocol?
@@ -121,6 +126,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     public init(streamCacheManager: StreamCacheManager? = nil) {
         self.streamCacheManager = streamCacheManager
+        player.actionAtItemEnd = .advance
         configureAudioSession()
         configureRemoteCommands()
         installTimeObserver()
@@ -156,10 +162,25 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         clearPreload()
         let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: false)
         built.item.preferredForwardBufferDuration = 10
+        if let current = activeItem, player.canInsert(built.item, after: current) {
+            player.insert(built.item, after: current)
+        }
         let asset = built.item.asset
-        // Pre-warm asset container metadata and tracks so AVFoundation opens the connection before track switch.
-        let warmupTask = Task(priority: .utility) {
+        let eqController = equalizerController
+        let preloadedItem = built.item
+        // Pre-warm asset container metadata, tracks, and DSP audioMix so AVQueuePlayer transitions sample-accurately.
+        let warmupTask = Task(priority: .utility) { [weak self, weak preloadedItem] in
             _ = try? await asset.load(.isPlayable, .duration, .tracks)
+            guard !Task.isCancelled, eqController.needsAudioTap else { return }
+            let mix = await eqController.makeAudioMix(for: asset)
+            await MainActor.run { [weak self, weak preloadedItem] in
+                guard !Task.isCancelled,
+                      let self,
+                      let preloadedItem,
+                      self.preloadedEntry?.item === preloadedItem,
+                      self.equalizerController.needsAudioTap else { return }
+                preloadedItem.audioMix = mix
+            }
         }
         preloadedEntry = PreloadedItemEntry(
             url: source.url,
@@ -172,8 +193,13 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     }
 
     public func clearPreload() {
-        preloadedEntry?.warmupTask?.cancel()
-        preloadedEntry?.loaderDelegate?.invalidate()
+        if let entry = preloadedEntry {
+            entry.warmupTask?.cancel()
+            entry.loaderDelegate?.invalidate()
+            if entry.item !== activeItem, player.items().contains(where: { $0 === entry.item }) {
+                player.remove(entry.item)
+            }
+        }
         preloadedEntry = nil
     }
 
@@ -188,6 +214,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         pendingSeekTime = nil
 
         let item: AVPlayerItem
+        var promotedGaplessly = false
         if let preloaded = preloadedEntry,
            preloaded.url == source.url,
            preloaded.headers == source.headers,
@@ -199,6 +226,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             activeLoaderDelegate = preloaded.loaderDelegate
             item = preloaded.item
             item.preferredForwardBufferDuration = 0
+            promotedGaplessly = (player.currentItem === item)
         } else {
             clearPreload()
             let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: true)
@@ -206,9 +234,11 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             item = built.item
         }
 
+        activeItem = item
+
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.player.currentItem === observedItem else { return }
+                guard let self, self.activeItem === observedItem else { return }
                 self.handleObservedStatus(for: observedItem)
             }
         }
@@ -219,7 +249,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.player.currentItem === item else { return }
+                guard let self, self.activeItem === item else { return }
                 self.onDidPlayToEnd?()
             }
         }
@@ -231,12 +261,27 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         ) { [weak self] note in
             let err = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "播放中断"
             Task { @MainActor [weak self] in
-                guard let self, self.player.currentItem === item else { return }
+                guard let self, self.activeItem === item else { return }
                 self.onPlaybackFailed?(LogRedactor.redact(err))
             }
         }
 
-        player.replaceCurrentItem(with: item)
+        if promotedGaplessly {
+            // AVQueuePlayer already advanced sample-accurately to `item`; keep it playing without resetting!
+            for queued in player.items() where queued !== item {
+                player.remove(queued)
+            }
+        } else if player.items().count >= 2, player.items()[1] === item {
+            // Preloaded item is already buffered right after the current item; advance directly without rebuilding.
+            player.advanceToNextItem()
+            for queued in player.items() where queued !== item {
+                player.remove(queued)
+            }
+        } else {
+            player.removeAllItems()
+            player.insert(item, after: nil)
+        }
+
         if item.status == .readyToPlay {
             handleObservedStatus(for: item)
         }
@@ -373,7 +418,25 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     }
 
     private func updateAudioTapAttachment(allowDetachOnActiveItem: Bool) {
-        guard let item = player.currentItem else { return }
+        if let queuedItem = preloadedEntry?.item {
+            if !equalizerController.needsAudioTap {
+                queuedItem.audioMix = nil
+            } else if queuedItem.audioMix == nil {
+                let controller = equalizerController
+                Task(priority: .utility) { [weak self, weak queuedItem] in
+                    guard let queuedItem else { return }
+                    let mix = await controller.makeAudioMix(for: queuedItem.asset)
+                    await MainActor.run { [weak self, weak queuedItem] in
+                        guard let self,
+                              let queuedItem,
+                              self.preloadedEntry?.item === queuedItem,
+                              self.equalizerController.needsAudioTap else { return }
+                        queuedItem.audioMix = mix
+                    }
+                }
+            }
+        }
+        guard let item = activeItem ?? player.currentItem else { return }
         if !equalizerController.needsAudioTap {
             equalizerAttachTask?.cancel()
             equalizerAttachTask = nil
@@ -402,7 +465,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         equalizerAttachTask = Task { @MainActor [weak self, weak item] in
             guard let item else { return }
             let mix = await controller.makeAudioMix(for: item.asset)
-            guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
+            guard !Task.isCancelled, let self, self.activeItem === item else { return }
             self.equalizerAttachTask = nil
             self.equalizerAttachingItem = nil
             if self.equalizerController.needsAudioTap {
@@ -449,7 +512,10 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             let secs = cmTime.seconds
             guard secs.isFinite else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.isCurrentItemReady, self.pendingSeekTime == nil else { return }
+                guard let self,
+                      self.isCurrentItemReady,
+                      self.pendingSeekTime == nil,
+                      self.player.currentItem === self.activeItem else { return }
                 self.onTimeUpdate?(secs)
             }
         }

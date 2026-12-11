@@ -27,6 +27,22 @@ struct SourcesView: View {
     @State private var pendingWebDAVRestoreData: Data?
     @State private var pendingWebDAVRestorePreview: WebDAVBackupPreview?
     @State private var lastWebDAVSync: WebDAVBackupSyncRecord?
+    @State private var activeAppIconName: String? = UIApplication.shared.alternateIconName
+
+    private struct AlternateIconChoice: Identifiable {
+        let id: String
+        let iconName: String?
+        let title: String
+        let colors: [Color]
+    }
+
+    private static let alternateIcons: [AlternateIconChoice] = [
+        AlternateIconChoice(id: "default", iconName: nil, title: "晴空玻璃", colors: [Color(red: 0.72, green: 0.88, blue: 1.0), Color(red: 0.90, green: 0.76, blue: 0.98)]),
+        AlternateIconChoice(id: "midnight", iconName: "AppIconMidnight", title: "午夜极光", colors: [Color(red: 0.06, green: 0.12, blue: 0.28), Color(red: 0.14, green: 0.44, blue: 0.68)]),
+        AlternateIconChoice(id: "rose", iconName: "AppIconRose", title: "樱雾流光", colors: [Color(red: 0.44, green: 0.12, blue: 0.28), Color(red: 0.92, green: 0.52, blue: 0.48)]),
+        AlternateIconChoice(id: "emerald", iconName: "AppIconEmerald", title: "翡翠黑胶", colors: [Color(red: 0.04, green: 0.24, blue: 0.20), Color(red: 0.20, green: 0.76, blue: 0.58)]),
+        AlternateIconChoice(id: "obsidian", iconName: "AppIconObsidian", title: "黑曜流金", colors: [Color(red: 0.09, green: 0.09, blue: 0.11), Color(red: 0.86, green: 0.64, blue: 0.26)])
+    ]
 
     private var catalogPlugins: [InstalledPluginRecord] {
         env.pluginManager.installedPlugins.filter { $0.protocolKind == .musicFree }
@@ -440,6 +456,72 @@ struct SourcesView: View {
                 }
             }
             .tint(AppTheme.accentPrimary)
+            .padding(14)
+            .glassCard(cornerRadius: 20)
+
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("桌面图标（Liquid Glass）")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("切换主屏幕应用图标风格")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(Self.alternateIcons) { choice in
+                            let selected = activeAppIconName == choice.iconName
+                            Button {
+                                applyAlternateIcon(choice.iconName)
+                            } label: {
+                                VStack(spacing: 6) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: choice.colors,
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing
+                                                )
+                                            )
+                                            .frame(width: 52, height: 52)
+                                            .overlay(
+                                                Circle()
+                                                    .fill(.white.opacity(0.18))
+                                                    .frame(width: 34, height: 34)
+                                            )
+                                            .overlay(
+                                                Image(systemName: "music.note")
+                                                    .font(.system(size: 20, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                    .strokeBorder(
+                                                        selected ? AppTheme.accentPrimary : Color.white.opacity(0.35),
+                                                        lineWidth: selected ? 2.5 : 1
+                                                    )
+                                            )
+                                        if selected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(.white, AppTheme.accentPrimary)
+                                                .offset(x: 20, y: -20)
+                                        }
+                                    }
+                                    Text(choice.title)
+                                        .font(.caption2.weight(selected ? .semibold : .regular))
+                                        .foregroundStyle(selected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             .padding(14)
             .glassCard(cornerRadius: 20)
 
@@ -1473,6 +1555,26 @@ struct SourcesView: View {
                 importFeedback = "已导入：\(importedNames.joined(separator: "、"))"
             } else if !errors.isEmpty {
                 importFeedback = (importedNames.isEmpty ? "" : "成功：\(importedNames.joined(separator: "、"))\n") + errors.joined(separator: "\n")
+            }
+        }
+    }
+
+    private func applyAlternateIcon(_ iconName: String?) {
+        guard UIApplication.shared.supportsAlternateIcons else {
+            importFeedback = "当前系统不支持切换替代桌面图标"
+            return
+        }
+        guard UIApplication.shared.alternateIconName != iconName else {
+            activeAppIconName = iconName
+            return
+        }
+        UIApplication.shared.setAlternateIconName(iconName) { error in
+            Task { @MainActor in
+                if let error {
+                    importFeedback = "切换桌面图标失败：\(LogRedactor.redact(error.localizedDescription))"
+                } else {
+                    activeAppIconName = iconName
+                }
             }
         }
     }

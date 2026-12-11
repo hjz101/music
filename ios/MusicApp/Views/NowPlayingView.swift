@@ -374,7 +374,7 @@ struct NowPlayingView: View {
                     .onTapGesture(count: 2) {
                         guard let track else { return }
                         let willFavorite = !env.libraryStore.isFavorite(track)
-                        env.libraryStore.toggleFavorite(track)
+                        env.toggleFavorite(track)
                         isHeartBurstFavorited = willFavorite
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         heartBurstTask?.cancel()
@@ -630,7 +630,7 @@ struct NowPlayingView: View {
                             downloadButton(for: track)
                         }
                         Button {
-                            env.libraryStore.toggleFavorite(track)
+                            env.toggleFavorite(track)
                         } label: {
                             let isFav = env.libraryStore.isFavorite(track)
                             Image(systemName: isFav ? "heart.fill" : "heart")

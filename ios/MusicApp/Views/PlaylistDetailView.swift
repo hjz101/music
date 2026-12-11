@@ -329,6 +329,31 @@ struct PlaylistDetailView: View {
                         }
                     }
                     if !rawTracks.isEmpty {
+                        let openSubsonicSourceIds = Array(Set(rawTracks.filter { $0.sourceKind == .opensubsonic }.map(\.sourceId)))
+                        if let playlist, !openSubsonicSourceIds.isEmpty {
+                            Button {
+                                Task {
+                                    var totalSynced = 0
+                                    var failedMsg: String?
+                                    for sid in openSubsonicSourceIds {
+                                        do {
+                                            totalSynced += try await env.pushPlaylistToOpenSubsonic(playlist, sourceId: sid)
+                                        } catch {
+                                            failedMsg = LogRedactor.redact(error.localizedDescription)
+                                        }
+                                    }
+                                    if let failedMsg {
+                                        noticeMessage = "同步到 OpenSubsonic 失败：\(failedMsg)"
+                                    } else {
+                                        noticeMessage = totalSynced > 0
+                                            ? "已同步 \(totalSynced) 首曲目到 OpenSubsonic 歌单「\(playlist.name)」"
+                                            : "OpenSubsonic 歌单「\(playlist.name)」已是最新"
+                                    }
+                                }
+                            } label: {
+                                Label("同步到 OpenSubsonic 歌单", systemImage: "icloud.and.arrow.up")
+                            }
+                        }
                         Button {
                             showHealthMigration = true
                         } label: {

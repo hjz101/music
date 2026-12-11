@@ -153,8 +153,16 @@ public final class RemoteLibraryManager {
         providersById[sourceId] as? WebDAVProvider
     }
 
+    public func openSubsonicProvider(forSourceId sourceId: String) -> OpenSubsonicProvider? {
+        providersById[sourceId] as? OpenSubsonicProvider
+    }
+
     public var webDAVSources: [RemoteSourceRecord] {
         sources.filter { $0.kind == .webdav }
+    }
+
+    public var openSubsonicSources: [RemoteSourceRecord] {
+        sources.filter { $0.kind == .opensubsonic }
     }
 
     public func enabledSearchProviders() -> [any MusicSourceProvider] {

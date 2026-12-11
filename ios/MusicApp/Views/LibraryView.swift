@@ -1166,7 +1166,7 @@ private struct CollectionTracksView: View {
         switch kind {
         case .favorites:
             if env.libraryStore.isFavorite(track) {
-                env.libraryStore.toggleFavorite(track)
+                env.toggleFavorite(track)
             }
         case .downloads:
             try? env.downloadManager.deleteDownload(trackKey: DownloadManager.trackKey(track))

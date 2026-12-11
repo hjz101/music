@@ -296,7 +296,7 @@ struct DrivingModeView: View {
                 let isFav = env.libraryStore.isFavorite(track)
                 Button {
                     triggerHaptic()
-                    env.libraryStore.toggleFavorite(track)
+                    env.toggleFavorite(track)
                 } label: {
                     Label(isFav ? "已喜欢" : "喜欢这首歌", systemImage: isFav ? "heart.fill" : "heart")
                         .font(.headline.bold())

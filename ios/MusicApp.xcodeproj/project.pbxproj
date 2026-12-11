@@ -11,6 +11,8 @@
 		AA0000010000000000000002 /* MusicWidgetShared in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000020000000000000002 /* MusicWidgetShared */; };
 		BB0000010000000000000001 /* MusicWidgetShared in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000020000000000000001 /* MusicWidgetShared */; };
 		BB0000010000000000000002 /* MusicWidgetExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* MusicWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CC0000010000000000000001 /* MusicWidgetShared in Frameworks */ = {isa = PBXBuildFile; productRef = CC0000020000000000000001 /* MusicWidgetShared */; };
+		CC0000010000000000000002 /* MusicShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = CC0000030000000000000001 /* MusicShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -20,6 +22,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = BB0000100000000000000001;
 			remoteInfo = MusicWidgetExtension;
+		};
+		CC0000210000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000130000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CC0000100000000000000001;
+			remoteInfo = MusicShareExtension;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -31,6 +40,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				BB0000010000000000000002 /* MusicWidgetExtension.appex in Embed App Extensions */,
+				CC0000010000000000000002 /* MusicShareExtension.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -41,6 +51,7 @@
 		AA0000030000000000000001 /* MusicApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MusicApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000040000000000000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
 		BB0000030000000000000001 /* MusicWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MusicWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC0000030000000000000001 /* MusicShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MusicShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -60,6 +71,14 @@
 			);
 			target = BB0000100000000000000001 /* MusicWidgetExtension */;
 		};
+		CC0000050000000000000001 /* Exceptions for "MusicShareExtension" folder in "MusicShareExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+				MusicShareExtension.entitlements,
+			);
+			target = CC0000100000000000000001 /* MusicShareExtension */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -77,6 +96,14 @@
 				BB0000050000000000000001 /* Exceptions for "MusicWidgetExtension" folder in "MusicWidgetExtension" target */,
 			);
 			path = MusicWidgetExtension;
+			sourceTree = "<group>";
+		};
+		CC0000060000000000000001 /* MusicShareExtension */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				CC0000050000000000000001 /* Exceptions for "MusicShareExtension" folder in "MusicShareExtension" target */,
+			);
+			path = MusicShareExtension;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -99,6 +126,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC0000070000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CC0000010000000000000001 /* MusicWidgetShared in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -107,6 +142,7 @@
 			children = (
 				AA0000060000000000000001 /* MusicApp */,
 				BB0000060000000000000001 /* MusicWidgetExtension */,
+				CC0000060000000000000001 /* MusicShareExtension */,
 				AA0000040000000000000001 /* Signing.xcconfig */,
 				AA0000090000000000000001 /* Products */,
 			);
@@ -117,6 +153,7 @@
 			children = (
 				AA0000030000000000000001 /* MusicApp.app */,
 				BB0000030000000000000001 /* MusicWidgetExtension.appex */,
+				CC0000030000000000000001 /* MusicShareExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -137,6 +174,7 @@
 			);
 			dependencies = (
 				BB0000230000000000000001 /* PBXTargetDependency */,
+				CC0000230000000000000001 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000060000000000000001 /* MusicApp */,
@@ -173,6 +211,29 @@
 			productReference = BB0000030000000000000001 /* MusicWidgetExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		CC0000100000000000000001 /* MusicShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CC0000150000000000000001 /* Build configuration list for PBXNativeTarget "MusicShareExtension" */;
+			buildPhases = (
+				CC0000110000000000000001 /* Sources */,
+				CC0000070000000000000001 /* Frameworks */,
+				CC0000120000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				CC0000060000000000000001 /* MusicShareExtension */,
+			);
+			name = MusicShareExtension;
+			packageProductDependencies = (
+				CC0000020000000000000001 /* MusicWidgetShared */,
+			);
+			productName = MusicShareExtension;
+			productReference = CC0000030000000000000001 /* MusicShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -203,6 +264,7 @@
 			targets = (
 				AA0000100000000000000001 /* MusicApp */,
 				BB0000100000000000000001 /* MusicWidgetExtension */,
+				CC0000100000000000000001 /* MusicShareExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -216,6 +278,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		BB0000120000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0000120000000000000001 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -239,6 +308,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC0000110000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -246,6 +322,11 @@
 			isa = PBXTargetDependency;
 			target = BB0000100000000000000001 /* MusicWidgetExtension */;
 			targetProxy = BB0000210000000000000001 /* PBXContainerItemProxy */;
+		};
+		CC0000230000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CC0000100000000000000001 /* MusicShareExtension */;
+			targetProxy = CC0000210000000000000001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -293,6 +374,7 @@
 			baseConfigurationReference = AA0000040000000000000001 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = MusicApp/MusicApp.entitlements;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -308,7 +390,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -317,6 +399,7 @@
 			baseConfigurationReference = AA0000040000000000000001 /* Signing.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = MusicApp/MusicApp.entitlements;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -332,7 +415,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -359,7 +442,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -386,7 +469,61 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		CC0000180000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AA0000040000000000000001 /* Signing.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MusicShareExtension/MusicShareExtension.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MusicShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(inherited).share";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CC0000190000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AA0000040000000000000001 /* Signing.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MusicShareExtension/MusicShareExtension.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MusicShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(inherited).share";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -420,6 +557,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		CC0000150000000000000001 /* Build configuration list for PBXNativeTarget "MusicShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CC0000180000000000000001 /* Debug */,
+				CC0000190000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -443,6 +589,11 @@
 		BB0000020000000000000001 /* MusicWidgetShared */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = AA0000200000000000000001 /* XCLocalSwiftPackageReference "Packages/MusicCore" */;
+			productName = MusicWidgetShared;
+		};
+		CC0000020000000000000001 /* MusicWidgetShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00002000000000000001 /* XCLocalSwiftPackageReference "Packages/MusicCore" */;
 			productName = MusicWidgetShared;
 		};
 /* End XCSwiftPackageProductDependency section */

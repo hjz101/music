@@ -214,6 +214,36 @@ public enum WidgetDeepLink {
         case next
         case previous
         case openDrivingMode = "driving"
+        case shareImport = "share-import"
+    }
+
+    public static func shareImportURL(sharedURL: URL? = nil) -> URL {
+        guard let sharedURL,
+              let scheme = sharedURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return url(for: .shareImport)
+        }
+        var comps = URLComponents()
+        comps.scheme = schemeName
+        comps.host = "action"
+        comps.path = "/\(Action.shareImport.rawValue)"
+        comps.queryItems = [URLQueryItem(name: "url", value: sharedURL.absoluteString)]
+        return comps.url ?? url(for: .shareImport)
+    }
+
+    private static var schemeName: String { scheme }
+
+    public static func extractSharedURL(from deepLink: URL) -> URL? {
+        guard parse(deepLink) == .shareImport,
+              let comps = URLComponents(url: deepLink, resolvingAgainstBaseURL: false),
+              let raw = comps.queryItems?.first(where: { $0.name == "url" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let parsed = URL(string: raw),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = parsed.host, !host.isEmpty else {
+            return nil
+        }
+        return parsed
     }
 
     public static func url(for action: Action) -> URL {

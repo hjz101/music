@@ -819,6 +819,7 @@ public final class AudioPlayerService {
             if existing.end == nil {
                 if currentTime > existing.start + 0.5 {
                     abLoop = ABLoopRange(start: existing.start, end: currentTime)
+                    invalidatePreload()
                     performSeek(to: existing.start, isLoopJump: true)
                 } else {
                     abLoop = nil

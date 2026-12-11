@@ -196,6 +196,78 @@ public final class OpenSubsonicProvider: MusicSourceProvider, @unchecked Sendabl
         )
     }
 
+    // MARK: - M15.1 Two-Way Star & Playlist Sync
+
+    public func star(songId: String) async throws {
+        let trimmed = songId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw OpenSubsonicError.invalidResponse("歌曲 ID 不能为空") }
+        _ = try await requestJSON(endpoint: "star.view", query: [URLQueryItem(name: "id", value: trimmed)])
+    }
+
+    public func unstar(songId: String) async throws {
+        let trimmed = songId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw OpenSubsonicError.invalidResponse("歌曲 ID 不能为空") }
+        _ = try await requestJSON(endpoint: "unstar.view", query: [URLQueryItem(name: "id", value: trimmed)])
+    }
+
+    public func fetchStarredTracks() async throws -> [Track] {
+        let response = try await requestJSON(endpoint: "getStarred2.view")
+        let starredDict = response["starred2"] as? [String: Any]
+        let rawSongs = starredDict?["song"] as? [[String: Any]] ?? []
+        return rawSongs.compactMap { parseTrack(from: $0) }
+    }
+
+    @discardableResult
+    public func createRemotePlaylist(name: String, songIds: [String]) async throws -> RemotePlaylist? {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { throw OpenSubsonicError.invalidResponse("歌单名称不能为空") }
+        var query = [URLQueryItem(name: "name", value: trimmedName)]
+        for id in songIds {
+            let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanId.isEmpty {
+                query.append(URLQueryItem(name: "songId", value: cleanId))
+            }
+        }
+        let response = try await requestJSON(endpoint: "createPlaylist.view", query: query)
+        if let playlistDict = response["playlist"] as? [String: Any] {
+            return parsePlaylist(from: playlistDict)
+        }
+        return nil
+    }
+
+    public func updateRemotePlaylist(
+        playlistId: String,
+        name: String? = nil,
+        songIdsToAdd: [String] = [],
+        songIndexesToRemove: [Int] = []
+    ) async throws {
+        let trimmedId = playlistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else { throw OpenSubsonicError.invalidResponse("歌单 ID 不能为空") }
+        var query = [URLQueryItem(name: "playlistId", value: trimmedId)]
+        if let name {
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty {
+                query.append(URLQueryItem(name: "name", value: trimmedName))
+            }
+        }
+        for id in songIdsToAdd {
+            let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanId.isEmpty {
+                query.append(URLQueryItem(name: "songIdToAdd", value: cleanId))
+            }
+        }
+        for idx in songIndexesToRemove.sorted(by: >) where idx >= 0 {
+            query.append(URLQueryItem(name: "songIndexToRemove", value: "\(idx)"))
+        }
+        _ = try await requestJSON(endpoint: "updatePlaylist.view", query: query)
+    }
+
+    public func deleteRemotePlaylist(playlistId: String) async throws {
+        let trimmedId = playlistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty else { throw OpenSubsonicError.invalidResponse("歌单 ID 不能为空") }
+        _ = try await requestJSON(endpoint: "deletePlaylist.view", query: [URLQueryItem(name: "id", value: trimmedId)])
+    }
+
     // MARK: - Helpers
 
     private func buildEndpointURL(_ endpoint: String, extraQuery: [URLQueryItem] = []) throws -> URL {

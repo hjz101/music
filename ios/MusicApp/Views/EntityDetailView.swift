@@ -319,7 +319,7 @@ struct EntityDetailView: View {
                 Label("下一首播放", systemImage: "text.insert")
             }
             Button {
-                env.libraryStore.toggleFavorite(track)
+                env.toggleFavorite(track)
             } label: {
                 Label(
                     env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏歌曲",
