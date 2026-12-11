@@ -71,6 +71,7 @@ public struct PlaybackSnapshot: Codable, Equatable, Sendable {
 @MainActor
 public final class AudioPlayerService {
     public private(set) var queue: [Track] = []
+    public private(set) var queueEntryIds: [UUID] = []
     public private(set) var currentIndex: Int?
     public private(set) var status: PlaybackStatus = .idle
     public private(set) var currentTime: TimeInterval = 0
@@ -102,7 +103,7 @@ public final class AudioPlayerService {
                 crossfadeDuration = clamped
                 return
             }
-            if clamped == 0 {
+            if clamped == 0 || isFadingOut {
                 cancelFadeAndRestoreVolume()
             }
         }
@@ -141,6 +142,7 @@ public final class AudioPlayerService {
     private var activeLyricTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
     private var fadeTask: Task<Void, Never>?
+    private var isFadingOut: Bool = false
     private var lastLoadedTrackKey: String?
     private var lastPersistedProgressTime: TimeInterval = -10
     private var lastObservedTime: TimeInterval?
@@ -179,6 +181,7 @@ public final class AudioPlayerService {
         guard !tracks.isEmpty else { return }
         let safeIndex = max(0, min(startIndex, tracks.count - 1))
         queue = tracks
+        queueEntryIds = tracks.map { _ in UUID() }
         loadAndPlay(index: safeIndex, seekTo: 0)
     }
 
@@ -194,12 +197,16 @@ public final class AudioPlayerService {
         }
         let insertIdx = min((currentIndex ?? 0) + 1, queue.count)
         queue.insert(track, at: insertIdx)
+        queueEntryIds.insert(UUID(), at: insertIdx)
         persistSnapshot()
     }
 
     public func removeFromQueue(at index: Int) {
         guard queue.indices.contains(index) else { return }
         queue.remove(at: index)
+        if queueEntryIds.indices.contains(index) {
+            queueEntryIds.remove(at: index)
+        }
         if queue.isEmpty {
             clearQueue()
             return
@@ -218,7 +225,10 @@ public final class AudioPlayerService {
     public func moveQueueItem(fromOffsets source: IndexSet, toOffset destination: Int) {
         guard !queue.isEmpty, !source.isEmpty else { return }
         let activeOldIndex = currentIndex
-        var tagged = queue.enumerated().map { (oldIndex: $0.offset, track: $0.element) }
+        if queueEntryIds.count != queue.count {
+            queueEntryIds = queue.map { _ in UUID() }
+        }
+        var tagged = queue.enumerated().map { (oldIndex: $0.offset, id: queueEntryIds[$0.offset], track: $0.element) }
         let moving = source.sorted().compactMap { tagged.indices.contains($0) ? tagged[$0] : nil }
         let adjustedDest = destination - source.filter { $0 < destination }.count
         for idx in source.sorted(by: >) where tagged.indices.contains(idx) {
@@ -227,6 +237,7 @@ public final class AudioPlayerService {
         let target = max(0, min(adjustedDest, tagged.count))
         tagged.insert(contentsOf: moving, at: target)
         queue = tagged.map(\.track)
+        queueEntryIds = tagged.map(\.id)
         if let activeOldIndex {
             currentIndex = tagged.firstIndex { $0.oldIndex == activeOldIndex }
         }
@@ -240,6 +251,7 @@ public final class AudioPlayerService {
         activeLyricTask?.cancel()
         playbackGeneration &+= 1
         queue = []
+        queueEntryIds = []
         currentIndex = nil
         currentTime = 0
         duration = 0
@@ -334,9 +346,17 @@ public final class AudioPlayerService {
         guard let track = currentTrack else { return }
         activeLyricTask?.cancel()
         lyrics = nil
-        let localSource = try? localMediaLookup?(track, activeQuality ?? preferredQuality)
-        let localFileURL = localSource?.isLocalFile == true ? localSource?.url : nil
-        loadLyrics(for: track, origin: originProviderLookup(track.sourceId), localFileURL: localFileURL, generation: playbackGeneration)
+        // Pass nil fileURL so reloadCurrentLyrics never calls localMediaLookup/resolveLocalMediaSource
+        // and never disturbs active security-scoped access during playback.
+        loadLyrics(for: track, origin: originProviderLookup(track.sourceId), localFileURL: nil, generation: playbackGeneration)
+    }
+
+    /// Waits briefly until an in-flight track resolution finishes (used by AppIntents before reporting status).
+    public func waitUntilLoadSettles(timeoutSeconds: TimeInterval = 6.0) async {
+        let deadline = Date().addingTimeInterval(max(0.2, timeoutSeconds))
+        while status == .loading && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
     }
 
     public func setSleepTimer(_ mode: SleepTimerMode) {
@@ -384,6 +404,7 @@ public final class AudioPlayerService {
 
     public func restore(snapshot: PlaybackSnapshot) {
         queue = snapshot.queue
+        queueEntryIds = snapshot.queue.map { _ in UUID() }
         if let idx = snapshot.currentIndex, queue.indices.contains(idx) {
             currentIndex = idx
         } else {
@@ -527,8 +548,7 @@ public final class AudioPlayerService {
                         return
                     }
                 }
-                if let localURL = localFileURL,
-                   let fallback = await self?.localLyricsLookup?(track, localURL),
+                if let fallback = await self?.localLyricsLookup?(track, localFileURL),
                    !Task.isCancelled {
                     await MainActor.run { [weak self] in
                         guard let self, self.playbackGeneration == generation else { return }
@@ -536,9 +556,9 @@ public final class AudioPlayerService {
                     }
                 }
             }
-        } else if let localURL = localFileURL, let lookup = localLyricsLookup {
+        } else if let lookup = localLyricsLookup {
             activeLyricTask = Task { [weak self] in
-                guard let doc = await lookup(track, localURL), !Task.isCancelled else { return }
+                guard let doc = await lookup(track, localFileURL), !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
                     guard let self, self.playbackGeneration == generation else { return }
                     self.lyrics = doc
@@ -550,10 +570,13 @@ public final class AudioPlayerService {
     private func advance(manual: Bool) {
         guard !queue.isEmpty else { return }
         if !manual && sleepTimerMode == .endOfTrack {
+            flushPendingListenSeconds()
+            cancelFadeAndRestoreVolume()
             cancelSleepTimer()
             backend.pause()
             backend.seek(to: 0)
             currentTime = 0
+            lastObservedTime = 0
             lastPersistedProgressTime = 0
             lastLoadedTrackKey = nil
             status = .paused
@@ -575,9 +598,17 @@ public final class AudioPlayerService {
             } else if manual {
                 loadAndPlay(index: 0, seekTo: 0)
             } else {
+                flushPendingListenSeconds()
+                cancelFadeAndRestoreVolume()
                 backend.pause()
+                backend.seek(to: 0)
+                currentTime = 0
+                lastObservedTime = 0
+                lastPersistedProgressTime = 0
+                lastLoadedTrackKey = nil
                 status = .paused
                 syncNowPlaying()
+                persistSnapshot()
             }
         case .loopAll:
             loadAndPlay(index: (cur + 1) % queue.count, seekTo: 0)
@@ -601,7 +632,8 @@ public final class AudioPlayerService {
             if self.status == .playing, let prev = self.lastObservedTime {
                 let delta = seconds - prev
                 if delta > 0 && delta <= 5.0 {
-                    self.pendingListenSeconds += delta
+                    let wallDelta = delta / Double(max(0.5, self.playbackRate))
+                    self.pendingListenSeconds += wallDelta
                     if self.pendingListenSeconds >= 5.0 {
                         self.flushPendingListenSeconds()
                     }
@@ -614,9 +646,16 @@ public final class AudioPlayerService {
                 if remaining >= 0 && remaining <= self.crossfadeDuration {
                     self.fadeTask?.cancel()
                     self.fadeTask = nil
+                    self.isFadingOut = true
                     let ratio = max(0.05, min(1.0, Float(remaining / self.crossfadeDuration)))
                     self.backend.setVolume(ratio)
+                } else if self.isFadingOut {
+                    self.isFadingOut = false
+                    self.backend.setVolume(1.0)
                 }
+            } else if self.isFadingOut {
+                self.isFadingOut = false
+                self.backend.setVolume(1.0)
             }
             if abs(seconds - self.lastPersistedProgressTime) >= 5.0 {
                 self.lastPersistedProgressTime = seconds
@@ -634,6 +673,8 @@ public final class AudioPlayerService {
         }
         backend.onPlaybackFailed = { [weak self] message in
             guard let self, self.status != .loading, self.status != .idle else { return }
+            self.flushPendingListenSeconds()
+            self.cancelFadeAndRestoreVolume()
             self.status = .failed(message)
         }
         backend.onRemoteCommand = { [weak self] cmd in
@@ -692,6 +733,7 @@ public final class AudioPlayerService {
     private func cancelFadeAndRestoreVolume() {
         fadeTask?.cancel()
         fadeTask = nil
+        isFadingOut = false
         backend.setVolume(1.0)
     }
 
@@ -710,6 +752,7 @@ public final class AudioPlayerService {
     }
 
     private func trackKey(_ track: Track) -> String {
-        "\(track.sourceId)::\(track.id)::\(preferredQuality.rawValue)"
+        let eff = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
+        return "\(track.sourceId)::\(track.id)::\(eff.rawValue)"
     }
 }

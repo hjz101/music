@@ -3,41 +3,52 @@ import SwiftUI
 
 struct ListeningStatsView: View {
     @Environment(AppEnvironment.self) private var env
+    @State private var stats: ListeningStats?
 
     var body: some View {
-        let stats = env.libraryStore.computeListeningStats()
-
         ZStack {
             PastelMeshBackground(artworkURL: env.playerService.currentTrack?.artworkURL, artworkOpacity: 0.16)
 
-            if stats.totalPlays == 0 {
-                ContentUnavailableView(
-                    "暂无听歌统计",
-                    systemImage: "chart.bar.xaxis",
-                    description: Text("播放歌曲后会自动统计收听时长、最常听歌曲与歌手排行")
-                )
-            } else {
+            if let currentStats = stats, currentStats.totalPlays > 0 {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
-                        summaryGrid(stats)
-                        sourceBreakdownSection(stats)
+                        summaryGrid(currentStats)
+                        sourceBreakdownSection(currentStats)
 
-                        if !stats.topArtists.isEmpty {
-                            topArtistsSection(stats.topArtists)
+                        if !currentStats.topArtists.isEmpty {
+                            topArtistsSection(currentStats.topArtists)
                         }
 
-                        if !stats.topTracks.isEmpty {
-                            topTracksSection(stats.topTracks)
+                        if !currentStats.topTracks.isEmpty {
+                            topTracksSection(currentStats.topTracks)
                         }
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 8)
                     .padding(.bottom, env.playerService.currentTrack == nil ? 36 : 108)
                 }
+                .refreshable {
+                    stats = env.libraryStore.computeListeningStats()
+                }
+            } else if stats != nil {
+                ContentUnavailableView(
+                    "暂无听歌统计",
+                    systemImage: "chart.bar.xaxis",
+                    description: Text("播放歌曲后会自动统计收听时长、最常听歌曲与歌手排行")
+                )
+            } else {
+                ProgressView()
+                    .tint(AppTheme.accentInk)
             }
         }
         .navigationTitle("听歌统计")
         .navigationBarTitleDisplayMode(.large)
+        .task {
+            stats = env.libraryStore.computeListeningStats()
+        }
+        .onChange(of: env.libraryStore.playHistory.count) { _, _ in
+            stats = env.libraryStore.computeListeningStats()
+        }
     }
 
     private func summaryGrid(_ stats: ListeningStats) -> some View {
@@ -207,10 +218,15 @@ struct ListeningStatsView: View {
         if seconds >= 3600 {
             return String(format: "%.1f", seconds / 3600)
         }
-        return "\(max(1, Int((seconds / 60).rounded())))"
+        if seconds >= 60 {
+            return "\(Int((seconds / 60).rounded()))"
+        }
+        return "\(max(0, Int(seconds.rounded())))"
     }
 
     private func formatDurationUnit(_ seconds: TimeInterval) -> String {
-        seconds >= 3600 ? "小时" : "分钟"
+        if seconds >= 3600 { return "小时" }
+        if seconds >= 60 { return "分钟" }
+        return "秒"
     }
 }

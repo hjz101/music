@@ -171,6 +171,7 @@ public final class DownloadManager {
 
     private var runningSwiftTasks: [String: Task<Void, Never>] = [:]
     private var runningTaskTokens: [String: UUID] = [:]
+    private var userPausedKeys: Set<String> = []
     private var downloadedByKey: [String: DownloadedTrackRecord] = [:]
 
     public var preferExternalResolvers: Bool {
@@ -253,6 +254,7 @@ public final class DownloadManager {
     }
 
     public func pause(trackKey key: String) {
+        userPausedKeys.insert(key)
         runningSwiftTasks[key]?.cancel()
         runningSwiftTasks.removeValue(forKey: key)
         runningTaskTokens.removeValue(forKey: key)
@@ -263,6 +265,7 @@ public final class DownloadManager {
     }
 
     public func resume(trackKey key: String) {
+        userPausedKeys.remove(key)
         if let idx = activeTasks.firstIndex(where: { $0.id == key }) {
             activeTasks[idx].status = .queued
         }
@@ -270,6 +273,7 @@ public final class DownloadManager {
     }
 
     public func cancel(trackKey key: String) {
+        userPausedKeys.remove(key)
         runningSwiftTasks[key]?.cancel()
         runningSwiftTasks.removeValue(forKey: key)
         runningTaskTokens.removeValue(forKey: key)
@@ -292,7 +296,7 @@ public final class DownloadManager {
     }
 
     public func resumeAll() {
-        for idx in activeTasks.indices where activeTasks[idx].status == .paused {
+        for idx in activeTasks.indices where activeTasks[idx].status == .paused && !userPausedKeys.contains(activeTasks[idx].id) {
             activeTasks[idx].status = .queued
         }
         pumpQueue()

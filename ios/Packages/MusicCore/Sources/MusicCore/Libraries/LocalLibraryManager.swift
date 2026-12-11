@@ -482,6 +482,56 @@ public final class LocalLibraryManager {
         scopeHolder.replace(with: nil)
     }
 
+    /// Resolves a local track's URL transiently without mutating `scopeHolder` (safe during active playback of another track).
+    public func withTransientLocalURL<T>(for track: Track, _ body: (URL) async throws -> T) async throws -> T {
+        if let record = trackRecordsById[track.id] {
+            let resolved: (url: URL, isStale: Bool)
+            do {
+                resolved = try Self.resolveBookmark(record.bookmarkData)
+            } catch {
+                throw LocalLibraryError.bookmarkStale
+            }
+            let didStart = resolved.url.startAccessingSecurityScopedResource()
+            defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
+            guard FileManager.default.fileExists(atPath: resolved.url.path) else {
+                throw LocalLibraryError.fileUnavailable
+            }
+            return try await body(resolved.url)
+        }
+
+        if let folderId = track.rawPayload?["folderId"]?.stringValue,
+           let relPath = track.rawPayload?["relativePath"]?.stringValue,
+           let folder = folders.first(where: { $0.folderId == folderId }) {
+            let resolvedFolder: (url: URL, isStale: Bool)
+            do {
+                resolvedFolder = try Self.resolveBookmark(folder.bookmarkData)
+            } catch {
+                throw LocalLibraryError.bookmarkStale
+            }
+            let didStart = resolvedFolder.url.startAccessingSecurityScopedResource()
+            defer { if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() } }
+            let fileURL = try Self.safeDescendantURL(root: resolvedFolder.url, relativePath: relPath)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                throw LocalLibraryError.fileUnavailable
+            }
+            return try await body(fileURL)
+        }
+
+        throw LocalLibraryError.fileUnavailable
+    }
+
+    public func inspectAudioInfo(for track: Track) async -> AudioTechnicalInfo? {
+        try? await withTransientLocalURL(for: track) { url in
+            await AudioFileInfoReader.inspect(url: url)
+        }
+    }
+
+    public func readLocalLyrics(for track: Track) async -> LyricDocument? {
+        try? await withTransientLocalURL(for: track) { url in
+            await Self.readEmbeddedOrSiblingLyrics(from: url)
+        }
+    }
+
     /// Reads embedded lyrics (USLT / ©lyr / Vorbis) or a sibling `.lrc` file for a local audio URL.
     public nonisolated static func readEmbeddedOrSiblingLyrics(from url: URL) async -> LyricDocument? {
         let siblingLRC = url.deletingPathExtension().appendingPathExtension("lrc")

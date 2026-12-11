@@ -19,11 +19,11 @@ struct MusicApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
-                        env.downloadManager.resumeAll()
+                        env.handleSceneActiveChanged(true)
                     case .background, .inactive:
                         env.libraryStore.savePlaybackSnapshot(env.playerService.makeSnapshot())
                         if phase == .background {
-                            env.downloadManager.pauseAll()
+                            env.handleSceneActiveChanged(false)
                         }
                     @unknown default:
                         break

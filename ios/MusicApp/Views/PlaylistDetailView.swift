@@ -47,7 +47,6 @@ struct PlaylistDetailView: View {
                             iconSize: 30,
                             ambientShadow: true
                         )
-                        .id("\(playlistId)-\(env.playlistCoverStore.revision)")
                         .frame(width: 74, height: 74)
 
                         VStack(alignment: .leading, spacing: 6) {
@@ -249,13 +248,16 @@ struct PlaylistDetailView: View {
         .onChange(of: selectedPhotoItem) { _, item in
             guard let item else { return }
             Task {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    do {
-                        _ = try env.playlistCoverStore.saveCover(imageData: data, for: playlistId)
-                        noticeMessage = "已更新歌单封面"
-                    } catch {
-                        noticeMessage = "保存封面失败"
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self) else {
+                        noticeMessage = "无法读取所选图片"
+                        selectedPhotoItem = nil
+                        return
                     }
+                    _ = try env.playlistCoverStore.saveCover(imageData: data, for: playlistId)
+                    noticeMessage = "已更新歌单封面"
+                } catch {
+                    noticeMessage = "保存封面失败：\(LogRedactor.redact(error.localizedDescription))"
                 }
                 selectedPhotoItem = nil
             }

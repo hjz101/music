@@ -74,26 +74,35 @@ public final class StreamCacheManager: @unchecked Sendable {
     }
 
     public func completeCachedSource(for track: Track, quality: AudioQuality) -> ResolvedMediaSource? {
-        let key = cacheKey(for: track, quality: quality)
+        // Check requested quality first, then any cached higher quality (avoids re-downloading over cellular),
+        // then lower fallback qualities when original playback downgraded.
+        let higherOrEqual = AudioQuality.allCases.filter { $0 >= quality }.sorted()
+        let lowerFallback = quality.fallbackChain().filter { $0 < quality }
+        let candidates = higherOrEqual + lowerFallback
+
         return lock.withLock {
-            guard var entry = entries[key] else { return nil }
-            let fileURL = directory.appendingPathComponent(entry.fileName)
-            guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                entries.removeValue(forKey: key)
+            for candidateQuality in candidates {
+                let key = cacheKey(for: track, quality: candidateQuality)
+                guard var entry = entries[key] else { continue }
+                let fileURL = directory.appendingPathComponent(entry.fileName)
+                guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                    entries.removeValue(forKey: key)
+                    saveIndexLocked()
+                    continue
+                }
+                entry.lastAccessedAt = Date()
+                entries[key] = entry
                 saveIndexLocked()
-                return nil
+                return ResolvedMediaSource(
+                    url: fileURL,
+                    headers: [:],
+                    quality: AudioQuality(rawValue: entry.qualityRaw) ?? candidateQuality,
+                    contentLength: entry.byteSize,
+                    isLocalFile: true,
+                    resolverId: "cache"
+                )
             }
-            entry.lastAccessedAt = Date()
-            entries[key] = entry
-            saveIndexLocked()
-            return ResolvedMediaSource(
-                url: fileURL,
-                headers: [:],
-                quality: AudioQuality(rawValue: entry.qualityRaw) ?? quality,
-                contentLength: entry.byteSize,
-                isLocalFile: true,
-                resolverId: "cache"
-            )
+            return nil
         }
     }
 

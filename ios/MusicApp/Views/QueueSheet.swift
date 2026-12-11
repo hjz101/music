@@ -8,6 +8,11 @@ struct QueueSheet: View {
 
     var body: some View {
         let player = env.playerService
+        let items: [(id: UUID, index: Int, track: Track)] = player.queue.enumerated().map { idx, track in
+            let entryId = player.queueEntryIds.indices.contains(idx) ? player.queueEntryIds[idx] : UUID()
+            return (id: entryId, index: idx, track: track)
+        }
+
         NavigationStack {
             ZStack {
                 PastelMeshBackground(artworkURL: player.currentTrack?.artworkURL)
@@ -19,18 +24,18 @@ struct QueueSheet: View {
                     )
                 } else {
                     List {
-                        ForEach(Array(player.queue.enumerated()), id: \.offset) { idx, track in
+                        ForEach(items, id: \.id) { entry in
                             Button {
-                                player.playTrackAt(index: idx)
+                                player.playTrackAt(index: entry.index)
                             } label: {
                                 TrackRowContent(
-                                    track: track,
-                                    isPlaying: player.currentIndex == idx,
-                                    isDownloaded: env.downloadManager.isDownloaded(track)
+                                    track: entry.track,
+                                    isPlaying: player.currentIndex == entry.index,
+                                    isDownloaded: env.downloadManager.isDownloaded(entry.track)
                                 )
                             }
                             .buttonStyle(.plain)
-                            .listRowBackground(player.currentIndex == idx ? AppTheme.surfaceRowActive : AppTheme.surfaceRow)
+                            .listRowBackground(player.currentIndex == entry.index ? AppTheme.surfaceRowActive : AppTheme.surfaceRow)
                         }
                         .onMove { source, destination in
                             player.moveQueueItem(fromOffsets: source, toOffset: destination)

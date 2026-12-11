@@ -222,13 +222,18 @@ public final class LibraryStore {
         reload()
     }
 
+    private struct TrackTitleArtistKey: Hashable {
+        let title: String
+        let artist: String
+    }
+
     @discardableResult
     public func deduplicatePlaylist(id playlistId: String) -> Int {
         guard let record = findPlaylist(id: playlistId) else { return 0 }
         let list = record.decodedTracks()
         guard list.count > 1 else { return 0 }
         var seenKeys: Set<String> = []
-        var seenSignatures: Set<String> = []
+        var seenSignatures: Set<TrackTitleArtistKey> = []
         var unique: [Track] = []
         unique.reserveCapacity(list.count)
 
@@ -236,7 +241,7 @@ public final class LibraryStore {
             let key = Self.trackKey(track)
             let normTitle = track.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let normArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let sig = normTitle.isEmpty ? nil : "\(normTitle)::\(normArtist)"
+            let sig = normTitle.isEmpty ? nil : TrackTitleArtistKey(title: normTitle, artist: normArtist)
 
             if !seenKeys.insert(key).inserted {
                 continue
@@ -249,9 +254,17 @@ public final class LibraryStore {
 
         let removed = list.count - unique.count
         guard removed > 0, let data = try? JSONEncoder().encode(unique) else { return 0 }
+        let prevData = record.tracksJSON
+        let prevUpdated = record.updatedAt
         record.tracksJSON = data
         record.updatedAt = Date()
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            record.tracksJSON = prevData
+            record.updatedAt = prevUpdated
+            return 0
+        }
         reload()
         return removed
     }

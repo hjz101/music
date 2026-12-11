@@ -106,8 +106,8 @@ struct M2ReviewRegressionTests {
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(manager.activeTasks.first(where: { $0.id == key })?.status == .paused)
 
-        // Resume succeeds cleanly
-        manager.resumeAll()
+        // Explicit resume succeeds cleanly
+        manager.resume(trackKey: key)
         let deadline = Date().addingTimeInterval(2.0)
         while !manager.isDownloaded(track) && Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)

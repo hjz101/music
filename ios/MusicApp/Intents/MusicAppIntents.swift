@@ -8,6 +8,23 @@ final class AppCommandCenter {
     weak var environment: AppEnvironment?
 }
 
+@MainActor
+private func formatIntentPlaybackDialog(player: AudioPlayerService, fallbackTitle: String) -> String {
+    let title = player.currentTrack?.title ?? fallbackTitle
+    switch player.status {
+    case .playing:
+        return "正在播放：\(title)"
+    case .paused:
+        return "已暂停：\(title)"
+    case .loading:
+        return "正在加载：\(title)"
+    case .failed(let msg):
+        return "播放失败：\(msg)"
+    case .idle:
+        return "当前未在播放。"
+    }
+}
+
 struct PlayPauseMusicIntent: AppIntent {
     static let title: LocalizedStringResource = "播放或暂停音乐"
     static let description = IntentDescription("切换当前播放状态，若队列为空则播放收藏歌曲。")
@@ -22,13 +39,14 @@ struct PlayPauseMusicIntent: AppIntent {
         if env.playerService.currentTrack == nil {
             if !env.libraryStore.favorites.isEmpty {
                 env.playerService.play(tracks: env.libraryStore.favorites, startIndex: 0)
-                return .result(dialog: "已开始播放我喜欢的音乐。")
+                await env.playerService.waitUntilLoadSettles()
+                return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "我喜欢的音乐")))
             }
             return .result(dialog: "当前播放队列为空。")
         }
         env.playerService.togglePlayPause()
-        let stateText = env.playerService.status == .playing ? "正在播放" : "已暂停"
-        return .result(dialog: "\(stateText)：\(env.playerService.currentTrack?.title ?? "音乐")")
+        await env.playerService.waitUntilLoadSettles()
+        return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "音乐")))
     }
 }
 
@@ -47,7 +65,8 @@ struct NextTrackIntent: AppIntent {
             return .result(dialog: "当前播放队列为空。")
         }
         env.playerService.next()
-        return .result(dialog: "已切换到：\(env.playerService.currentTrack?.title ?? "下一首")")
+        await env.playerService.waitUntilLoadSettles()
+        return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "下一首")))
     }
 }
 
@@ -66,7 +85,8 @@ struct PreviousTrackIntent: AppIntent {
             return .result(dialog: "当前播放队列为空。")
         }
         env.playerService.previous()
-        return .result(dialog: "已切换到：\(env.playerService.currentTrack?.title ?? "上一首")")
+        await env.playerService.waitUntilLoadSettles()
+        return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "上一首")))
     }
 }
 
@@ -86,7 +106,8 @@ struct PlayFavoritesIntent: AppIntent {
             return .result(dialog: "收藏列表为空。")
         }
         env.playerService.play(tracks: favs, startIndex: 0)
-        return .result(dialog: "正在播放我喜欢的音乐，共 \(favs.count) 首。")
+        await env.playerService.waitUntilLoadSettles()
+        return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "我喜欢的音乐")))
     }
 }
 
@@ -103,6 +124,7 @@ struct SetSleepTimerIntent: AppIntent {
         guard let env = AppCommandCenter.shared.environment else {
             return .result(dialog: "请先打开音乐 App。")
         }
+        await env.bootstrapIfNeeded()
         if minutes <= 0 {
             env.playerService.cancelSleepTimer()
             return .result(dialog: "已取消定时关闭。")

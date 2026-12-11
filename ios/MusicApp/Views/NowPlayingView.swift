@@ -11,6 +11,7 @@ struct NowPlayingView: View {
     @State private var showEqualizer = false
     @State private var showInspector = false
     @State private var showLrcImporter = false
+    @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
     @State private var isScrubbing = false
     @State private var scrubValue: TimeInterval = 0
@@ -198,7 +199,7 @@ struct NowPlayingView: View {
                                     Button {
                                         env.playbackRate = rate
                                     } label: {
-                                        let label = rate == 1.0 ? "1.0x（正常）" : String(format: "%.2gx", rate)
+                                        let label = rate == 1.0 ? "1.0x（正常）" : formatPlaybackRate(rate)
                                         if abs(env.playbackRate - rate) < 0.01 {
                                             Label(label, systemImage: "checkmark")
                                         } else {
@@ -213,7 +214,7 @@ struct NowPlayingView: View {
                                     .font(.system(size: 10, weight: .semibold))
                                 Text(
                                     abs(env.playbackRate - 1.0) > 0.01
-                                        ? "\(qualityBadgeText(displayedQuality)) · \(String(format: "%.2gx", env.playbackRate))"
+                                        ? "\(qualityBadgeText(displayedQuality)) · \(formatPlaybackRate(env.playbackRate))"
                                         : qualityBadgeText(displayedQuality)
                                 )
                                     .font(.caption2.weight(.semibold))
@@ -419,9 +420,11 @@ struct NowPlayingView: View {
                     guard let url = urls.first, let current = env.playerService.currentTrack else { return }
                     let accessed = url.startAccessingSecurityScopedResource()
                     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    if let text = try? String(contentsOf: url, encoding: .utf8) {
-                        _ = try? env.lyricOverrideStore.saveLyric(text, for: current)
+                    do {
+                        _ = try env.lyricOverrideStore.saveLyric(fromFileURL: url, for: current)
                         env.playerService.reloadCurrentLyrics()
+                    } catch {
+                        lrcImportError = LogRedactor.redact(error.localizedDescription)
                     }
                 },
                 onCancelled: {
@@ -430,6 +433,27 @@ struct NowPlayingView: View {
             )
             .ignoresSafeArea()
         }
+        .alert(
+            "导入歌词失败",
+            isPresented: Binding(
+                get: { lrcImportError != nil },
+                set: { if !$0 { lrcImportError = nil } }
+            )
+        ) {
+            Button("知道了", role: .cancel) { lrcImportError = nil }
+        } message: {
+            Text(lrcImportError ?? "")
+        }
+    }
+
+    private func formatPlaybackRate(_ rate: Float) -> String {
+        if abs(rate - Float(Int(rate))) < 0.001 {
+            return String(format: "%.1fx", rate)
+        }
+        if abs((rate * 10).rounded() - rate * 10) < 0.01 {
+            return String(format: "%.1fx", rate)
+        }
+        return String(format: "%.2fx", rate)
     }
 
     private func sleepTimerBadge(player: AudioPlayerService) -> String? {

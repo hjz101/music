@@ -1,3 +1,4 @@
+import CryptoKit
 import MusicCore
 import Observation
 import SwiftUI
@@ -8,6 +9,7 @@ import UIKit
 final class PlaylistCoverStore {
     private let directory: URL
     private(set) var revision: Int = 0
+    private var cachedURLByPlaylistId: [String: URL] = [:]
 
     init(directory: URL) {
         self.directory = directory
@@ -16,8 +18,17 @@ final class PlaylistCoverStore {
 
     func coverURL(for playlistId: String) -> URL? {
         _ = revision
-        let url = fileURL(for: playlistId)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        if let cached = cachedURLByPlaylistId[playlistId],
+           FileManager.default.fileExists(atPath: cached.path) {
+            return cached
+        }
+        let prefix = Self.hashedPrefix(for: playlistId)
+        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil),
+           let match = files.first(where: { $0.lastPathComponent.hasPrefix(prefix + "-") && $0.pathExtension == "jpg" }) {
+            cachedURLByPlaylistId[playlistId] = match
+            return match
+        }
+        return nil
     }
 
     func saveCover(imageData: Data, for playlistId: String) throws -> URL {
@@ -29,23 +40,39 @@ final class PlaylistCoverStore {
             throw CocoaError(.fileWriteUnknown)
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let dest = fileURL(for: playlistId)
+        let prefix = Self.hashedPrefix(for: playlistId)
+        let dest = directory.appendingPathComponent("\(prefix)-\(UUID().uuidString.prefix(8)).jpg")
         try jpeg.write(to: dest, options: .atomic)
+
+        // Remove superseded cover files for this playlist so every update yields a fresh URL.
+        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for file in files where file.lastPathComponent.hasPrefix(prefix + "-") && file != dest {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        cachedURLByPlaylistId[playlistId] = dest
         revision &+= 1
         return dest
     }
 
     func removeCover(for playlistId: String) {
-        let url = fileURL(for: playlistId)
-        if FileManager.default.fileExists(atPath: url.path) {
-            try? FileManager.default.removeItem(at: url)
-            revision &+= 1
+        let prefix = Self.hashedPrefix(for: playlistId)
+        cachedURLByPlaylistId.removeValue(forKey: playlistId)
+        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            var removedAny = false
+            for file in files where file.lastPathComponent.hasPrefix(prefix + "-") {
+                try? FileManager.default.removeItem(at: file)
+                removedAny = true
+            }
+            if removedAny {
+                revision &+= 1
+            }
         }
     }
 
-    private func fileURL(for playlistId: String) -> URL {
-        let safe = playlistId.replacingOccurrences(of: "/", with: "_")
-        return directory.appendingPathComponent("\(safe).jpg")
+    private static func hashedPrefix(for playlistId: String) -> String {
+        let digest = SHA256.hash(data: Data(playlistId.utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func downscale(image: UIImage, maxDimension: CGFloat) -> UIImage {
@@ -190,9 +217,8 @@ struct TrackInspectorSheet: View {
     private func loadTechnicalInfo() async {
         defer { isLoadingTech = false }
         let quality = activeQuality ?? env.playerService.preferredQuality
-        if track.sourceKind == .local,
-           let resolved = try? env.localLibraryManager.resolveLocalMediaSource(for: track) {
-            techInfo = await AudioFileInfoReader.inspect(url: resolved.url)
+        if track.sourceKind == .local {
+            techInfo = await env.localLibraryManager.inspectAudioInfo(for: track)
             return
         }
         if let downloaded = env.downloadManager.localMediaSource(for: track) {

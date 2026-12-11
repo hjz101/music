@@ -1,8 +1,27 @@
+import CoreFoundation
 import CryptoKit
 import Foundation
 
+public enum LyricImportError: Error, LocalizedError, Equatable, Sendable {
+    case fileTooLarge(Int)
+    case unsupportedEncoding
+    case emptyOrUnusableLyrics
+
+    public var errorDescription: String? {
+        switch self {
+        case .fileTooLarge(let maxKB):
+            return "歌词文件过大（上限 \(maxKB) KB）"
+        case .unsupportedEncoding:
+            return "无法识别歌词文件编码（支持 UTF-8 / UTF-16 / GBK）"
+        case .emptyOrUnusableLyrics:
+            return "歌词文件为空或不包含有效歌词行"
+        }
+    }
+}
+
 /// Persists user-imported `.lrc` / plain-text lyrics per track on disk without SwiftData schema changes.
 public final class LyricOverrideStore: @unchecked Sendable {
+    public static let maxFileBytes = 1_048_576 // 1 MB
     private let directory: URL
 
     public init(directory: URL) {
@@ -13,13 +32,57 @@ public final class LyricOverrideStore: @unchecked Sendable {
     @discardableResult
     public func saveLyric(_ rawText: String, for track: Track) throws -> LyricDocument {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw CocoaError(.fileReadCorruptFile)
+        let parsed = LRCParser.parse(lyric: trimmed)
+        guard !parsed.lines.isEmpty else {
+            throw LyricImportError.emptyOrUnusableLyrics
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let dest = fileURL(for: track)
         try trimmed.write(to: dest, atomically: true, encoding: .utf8)
-        return LRCParser.parse(lyric: trimmed)
+        return parsed
+    }
+
+    @discardableResult
+    public func saveLyric(fromFileURL url: URL, for track: Track) throws -> LyricDocument {
+        if let vals = try? url.resourceValues(forKeys: [.fileSizeKey]),
+           let size = vals.fileSize,
+           size > Self.maxFileBytes {
+            throw LyricImportError.fileTooLarge(Self.maxFileBytes / 1024)
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: Self.maxFileBytes + 1) ?? Data()
+        if data.count > Self.maxFileBytes {
+            throw LyricImportError.fileTooLarge(Self.maxFileBytes / 1024)
+        }
+        guard let decoded = Self.decodeText(from: data) else {
+            throw LyricImportError.unsupportedEncoding
+        }
+        return try saveLyric(decoded, for: track)
+    }
+
+    public static func decodeText(from data: Data) -> String? {
+        guard !data.isEmpty else { return nil }
+        // Only treat as UTF-16 when a UTF-16 BOM is present; otherwise arbitrary even-length GBK bytes decode as UTF-16 mojibake.
+        if data.count >= 2 {
+            let b0 = data[data.startIndex]
+            let b1 = data[data.index(after: data.startIndex)]
+            if (b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF) {
+                if let utf16 = String(data: data, encoding: .utf16) {
+                    return utf16
+                }
+            }
+        }
+        if let utf8 = String(data: data, encoding: .utf8) {
+            return utf8
+        }
+        let gb18030 = CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        )
+        if let gbk = String(data: data, encoding: String.Encoding(rawValue: gb18030)) {
+            return gbk
+        }
+        return nil
     }
 
     public func loadLyric(for track: Track) -> LyricDocument? {

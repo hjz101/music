@@ -51,13 +51,21 @@ final class AppEnvironment {
     }
     var dataSaverSettings: DataSaverSettings {
         didSet {
+            dataSaverBox.value = dataSaverSettings
             if let data = try? JSONEncoder().encode(dataSaverSettings) {
                 UserDefaults.standard.set(data, forKey: Self.dataSaverSettingsKey)
             }
             applyDownloadNetworkPolicy()
         }
     }
-    private var hasBootstrapped = false
+    private var bootstrapTask: Task<Void, Never>?
+    private let dataSaverBox: DataSaverBox
+    var isSceneActive: Bool = false
+
+    private final class DataSaverBox {
+        var value: DataSaverSettings
+        init(_ value: DataSaverSettings) { self.value = value }
+    }
 
     init() {
         let schema = Schema([
@@ -128,6 +136,8 @@ final class AppEnvironment {
         } else {
             savedDataSaver = DataSaverSettings()
         }
+        let dsBox = DataSaverBox(savedDataSaver)
+        self.dataSaverBox = dsBox
 
         let dlManager = DownloadManager(
             modelContext: modelContainer.mainContext,
@@ -140,14 +150,7 @@ final class AppEnvironment {
                 plugManager.enabledMediaResolvers()
             },
             canDownloadNow: {
-                let currentDS: DataSaverSettings
-                if let dsData = UserDefaults.standard.data(forKey: Self.dataSaverSettingsKey),
-                   let decoded = try? JSONDecoder().decode(DataSaverSettings.self, from: dsData) {
-                    currentDS = decoded
-                } else {
-                    currentDS = DataSaverSettings()
-                }
-                return currentDS.allowsDownload(isCellular: netMonitor.isCellular)
+                dsBox.value.allowsDownload(isCellular: netMonitor.isCellular)
             }
         )
 
@@ -190,9 +193,17 @@ final class AppEnvironment {
                 return dlManager.localMediaSource(for: track)
                     ?? cacheManager.completeCachedSource(for: track, quality: quality)
             },
-            localLyricsLookup: { _, fileURL in
-                guard let fileURL else { return nil }
-                return await LocalLibraryManager.readEmbeddedOrSiblingLyrics(from: fileURL)
+            localLyricsLookup: { track, fileURL in
+                if let fileURL {
+                    return await LocalLibraryManager.readEmbeddedOrSiblingLyrics(from: fileURL)
+                }
+                if track.sourceKind == .local {
+                    return await localManager.readLocalLyrics(for: track)
+                }
+                if let dlURL = dlManager.localMediaSource(for: track)?.url {
+                    return await LocalLibraryManager.readEmbeddedOrSiblingLyrics(from: dlURL)
+                }
+                return nil
             },
             customLyricsLookup: { track in
                 lrcStore.loadLyric(for: track)
@@ -201,14 +212,7 @@ final class AppEnvironment {
                 cacheManager.cacheKey(for: track, quality: quality)
             },
             effectiveQualityProvider: { preferred in
-                let currentDS: DataSaverSettings
-                if let dsData = UserDefaults.standard.data(forKey: Self.dataSaverSettingsKey),
-                   let decoded = try? JSONDecoder().decode(DataSaverSettings.self, from: dsData) {
-                    currentDS = decoded
-                } else {
-                    currentDS = DataSaverSettings()
-                }
-                return currentDS.effectiveQuality(preferred: preferred, isCellular: netMonitor.isCellular)
+                dsBox.value.effectiveQuality(preferred: preferred, isCellular: netMonitor.isCellular)
             },
             onSnapshotChanged: { snapshot in
                 libStore.savePlaybackSnapshot(snapshot)
@@ -229,8 +233,17 @@ final class AppEnvironment {
         AppCommandCenter.shared.environment = self
     }
 
+    func handleSceneActiveChanged(_ active: Bool) {
+        isSceneActive = active
+        if active {
+            applyDownloadNetworkPolicy()
+        } else {
+            downloadManager.pauseAll()
+        }
+    }
+
     private func applyDownloadNetworkPolicy() {
-        if dataSaverSettings.allowsDownload(isCellular: networkMonitor.isCellular) {
+        if isSceneActive && dataSaverSettings.allowsDownload(isCellular: networkMonitor.isCellular) {
             downloadManager.resumeAll()
         } else {
             downloadManager.pauseAll()
@@ -238,12 +251,18 @@ final class AppEnvironment {
     }
 
     func bootstrapIfNeeded() async {
-        guard !hasBootstrapped else { return }
-        hasBootstrapped = true
-        await pluginManager.loadAllEnabledPlugins()
-        await localLibraryManager.refreshFolders()
-        if let snapshot = libraryStore.loadPlaybackSnapshot() {
-            playerService.restore(snapshot: snapshot)
+        if let existing = bootstrapTask {
+            await existing.value
+            return
         }
+        let task = Task { @MainActor in
+            await pluginManager.loadAllEnabledPlugins()
+            await localLibraryManager.refreshFolders()
+            if playerService.queue.isEmpty, let snapshot = libraryStore.loadPlaybackSnapshot() {
+                playerService.restore(snapshot: snapshot)
+            }
+        }
+        bootstrapTask = task
+        await task.value
     }
 }

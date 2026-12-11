@@ -177,6 +177,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
+        player.defaultRate = desiredPlaybackRate
         player.play()
         if abs(desiredPlaybackRate - 1.0) > 0.01 {
             player.rate = desiredPlaybackRate
@@ -186,6 +187,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     public func setPlaybackRate(_ rate: Float) {
         let clamped = min(2.0, max(0.5, rate.isFinite ? rate : 1.0))
         desiredPlaybackRate = clamped
+        player.defaultRate = clamped
         if player.timeControlStatus == .playing || player.rate > 0 {
             player.rate = clamped
         }
