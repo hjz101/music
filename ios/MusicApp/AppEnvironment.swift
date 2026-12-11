@@ -27,6 +27,7 @@ final class AppEnvironment {
     init() {
         let schema = Schema([
             InstalledPluginRecord.self,
+            PluginSubscriptionRecord.self,
             FavoriteTrackRecord.self,
             PlayHistoryRecord.self,
             UserPlaylistRecord.self,

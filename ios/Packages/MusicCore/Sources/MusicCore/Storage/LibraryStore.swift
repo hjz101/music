@@ -18,6 +18,10 @@ public final class LibraryStore {
         reload()
     }
 
+    private var hasPlayHistoryEntity: Bool {
+        modelContext.container.schema.entities.contains { $0.name == "PlayHistoryRecord" }
+    }
+
     public func reload() {
         let favDescriptor = FetchDescriptor<FavoriteTrackRecord>(
             sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
@@ -31,11 +35,15 @@ public final class LibraryStore {
         )
         playlists = (try? modelContext.fetch(playlistDescriptor)) ?? []
 
-        let historyDescriptor = FetchDescriptor<PlayHistoryRecord>(
-            sortBy: [SortDescriptor(\.playedAt, order: .reverse)]
-        )
-        let historyRecords = (try? modelContext.fetch(historyDescriptor)) ?? []
-        playHistory = historyRecords.compactMap { $0.decodedTrack() }
+        if hasPlayHistoryEntity {
+            let historyDescriptor = FetchDescriptor<PlayHistoryRecord>(
+                sortBy: [SortDescriptor(\.playedAt, order: .reverse)]
+            )
+            let historyRecords = (try? modelContext.fetch(historyDescriptor)) ?? []
+            playHistory = historyRecords.compactMap { $0.decodedTrack() }
+        } else {
+            playHistory = []
+        }
     }
 
     public func isFavorite(_ track: Track) -> Bool {
@@ -159,6 +167,7 @@ public final class LibraryStore {
     }
 
     public func recordPlay(_ track: Track, at date: Date = Date()) {
+        guard hasPlayHistoryEntity else { return }
         let key = Self.trackKey(track)
         let sanitized = track.sanitizedForPersistence()
         guard let data = try? JSONEncoder().encode(sanitized) else { return }

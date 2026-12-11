@@ -31,7 +31,9 @@ private func makeInMemoryContainer() throws -> ModelContainer {
     let config = ModelConfiguration(isStoredInMemoryOnly: true)
     return try ModelContainer(
         for: InstalledPluginRecord.self,
+        PluginSubscriptionRecord.self,
         FavoriteTrackRecord.self,
+        PlayHistoryRecord.self,
         UserPlaylistRecord.self,
         PlaybackStateRecord.self,
         configurations: config

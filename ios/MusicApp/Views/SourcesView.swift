@@ -8,12 +8,19 @@ struct SourcesView: View {
     @State private var showURLImport = false
     @State private var importURLString = ""
     @State private var showFileImporter = false
+    @State private var showBackupImporter = false
     @State private var isImporting = false
+    @State private var isRefreshingSubs = false
     @State private var importFeedback: String?
     @State private var selectedPluginForConfig: InstalledPluginRecord?
     @State private var showAddRemoteSource = false
     @State private var cacheUsageBytes: Int64 = 0
     @State private var cacheCapMB: Int = 1024
+    @State private var healthById: [String: SourceHealthResult] = [:]
+    @State private var checkingHealthIds: Set<String> = []
+    @State private var exportedBackupURL: URL?
+    @State private var passwordUpdateTarget: RemoteSourceRecord?
+    @State private var updatedRemotePassword = ""
 
     private var catalogPlugins: [InstalledPluginRecord] {
         env.pluginManager.installedPlugins.filter { $0.protocolKind == .musicFree }
@@ -55,6 +62,10 @@ struct SourcesView: View {
                         }
 
                         playbackAndCacheSection
+
+                        if !env.pluginManager.subscriptions.isEmpty {
+                            subscriptionsSection
+                        }
 
                         VStack(alignment: .leading, spacing: 10) {
                             GlassSectionHeader(
@@ -130,6 +141,8 @@ struct SourcesView: View {
                                 }
                             }
                         }
+
+                        backupAndRestoreSection
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 8)
@@ -189,6 +202,46 @@ struct SourcesView: View {
                     }
                 )
                 .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showBackupImporter) {
+                DocumentPickerSheet(
+                    mode: .backupJSON,
+                    onPicked: { urls in
+                        showBackupImporter = false
+                        if let url = urls.first {
+                            handleBackupImport(url: url)
+                        }
+                    },
+                    onCancelled: {
+                        showBackupImporter = false
+                    }
+                )
+                .ignoresSafeArea()
+            }
+            .alert(
+                "更新远端密码",
+                isPresented: Binding(
+                    get: { passwordUpdateTarget != nil },
+                    set: { if !$0 { passwordUpdateTarget = nil } }
+                )
+            ) {
+                SecureField("输入新密码（存储于 Keychain）", text: $updatedRemotePassword)
+                Button("取消", role: .cancel) {
+                    passwordUpdateTarget = nil
+                    updatedRemotePassword = ""
+                }
+                Button("保存") {
+                    if let target = passwordUpdateTarget {
+                        do {
+                            try env.remoteLibraryManager.updatePassword(updatedRemotePassword, forSourceId: target.sourceId)
+                            importFeedback = "已更新「\(target.name)」密码"
+                        } catch {
+                            importFeedback = LogRedactor.redact(error.localizedDescription)
+                        }
+                    }
+                    passwordUpdateTarget = nil
+                    updatedRemotePassword = ""
+                }
             }
             .sheet(item: $selectedPluginForConfig) { plugin in
                 PluginConfigSheet(plugin: plugin)
@@ -352,6 +405,10 @@ struct SourcesView: View {
                     if !platforms.isEmpty {
                         Text("· " + platforms.map { $0.uppercased() }.joined(separator: "/"))
                     }
+                    if let health = healthById[plugin.pluginId] {
+                        Text("· \(health.isHealthy ? "\(health.latencyMs)ms" : "异常")")
+                            .foregroundStyle(health.isHealthy ? AppTheme.accentMint : AppTheme.accentRose)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(AppTheme.textSecondary)
@@ -389,6 +446,24 @@ struct SourcesView: View {
             }
 
             Button {
+                Task { await runPluginHealthCheck(pluginId: plugin.pluginId) }
+            } label: {
+                if checkingHealthIds.contains(plugin.pluginId) {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                        .frame(width: 32, height: 32)
+                } else {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .frame(width: 32, height: 32)
+                        .background(AppTheme.surfaceSubtle, in: Circle())
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("检测延迟")
+
+            Button {
                 selectedPluginForConfig = plugin
             } label: {
                 Image(systemName: "slider.horizontal.3")
@@ -417,6 +492,18 @@ struct SourcesView: View {
         .padding(14)
         .glassCard(cornerRadius: 20)
         .contextMenu {
+            if plugin.sourceURLString != nil {
+                Button {
+                    Task { await refreshSinglePlugin(plugin) }
+                } label: {
+                    Label("从原链接检查更新", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            Button {
+                Task { await runPluginHealthCheck(pluginId: plugin.pluginId) }
+            } label: {
+                Label("诊断测速", systemImage: "waveform.path.ecg")
+            }
             Button {
                 selectedPluginForConfig = plugin
             } label: {
@@ -431,7 +518,7 @@ struct SourcesView: View {
     }
 
     private func remoteSourceCard(_ source: RemoteSourceRecord) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(systemName: source.kind == .webdav ? "externaldrive.connected.to.line.below" : "server.rack")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(source.kind == .webdav ? AppTheme.mintGradient : AppTheme.roseGradient)
@@ -447,6 +534,12 @@ struct SourcesView: View {
                         text: source.kind.displayName,
                         tint: source.kind == .webdav ? AppTheme.accentMint : AppTheme.accentRose
                     )
+                    if let health = healthById[source.sourceId] {
+                        GlassBadge(
+                            text: health.isHealthy ? "\(health.latencyMs)ms" : "异常",
+                            tint: health.isHealthy ? AppTheme.accentMint : AppTheme.accentRose
+                        )
+                    }
                 }
                 Text(source.baseURLString)
                     .font(.caption)
@@ -455,6 +548,24 @@ struct SourcesView: View {
             }
 
             Spacer(minLength: 4)
+
+            Button {
+                Task { await runRemoteHealthCheck(sourceId: source.sourceId) }
+            } label: {
+                if checkingHealthIds.contains(source.sourceId) {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                        .frame(width: 32, height: 32)
+                } else {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .frame(width: 32, height: 32)
+                        .background(AppTheme.surfaceSubtle, in: Circle())
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("检测连接")
 
             Button(role: .destructive) {
                 try? env.remoteLibraryManager.deleteSource(id: source.sourceId)
@@ -469,6 +580,234 @@ struct SourcesView: View {
         }
         .padding(14)
         .glassCard(cornerRadius: 20)
+        .contextMenu {
+            Button {
+                updatedRemotePassword = ""
+                passwordUpdateTarget = source
+            } label: {
+                Label("更新密码（Keychain）", systemImage: "key.fill")
+            }
+            Button {
+                Task { await runRemoteHealthCheck(sourceId: source.sourceId) }
+            } label: {
+                Label("测试连接与延迟", systemImage: "waveform.path.ecg")
+            }
+            Button(role: .destructive) {
+                try? env.remoteLibraryManager.deleteSource(id: source.sourceId)
+            } label: {
+                Label("删除远端源", systemImage: "trash")
+            }
+        }
+    }
+
+    private var subscriptionsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            GlassSectionHeader(
+                title: "插件订阅",
+                subtitle: "一键拉取并原地更新，保留已配置的变量与优先级",
+                actionTitle: isRefreshingSubs ? "更新中..." : "全部更新",
+                action: {
+                    guard !isRefreshingSubs else { return }
+                    Task { await refreshAllSubscriptions() }
+                }
+            )
+            VStack(spacing: 10) {
+                ForEach(env.pluginManager.subscriptions, id: \.urlString) { sub in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(sub.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+                            Text(sub.urlString)
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            Task { await refreshSingleSubscription(sub) }
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.caption.bold())
+                                .foregroundStyle(AppTheme.accentPrimary)
+                                .frame(width: 32, height: 32)
+                                .background(AppTheme.surfaceSubtle, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRefreshingSubs)
+
+                        Button(role: .destructive) {
+                            try? env.pluginManager.deleteSubscription(urlString: sub.urlString)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption.bold())
+                                .foregroundStyle(AppTheme.accentRose)
+                                .frame(width: 32, height: 32)
+                                .background(AppTheme.accentRose.opacity(0.10), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(14)
+                    .glassCard(cornerRadius: 18)
+                }
+            }
+        }
+    }
+
+    private var backupAndRestoreSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            GlassSectionHeader(
+                title: "数据备份与恢复",
+                subtitle: "仅包含收藏、歌单、订阅链接及远端配置，绝不导出密码或 API Key"
+            )
+            VStack(spacing: 10) {
+                HStack(spacing: 12) {
+                    Button {
+                        prepareBackupExport()
+                    } label: {
+                        Label("生成备份", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        showBackupImporter = true
+                    } label: {
+                        Label("导入 JSON", systemImage: "square.and.arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let exportedBackupURL {
+                    ShareLink(item: exportedBackupURL) {
+                        Label("分享 / 保存备份文件（\(exportedBackupURL.lastPathComponent)）", systemImage: "doc.badge.arrow.up")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentInkForeground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.accentInk, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(14)
+            .glassCard(cornerRadius: 20)
+        }
+    }
+
+    private func runPluginHealthCheck(pluginId: String) async {
+        checkingHealthIds.insert(pluginId)
+        defer { checkingHealthIds.remove(pluginId) }
+        let res = await env.pluginManager.checkHealth(pluginId: pluginId)
+        healthById[pluginId] = res
+        importFeedback = res.isHealthy
+            ? "诊断正常：\(res.message)（\(res.latencyMs) ms）"
+            : "诊断异常：\(res.message)"
+    }
+
+    private func runRemoteHealthCheck(sourceId: String) async {
+        checkingHealthIds.insert(sourceId)
+        defer { checkingHealthIds.remove(sourceId) }
+        let res = await env.remoteLibraryManager.checkHealth(sourceId: sourceId)
+        healthById[sourceId] = res
+        importFeedback = res.isHealthy
+            ? "远端连接正常（\(res.latencyMs) ms）"
+            : "远端连接异常：\(res.message)"
+    }
+
+    private func refreshAllSubscriptions() async {
+        isRefreshingSubs = true
+        defer { isRefreshingSubs = false }
+        let res = await env.pluginManager.refreshAllSubscriptions()
+        importFeedback = "订阅更新完成：更新 \(res.updatedPlugins) 个插件" + (res.failedCount > 0 ? "，\(res.failedCount) 个订阅失败" : "")
+    }
+
+    private func refreshSingleSubscription(_ sub: PluginSubscriptionRecord) async {
+        isRefreshingSubs = true
+        defer { isRefreshingSubs = false }
+        do {
+            let count = try await env.pluginManager.refreshSubscription(urlString: sub.urlString)
+            importFeedback = "已更新「\(sub.name)」（\(count) 个插件）"
+        } catch {
+            importFeedback = LogRedactor.redact(error.localizedDescription)
+        }
+    }
+
+    private func refreshSinglePlugin(_ plugin: InstalledPluginRecord) async {
+        isImporting = true
+        defer { isImporting = false }
+        do {
+            let updated = try await env.pluginManager.updatePluginFromSource(pluginId: plugin.pluginId)
+            importFeedback = "已更新「\(updated.name)」至 v\(updated.version)"
+        } catch {
+            importFeedback = LogRedactor.redact(error.localizedDescription)
+        }
+    }
+
+    private func prepareBackupExport() {
+        do {
+            let data = try LibraryBackupService.exportJSON(
+                libraryStore: env.libraryStore,
+                pluginManager: env.pluginManager,
+                remoteLibraryManager: env.remoteLibraryManager
+            )
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let filename = "music-backup-\(formatter.string(from: Date())).json"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+            try data.write(to: url, options: .atomic)
+            exportedBackupURL = url
+            importFeedback = "备份已生成（不含密码与密钥），请点击下方按钮保存或分享。"
+        } catch {
+            importFeedback = "导出备份失败：\(LogRedactor.redact(error.localizedDescription))"
+        }
+    }
+
+    private func handleBackupImport(url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let summary = try LibraryBackupService.importJSON(
+                data,
+                libraryStore: env.libraryStore,
+                pluginManager: env.pluginManager,
+                remoteLibraryManager: env.remoteLibraryManager
+            )
+            var parts: [String] = []
+            parts.append("收藏 +\(summary.favoritesAdded)")
+            parts.append("歌单 +\(summary.playlistsAdded)")
+            parts.append("订阅 +\(summary.subscriptionsAdded)")
+            parts.append("远端源 +\(summary.remoteSourcesAdded)")
+            var msg = "备份导入完成：" + parts.joined(separator: "、")
+            if summary.remoteSourcesAdded > 0 {
+                msg += "。请在远端源卡片长按补充 Keychain 密码。"
+            }
+            if summary.subscriptionsAdded > 0 {
+                msg += " 可点击上方「全部更新」同步插件。"
+            }
+            importFeedback = msg
+        } catch {
+            importFeedback = "导入备份失败：\(LogRedactor.redact(error.localizedDescription))"
+        }
     }
 
     private func emptyGlassHint(_ text: String) -> some View {

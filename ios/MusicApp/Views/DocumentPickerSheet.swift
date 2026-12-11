@@ -6,6 +6,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
     case audioFiles
     case folder
     case pluginScripts
+    case backupJSON
 
     var id: String { rawValue }
 }
@@ -39,10 +40,12 @@ struct DocumentPickerSheet: UIViewControllerRepresentable {
                 types.append(js)
             }
             contentTypes = types
+        case .backupJSON:
+            contentTypes = [.json]
         }
 
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
-        picker.allowsMultipleSelection = (mode != .folder)
+        picker.allowsMultipleSelection = (mode != .folder && mode != .backupJSON)
         picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator
         return picker

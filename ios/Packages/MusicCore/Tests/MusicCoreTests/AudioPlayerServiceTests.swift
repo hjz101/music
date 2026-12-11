@@ -87,12 +87,17 @@ struct AudioPlayerServiceTests {
 
         let tracks = [makeTrack("1"), makeTrack("2"), makeTrack("3")]
         service.play(tracks: tracks, startIndex: 2)
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let waitPlaying: @MainActor () async throws -> Void = {
+            let dl = Date().addingTimeInterval(2.0)
+            while service.status != .playing && Date() < dl {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+        try await waitPlaying()
 
         // Sequential stops at end
         service.playMode = .sequential
         backend.onDidPlayToEnd?()
-        try await Task.sleep(nanoseconds: 50_000_000)
         #expect(service.currentIndex == 2)
         #expect(service.status == .paused)
 
@@ -100,14 +105,17 @@ struct AudioPlayerServiceTests {
         service.playMode = .loopAll
         service.togglePlayPause()
         backend.onDidPlayToEnd?()
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await waitPlaying()
         #expect(service.currentIndex == 0)
 
         // LoopOne replays index 0
         service.playMode = .loopOne
         let countBefore = backend.loadedSources.count
         backend.onDidPlayToEnd?()
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let replayDeadline = Date().addingTimeInterval(2.0)
+        while backend.loadedSources.count <= countBefore && Date() < replayDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
         #expect(service.currentIndex == 0)
         #expect(backend.loadedSources.count >= countBefore)
 

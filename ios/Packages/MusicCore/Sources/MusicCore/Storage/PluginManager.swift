@@ -2,10 +2,23 @@ import Foundation
 import Observation
 import SwiftData
 
+public struct SourceHealthResult: Equatable, Sendable {
+    public let isHealthy: Bool
+    public let latencyMs: Int
+    public let message: String
+
+    public init(isHealthy: Bool, latencyMs: Int, message: String) {
+        self.isHealthy = isHealthy
+        self.latencyMs = latencyMs
+        self.message = message
+    }
+}
+
 @Observable
 @MainActor
 public final class PluginManager {
     public private(set) var installedPlugins: [InstalledPluginRecord] = []
+    public private(set) var subscriptions: [PluginSubscriptionRecord] = []
 
     private let modelContext: ModelContext
     private let pluginsDirectory: URL
@@ -76,7 +89,10 @@ public final class PluginManager {
 
     public func importPlugin(code: String, sourceURL: URL? = nil) async throws -> InstalledPluginRecord {
         let kind = try PluginFormatDetector.detect(code: code)
-        let pluginId = UUID().uuidString
+        let existingRecord = sourceURL.flatMap { url in
+            installedPlugins.first(where: { $0.sourceURLString == url.absoluteString })
+        }
+        let pluginId = existingRecord?.pluginId ?? UUID().uuidString
 
         // Atomic validation: instantiate & verify in memory BEFORE mutating state, disk, or SwiftData.
         let loaded = try await buildRuntime(pluginId: pluginId, protocolKind: kind, code: code)
@@ -91,8 +107,27 @@ public final class PluginManager {
             acc[pair.key.code] = pair.value.map(\.rawValue)
         }
         let platformsJSON = (try? String(data: JSONEncoder().encode(platformMap), encoding: .utf8)) ?? "{}"
-        let nextPriority = (installedPlugins.map(\.resolverPriority).max() ?? -1) + 1
 
+        if let record = existingRecord {
+            record.name = metadata.name
+            record.version = metadata.version
+            record.author = metadata.author
+            record.pluginDescription = metadata.description
+            record.protocolKindRaw = kind.rawValue
+            record.platformName = metadata.platformName
+            record.userVariablesSpecJSON = userVarsJSON
+            record.supportedPlatformsJSON = platformsJSON
+            try modelContext.save()
+
+            unloadRuntime(pluginId: pluginId)
+            if record.isEnabled {
+                registerRuntime(loaded, pluginId: pluginId)
+            }
+            reloadRecords()
+            return record
+        }
+
+        let nextPriority = (installedPlugins.map(\.resolverPriority).max() ?? -1) + 1
         let record = InstalledPluginRecord(
             pluginId: pluginId,
             name: metadata.name,
@@ -146,11 +181,114 @@ public final class PluginManager {
             if imported.isEmpty {
                 throw PluginError.invalidScript("订阅列表未包含任何可导入的有效插件")
             }
+            let subName = (root["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            upsertSubscription(
+                urlString: url.absoluteString,
+                name: (subName?.isEmpty == false ? subName! : (url.host ?? "插件订阅")),
+                pluginCount: imported.count
+            )
             return imported
         }
 
         let single = try await importPlugin(code: resp.body, sourceURL: url)
         return [single]
+    }
+
+    public func saveSubscriptionURL(_ url: URL, name: String? = nil) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+        let display = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        upsertSubscription(
+            urlString: url.absoluteString,
+            name: (display?.isEmpty == false ? display! : (url.host ?? "插件订阅")),
+            pluginCount: 0,
+            preserveExistingCount: true
+        )
+    }
+
+    public func refreshSubscription(urlString: String) async throws -> Int {
+        guard let url = URL(string: urlString) else {
+            throw PluginError.executionFailed("订阅 URL 无效")
+        }
+        let updated = try await importFromURL(url)
+        return updated.count
+    }
+
+    public func refreshAllSubscriptions() async -> (updatedPlugins: Int, failedCount: Int) {
+        var updatedPlugins = 0
+        var failedCount = 0
+        for sub in subscriptions {
+            do {
+                updatedPlugins += try await refreshSubscription(urlString: sub.urlString)
+            } catch {
+                failedCount += 1
+            }
+        }
+        return (updatedPlugins, failedCount)
+    }
+
+    public func deleteSubscription(urlString: String) throws {
+        let descriptor = FetchDescriptor<PluginSubscriptionRecord>(
+            predicate: #Predicate { $0.urlString == urlString }
+        )
+        if let record = try modelContext.fetch(descriptor).first {
+            modelContext.delete(record)
+            try modelContext.save()
+            reloadRecords()
+        }
+    }
+
+    public func updatePluginFromSource(pluginId: String) async throws -> InstalledPluginRecord {
+        guard let record = installedPlugins.first(where: { $0.pluginId == pluginId }),
+              let urlStr = record.sourceURLString,
+              let url = URL(string: urlStr) else {
+            throw PluginError.executionFailed("该插件无远端来源 URL，无法自动更新")
+        }
+        let imported = try await importFromURL(url)
+        return imported.first ?? record
+    }
+
+    public func checkHealth(pluginId: String) async -> SourceHealthResult {
+        guard let record = installedPlugins.first(where: { $0.pluginId == pluginId }) else {
+            return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "插件不存在")
+        }
+        guard record.isEnabled else {
+            return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "未启用")
+        }
+        let start = Date()
+        switch record.protocolKind {
+        case .musicFree:
+            guard let adapter = catalogAdapters[pluginId] else {
+                return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "运行态未加载")
+            }
+            do {
+                let page = try await adapter.search(query: "music", page: 1, type: .music)
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                return SourceHealthResult(
+                    isHealthy: true,
+                    latencyMs: ms,
+                    message: "正常（返回 \(page.tracks.count) 首）"
+                )
+            } catch {
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                return SourceHealthResult(
+                    isHealthy: false,
+                    latencyMs: ms,
+                    message: LogRedactor.redact(error.localizedDescription)
+                )
+            }
+        case .lxMusic:
+            guard lxResolvers[pluginId] != nil else {
+                return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "初始化未完成")
+            }
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            return SourceHealthResult(isHealthy: true, latencyMs: ms, message: "LX 运行态就绪")
+        case .qtPlugin:
+            guard qtResolvers[pluginId] != nil else {
+                return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "初始化未完成")
+            }
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            return SourceHealthResult(isHealthy: true, latencyMs: ms, message: "QT 运行态就绪")
+        }
     }
 
     public func setEnabled(_ enabled: Bool, forPluginId pluginId: String) async throws {
@@ -247,11 +385,54 @@ public final class PluginManager {
 
     // MARK: - Private
 
+    private var hasSubscriptionEntity: Bool {
+        modelContext.container.schema.entities.contains { $0.name == "PluginSubscriptionRecord" }
+    }
+
     private func reloadRecords() {
         let descriptor = FetchDescriptor<InstalledPluginRecord>(
             sortBy: [SortDescriptor(\.resolverPriority), SortDescriptor(\.installedAt)]
         )
         installedPlugins = (try? modelContext.fetch(descriptor)) ?? []
+
+        if hasSubscriptionEntity {
+            let subDescriptor = FetchDescriptor<PluginSubscriptionRecord>(
+                sortBy: [SortDescriptor(\.lastUpdatedAt, order: .reverse)]
+            )
+            subscriptions = (try? modelContext.fetch(subDescriptor)) ?? []
+        } else {
+            subscriptions = []
+        }
+    }
+
+    private func upsertSubscription(
+        urlString: String,
+        name: String,
+        pluginCount: Int,
+        preserveExistingCount: Bool = false
+    ) {
+        guard hasSubscriptionEntity else { return }
+        let descriptor = FetchDescriptor<PluginSubscriptionRecord>(
+            predicate: #Predicate { $0.urlString == urlString }
+        )
+        if let existing = (try? modelContext.fetch(descriptor))?.first {
+            existing.name = name
+            if !preserveExistingCount {
+                existing.pluginCount = pluginCount
+                existing.lastUpdatedAt = Date()
+            }
+        } else {
+            modelContext.insert(
+                PluginSubscriptionRecord(
+                    urlString: urlString,
+                    name: name,
+                    pluginCount: pluginCount,
+                    lastUpdatedAt: Date()
+                )
+            )
+        }
+        try? modelContext.save()
+        reloadRecords()
     }
 
     private func buildRuntime(

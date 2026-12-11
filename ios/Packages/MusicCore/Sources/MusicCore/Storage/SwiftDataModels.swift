@@ -69,6 +69,21 @@ public final class InstalledPluginRecord {
 }
 
 @Model
+public final class PluginSubscriptionRecord {
+    @Attribute(.unique) public var urlString: String
+    public var name: String
+    public var pluginCount: Int
+    public var lastUpdatedAt: Date
+
+    public init(urlString: String, name: String, pluginCount: Int = 0, lastUpdatedAt: Date = Date()) {
+        self.urlString = urlString
+        self.name = name
+        self.pluginCount = pluginCount
+        self.lastUpdatedAt = lastUpdatedAt
+    }
+}
+
+@Model
 public final class FavoriteTrackRecord {
     @Attribute(.unique) public var trackKey: String
     public var trackJSON: Data

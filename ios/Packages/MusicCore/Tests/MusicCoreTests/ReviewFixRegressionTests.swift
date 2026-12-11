@@ -227,7 +227,7 @@ struct ReviewFixRegressionTests {
     @Test @MainActor func moveResolverDownwardPlacesItemAtExpectedIndex() async throws {
         let config = ModelConfiguration(isStoredInMemoryOnly: true)
         let container = try ModelContainer(
-            for: InstalledPluginRecord.self, FavoriteTrackRecord.self, UserPlaylistRecord.self, PlaybackStateRecord.self,
+            for: InstalledPluginRecord.self, PluginSubscriptionRecord.self, FavoriteTrackRecord.self, PlayHistoryRecord.self, UserPlaylistRecord.self, PlaybackStateRecord.self,
             configurations: config
         )
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("move-\(UUID().uuidString)")

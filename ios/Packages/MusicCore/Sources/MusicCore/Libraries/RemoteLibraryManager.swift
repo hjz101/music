@@ -101,6 +101,40 @@ public final class RemoteLibraryManager {
         reloadSources()
     }
 
+    public func updatePassword(_ password: String, forSourceId sourceId: String) throws {
+        guard sources.contains(where: { $0.sourceId == sourceId }) else { return }
+        let key = Self.secretKey(for: sourceId)
+        if password.isEmpty {
+            try secretStore.delete(forKey: key)
+        } else {
+            try secretStore.set(password, forKey: key)
+        }
+        reloadSources()
+    }
+
+    public func checkHealth(sourceId: String) async -> SourceHealthResult {
+        guard let provider = providersById[sourceId] else {
+            return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "远端源不存在")
+        }
+        let start = Date()
+        do {
+            if let webdav = provider as? WebDAVProvider {
+                try await webdav.testConnection()
+            } else if let subsonic = provider as? OpenSubsonicProvider {
+                try await subsonic.testConnection()
+            }
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            return SourceHealthResult(isHealthy: true, latencyMs: ms, message: "连接正常")
+        } catch {
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            return SourceHealthResult(
+                isHealthy: false,
+                latencyMs: ms,
+                message: LogRedactor.redact(error.localizedDescription)
+            )
+        }
+    }
+
     public func provider(forSourceId sourceId: String) -> (any MusicSourceProvider)? {
         providersById[sourceId]
     }
