@@ -26,7 +26,16 @@
     if (!exported.platform || typeof exported.platform !== "string") {
       throw new Error("MusicFree plugin missing platform string");
     }
-    const supported = ["search", "getMediaSource", "getLyric", "importMusicSheet", "getMusicSheetInfo"];
+    const supported = [
+      "search",
+      "getMediaSource",
+      "getLyric",
+      "importMusicSheet",
+      "getMusicSheetInfo",
+      "getTopLists",
+      "getTopListDetail",
+      "getRecommendSheetsByTag"
+    ];
     const hasAny = supported.some(function (m) { return typeof exported[m] === "function"; });
     if (!hasAny) {
       throw new Error("MusicFree plugin exports no supported methods");

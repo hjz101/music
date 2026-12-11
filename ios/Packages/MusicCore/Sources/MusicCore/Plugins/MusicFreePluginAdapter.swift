@@ -57,6 +57,8 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
             if capNames.contains("getLyric") { caps.insert(.lyric) }
             if capNames.contains("importMusicSheet") { caps.insert(.importSheet) }
             if capNames.contains("getMusicSheetInfo") { caps.insert(.sheetDetail) }
+            if capNames.contains("getTopLists") { caps.insert(.topList) }
+            if capNames.contains("getRecommendSheetsByTag") { caps.insert(.recommendSheets) }
         }
 
         let platformCode = PlatformCode.normalize(platform)
@@ -338,5 +340,118 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
         guard let rawLyric, !rawLyric.isEmpty else { return nil }
         let translation = dict["tlyric"]?.stringValue ?? dict["translation"]?.stringValue
         return LyricPayload(rawLyric: rawLyric, translation: translation)
+    }
+
+    public func fetchTopLists() async throws -> [TopListGroup] {
+        guard capabilities.contains(.topList) else {
+            throw PluginError.unsupportedCapability
+        }
+        let result = try await runtime.callAsyncFunction("__mfInvoke", argumentsPrefix: ["getTopLists", "[]"])
+        guard case .array(let items) = result else {
+            return []
+        }
+
+        var groups: [TopListGroup] = []
+        var flatLists: [TopListSummary] = []
+
+        for item in items {
+            guard case .object(let dict) = item else { continue }
+            if case .array(let subItems) = dict["data"] {
+                let groupTitle = dict["title"]?.stringValue ?? dict["name"]?.stringValue ?? "排行榜"
+                let lists = subItems.compactMap { parseTopListSummary(from: $0) }
+                if !lists.isEmpty {
+                    groups.append(TopListGroup(id: "\(sourceId)::\(groupTitle)::\(groups.count)", title: groupTitle, lists: lists))
+                }
+            } else if let summary = parseTopListSummary(from: item) {
+                flatLists.append(summary)
+            }
+        }
+        if !flatLists.isEmpty {
+            groups.insert(TopListGroup(id: "\(sourceId)::all", title: "精选榜单", lists: flatLists), at: 0)
+        }
+        return groups
+    }
+
+    public func fetchTopListDetail(list: TopListSummary, page: Int) async throws -> PlaylistDetailPage {
+        guard capabilities.contains(.topList) else {
+            throw PluginError.unsupportedCapability
+        }
+        var listObj: [String: Any] = [
+            "id": list.id,
+            "title": list.title,
+            "platform": metadata.platformName ?? metadata.name
+        ]
+        if let desc = list.description { listObj["description"] = desc }
+        if let raw = list.rawPayload {
+            for (k, v) in raw {
+                listObj[k] = v.toFoundationObject()
+            }
+        }
+        let args: [Any] = [listObj, page]
+        let argsData = try JSONSerialization.data(withJSONObject: args)
+        let argsJson = String(data: argsData, encoding: .utf8) ?? "[]"
+        let result = try await runtime.callAsyncFunction("__mfInvoke", argumentsPrefix: ["getTopListDetail", argsJson])
+
+        guard case .object(let dict) = result else {
+            throw PluginError.invalidResponse("getTopListDetail 未返回对象")
+        }
+        let isEnd: Bool
+        if case .bool(let flag) = dict["isEnd"] {
+            isEnd = flag
+        } else {
+            isEnd = true
+        }
+        var tracks: [Track] = []
+        if case .array(let listItems) = dict["musicList"] ?? dict["data"] {
+            tracks = listItems.compactMap { parseTrack(from: $0) }
+        }
+        return PlaylistDetailPage(playlist: nil, tracks: tracks, isEnd: isEnd)
+    }
+
+    public func fetchRecommendSheets(tag: String?, page: Int) async throws -> PlaylistSearchPage {
+        guard capabilities.contains(.recommendSheets) else {
+            throw PluginError.unsupportedCapability
+        }
+        let tagObj: [String: Any] = [
+            "id": tag ?? "",
+            "title": tag ?? "推荐"
+        ]
+        let args: [Any] = [tagObj, page]
+        let argsData = try JSONSerialization.data(withJSONObject: args)
+        let argsJson = String(data: argsData, encoding: .utf8) ?? "[]"
+        let result = try await runtime.callAsyncFunction("__mfInvoke", argumentsPrefix: ["getRecommendSheetsByTag", argsJson])
+
+        guard case .object(let dict) = result else {
+            throw PluginError.invalidResponse("getRecommendSheetsByTag 未返回对象")
+        }
+        let isEnd: Bool
+        if case .bool(let flag) = dict["isEnd"] {
+            isEnd = flag
+        } else {
+            isEnd = true
+        }
+        var playlists: [RemotePlaylist] = []
+        if case .array(let items) = dict["data"] {
+            playlists = items.compactMap { parseRemotePlaylist(from: $0) }
+        }
+        return PlaylistSearchPage(playlists: playlists, isEnd: isEnd)
+    }
+
+    private func parseTopListSummary(from value: JSONValue) -> TopListSummary? {
+        guard case .object(let dict) = value else { return nil }
+        let rawId = dict["id"]?.stringValue ?? dict["id"]?.doubleValue.map { String(Int($0)) } ?? ""
+        let title = (dict["title"]?.stringValue ?? dict["name"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawId.isEmpty, !title.isEmpty else { return nil }
+        let desc = dict["description"]?.stringValue
+        let artStr = dict["coverImg"]?.stringValue ?? dict["artwork"]?.stringValue ?? dict["pic"]?.stringValue
+        let artURL = artStr.flatMap(URL.init(string:))
+        return TopListSummary(
+            id: rawId,
+            sourceId: sourceId,
+            title: title,
+            description: desc,
+            artworkURL: artURL,
+            rawPayload: dict
+        )
     }
 }

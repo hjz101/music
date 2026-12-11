@@ -15,17 +15,23 @@ struct RootTabView: View {
                     }
                     .tag(0)
 
+                DiscoverView()
+                    .tabItem {
+                        Label("发现", systemImage: "sparkles")
+                    }
+                    .tag(1)
+
                 SearchView()
                     .tabItem {
                         Label("搜索", systemImage: "magnifyingglass")
                     }
-                    .tag(1)
+                    .tag(2)
 
                 SourcesView()
                     .tabItem {
                         Label("源管理", systemImage: "gearshape")
                     }
-                    .tag(2)
+                    .tag(3)
             }
 
             if env.playerService.currentTrack != nil {

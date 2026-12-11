@@ -1,0 +1,643 @@
+import MusicCore
+import SwiftUI
+
+struct DiscoverView: View {
+    @Environment(AppEnvironment.self) private var env
+
+    private enum DiscoverTab: String, CaseIterable {
+        case topLists = "排行榜"
+        case recommend = "推荐歌单"
+    }
+
+    @State private var selectedSourceId: String?
+    @State private var activeTab: DiscoverTab = .topLists
+    @State private var topListGroups: [TopListGroup] = []
+    @State private var recommendSheets: [RemotePlaylist] = []
+    @State private var recommendPage = 1
+    @State private var recommendIsEnd = true
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    private var discoverProviders: [any MusicSourceProvider] {
+        env.pluginManager.enabledCatalogProviders().filter {
+            $0.capabilities.contains(.topList) || $0.capabilities.contains(.recommendSheets)
+        }
+    }
+
+    private var activeProvider: (any MusicSourceProvider)? {
+        if let id = selectedSourceId, let found = discoverProviders.first(where: { $0.sourceId == id }) {
+            return found
+        }
+        return discoverProviders.first
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                PastelMeshBackground(
+                    artworkURL: env.playerService.currentTrack?.artworkURL,
+                    artworkOpacity: 0.14
+                )
+
+                if discoverProviders.isEmpty {
+                    VStack(spacing: 14) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 46))
+                            .foregroundStyle(AppTheme.primaryGradient)
+                        Text("暂无支持榜单或推荐的插件")
+                            .font(.title3.bold())
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("前往「源管理」导入支持排行榜（getTopLists）或推荐歌单（getRecommendSheetsByTag）的 MusicFree 插件后即可在此发现新歌。")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(28)
+                    .glassCard(cornerRadius: 24)
+                    .padding(.horizontal, 24)
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            sourceSelectorStrip
+
+                            if let provider = activeProvider,
+                               provider.capabilities.contains(.topList) && provider.capabilities.contains(.recommendSheets) {
+                                Picker("发现模式", selection: $activeTab) {
+                                    ForEach(DiscoverTab.allCases, id: \.self) { tab in
+                                        Text(tab.rawValue).tag(tab)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                            }
+
+                            if let errorMessage {
+                                Text(errorMessage)
+                                    .font(.footnote)
+                                    .foregroundStyle(AppTheme.accentRose)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .glassCard(cornerRadius: 16)
+                            }
+
+                            if isLoading && currentIsEmpty {
+                                HStack {
+                                    Spacer()
+                                    ProgressView().tint(AppTheme.accentInk)
+                                    Spacer()
+                                }
+                                .padding(.vertical, 48)
+                            } else if effectiveTab == .topLists {
+                                topListsSection
+                            } else {
+                                recommendSheetsSection
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.top, 8)
+                        .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+                    }
+                    .refreshable {
+                        await loadContent(reset: true)
+                    }
+                }
+            }
+            .navigationTitle("发现")
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .task(id: "\(activeProvider?.sourceId ?? "")-\(effectiveTab.rawValue)") {
+                await loadContent(reset: true)
+            }
+        }
+    }
+
+    private var effectiveTab: DiscoverTab {
+        guard let provider = activeProvider else { return activeTab }
+        if activeTab == .topLists && !provider.capabilities.contains(.topList) && provider.capabilities.contains(.recommendSheets) {
+            return .recommend
+        }
+        if activeTab == .recommend && !provider.capabilities.contains(.recommendSheets) && provider.capabilities.contains(.topList) {
+            return .topLists
+        }
+        return activeTab
+    }
+
+    private var currentIsEmpty: Bool {
+        effectiveTab == .topLists ? topListGroups.isEmpty : recommendSheets.isEmpty
+    }
+
+    private var sourceSelectorStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(discoverProviders, id: \.sourceId) { provider in
+                    let selected = activeProvider?.sourceId == provider.sourceId
+                    Button {
+                        selectedSourceId = provider.sourceId
+                    } label: {
+                        Text(provider.displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(selected ? AppTheme.accentInkForeground : AppTheme.textSecondary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(selected ? AppTheme.accentInk : AppTheme.surfacePill, in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(selected ? Color.clear : AppTheme.borderHairline, lineWidth: 0.8)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var topListsSection: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if topListGroups.isEmpty && !isLoading {
+                ContentUnavailableView(
+                    "暂无榜单数据",
+                    systemImage: "chart.line.uptrend.xyaxis",
+                    description: Text("下拉刷新或切换其他音源插件")
+                )
+            } else {
+                let columns = [
+                    GridItem(.flexible(), spacing: 14),
+                    GridItem(.flexible(), spacing: 14)
+                ]
+                ForEach(topListGroups) { group in
+                    VStack(alignment: .leading, spacing: 10) {
+                        GlassSectionHeader(title: group.title)
+                        LazyVGrid(columns: columns, spacing: 14) {
+                            ForEach(group.lists) { item in
+                                NavigationLink {
+                                    TopListDetailView(topList: item)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ArtworkView(
+                                            url: item.artworkURL,
+                                            seed: item.title,
+                                            cornerRadius: 16,
+                                            icon: "chart.bar.fill",
+                                            iconSize: 30,
+                                            ambientShadow: true
+                                        )
+                                        .aspectRatio(1, contentMode: .fit)
+
+                                        Text(item.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                            .lineLimit(1)
+
+                                        if let desc = item.description, !desc.isEmpty {
+                                            Text(desc)
+                                                .font(.caption2)
+                                                .foregroundStyle(AppTheme.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .glassCard(cornerRadius: 20)
+                                }
+                                .buttonStyle(TactileScaleButtonStyle())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var recommendSheetsSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if recommendSheets.isEmpty && !isLoading {
+                ContentUnavailableView(
+                    "暂无推荐歌单",
+                    systemImage: "music.note.list",
+                    description: Text("下拉刷新或切换其他音源插件")
+                )
+            } else {
+                let columns = [
+                    GridItem(.flexible(), spacing: 14),
+                    GridItem(.flexible(), spacing: 14)
+                ]
+                LazyVGrid(columns: columns, spacing: 14) {
+                    ForEach(recommendSheets, id: \.self) { sheet in
+                        NavigationLink {
+                            RemotePlaylistDetailView(playlist: sheet)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    ArtworkView(
+                                        url: sheet.artworkURL,
+                                        seed: sheet.title,
+                                        cornerRadius: 16,
+                                        icon: "music.note.list",
+                                        iconSize: 30,
+                                        ambientShadow: true
+                                    )
+                                    .aspectRatio(1, contentMode: .fit)
+
+                                    if let count = sheet.worksNum {
+                                        Text("\(count) 首")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(AppTheme.surfacePill, in: Capsule())
+                                            .padding(8)
+                                    }
+                                }
+                                Text(sheet.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                    .lineLimit(2)
+                                if let artist = sheet.artist, !artist.isEmpty {
+                                    Text(artist)
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(10)
+                            .glassCard(cornerRadius: 20)
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
+                    }
+                }
+
+                if !recommendIsEnd {
+                    Button {
+                        Task { await loadContent(reset: false) }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isLoading {
+                                ProgressView().tint(AppTheme.accentInk)
+                            } else {
+                                Text("加载更多推荐歌单")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.accentPrimary)
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 12)
+                        .glassCard(cornerRadius: 16)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func loadContent(reset: Bool) async {
+        guard let provider = activeProvider else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            if effectiveTab == .topLists {
+                topListGroups = try await provider.fetchTopLists()
+            } else {
+                let targetPage = reset ? 1 : recommendPage + 1
+                let pageRes = try await provider.fetchRecommendSheets(tag: nil, page: targetPage)
+                recommendPage = targetPage
+                if reset {
+                    recommendSheets = pageRes.playlists
+                } else {
+                    var seen = Set(recommendSheets.map { "\($0.sourceId)::\($0.id)" })
+                    for item in pageRes.playlists where seen.insert("\(item.sourceId)::\(item.id)").inserted {
+                        recommendSheets.append(item)
+                    }
+                }
+                recommendIsEnd = pageRes.isEnd
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = LogRedactor.redact(error.localizedDescription)
+        }
+    }
+}
+
+struct TopListDetailView: View {
+    @Environment(AppEnvironment.self) private var env
+    let topList: TopListSummary
+
+    @State private var tracks: [Track] = []
+    @State private var page = 1
+    @State private var isEnd = true
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var savedBanner = false
+
+    var body: some View {
+        ZStack {
+            PastelMeshBackground(artworkURL: topList.artworkURL, artworkOpacity: 0.22)
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        ArtworkView(
+                            url: topList.artworkURL,
+                            seed: topList.title,
+                            cornerRadius: 16,
+                            icon: "chart.bar.fill",
+                            iconSize: 28,
+                            ambientShadow: true
+                        )
+                        .frame(width: 72, height: 72)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(topList.title)
+                                .font(.headline)
+                                .foregroundStyle(AppTheme.textPrimary)
+                            if let desc = topList.description, !desc.isEmpty {
+                                Text(desc)
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .lineLimit(2)
+                            }
+                            if !tracks.isEmpty {
+                                HStack(spacing: 10) {
+                                    Button {
+                                        env.playerService.play(tracks: tracks, startIndex: 0)
+                                    } label: {
+                                        Label("播放全部", systemImage: "play.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(AppTheme.accentInkForeground)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 7)
+                                            .background(AppTheme.accentInk, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        env.libraryStore.importPlaylist(name: topList.title, tracks: tracks)
+                                        savedBanner = true
+                                    } label: {
+                                        Label(savedBanner ? "已收藏歌单" : "存为歌单", systemImage: savedBanner ? "checkmark" : "square.and.arrow.down")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(AppTheme.surfaceSubtle, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(AppTheme.surfaceRow)
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.accentRose)
+                    }
+                    .listRowBackground(AppTheme.surfaceRow)
+                }
+
+                Section("榜单曲目（\(tracks.count)）") {
+                    if isLoading && tracks.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                        .listRowBackground(AppTheme.surfaceRow)
+                    } else {
+                        ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                            Button {
+                                env.playerService.play(tracks: tracks, startIndex: idx)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Text("\(idx + 1)")
+                                        .font(.caption.bold().monospacedDigit())
+                                        .foregroundStyle(idx < 3 ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                                        .frame(width: 22)
+                                    TrackRowContent(
+                                        track: track,
+                                        isPlaying: env.playerService.currentTrack?.id == track.id
+                                            && env.playerService.currentTrack?.sourceId == track.sourceId,
+                                        isDownloaded: env.downloadManager.isDownloaded(track)
+                                    )
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(AppTheme.surfaceRow)
+                        }
+
+                        if !isEnd {
+                            Button {
+                                Task { await loadPage(reset: false) }
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    if isLoading {
+                                        ProgressView()
+                                    } else {
+                                        Text("加载更多")
+                                            .foregroundStyle(AppTheme.accentPrimary)
+                                    }
+                                    Spacer()
+                                }
+                            }
+                            .listRowBackground(AppTheme.surfaceRow)
+                        }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
+        }
+        .navigationTitle(topList.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if tracks.isEmpty {
+                await loadPage(reset: true)
+            }
+        }
+    }
+
+    private func loadPage(reset: Bool) async {
+        guard let provider = env.pluginManager.catalogProvider(forPluginId: topList.sourceId) else {
+            errorMessage = "对应插件未启用或已卸载"
+            return
+        }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        let targetPage = reset ? 1 : page + 1
+        do {
+            let res = try await provider.fetchTopListDetail(list: topList, page: targetPage)
+            page = targetPage
+            if reset {
+                tracks = res.tracks
+            } else {
+                var seen = Set(tracks.map { "\($0.sourceId)::\($0.id)" })
+                for t in res.tracks where seen.insert("\(t.sourceId)::\(t.id)").inserted {
+                    tracks.append(t)
+                }
+            }
+            isEnd = res.isEnd
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = LogRedactor.redact(error.localizedDescription)
+        }
+    }
+}
+
+struct SmartPlaylistsSection: View {
+    @Environment(AppEnvironment.self) private var env
+    @State private var smartPlaylists: [SmartPlaylist] = []
+
+    var body: some View {
+        let nonEmpty = smartPlaylists.filter { !$0.tracks.isEmpty }
+        Group {
+            if !nonEmpty.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    GlassSectionHeader(title: "智能歌单", subtitle: "自动根据听歌习惯与本地无损曲库聚合")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(nonEmpty) { smart in
+                                NavigationLink {
+                                    SmartPlaylistDetailView(kind: smart.kind)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Image(systemName: smart.kind.systemImage)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(tintFor(smart.kind))
+                                                .frame(width: 32, height: 32)
+                                                .background(AppTheme.surfaceSubtle, in: Circle())
+                                            Spacer()
+                                            Text("\(smart.tracks.count) 首")
+                                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                                .foregroundStyle(AppTheme.textSecondary)
+                                        }
+                                        Text(smart.kind.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                            .lineLimit(1)
+                                        Text(smart.kind.subtitle)
+                                            .font(.caption2)
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(width: 154, alignment: .leading)
+                                    .padding(13)
+                                    .glassCard(cornerRadius: 20, tint: tintFor(smart.kind))
+                                }
+                                .buttonStyle(TactileScaleButtonStyle())
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+        }
+        .task {
+            recompute()
+        }
+        .onChange(of: env.libraryStore.playHistory.count) { _, _ in recompute() }
+        .onChange(of: env.libraryStore.favorites.count) { _, _ in recompute() }
+        .onChange(of: env.downloadManager.downloadedRecords.count) { _, _ in recompute() }
+        .onChange(of: env.localLibraryManager.singleTracks.count) { _, _ in recompute() }
+    }
+
+    private func recompute() {
+        let allLocal = env.localLibraryManager.singleTracks
+            + env.localLibraryManager.folderTracksById.values.flatMap { $0 }
+        smartPlaylists = env.libraryStore.computeSmartPlaylists(
+            localTracks: allLocal,
+            downloadedRecords: env.downloadManager.downloadedRecords
+        )
+    }
+
+    private func tintFor(_ kind: SmartPlaylistKind) -> Color {
+        switch kind {
+        case .frequentNotFavorited: return AppTheme.accentPrimary
+        case .recentSevenDays: return AppTheme.accentMint
+        case .localLossless: return AppTheme.accentLavender
+        case .topPlayed: return AppTheme.accentRose
+        }
+    }
+}
+
+struct SmartPlaylistDetailView: View {
+    @Environment(AppEnvironment.self) private var env
+    let kind: SmartPlaylistKind
+
+    @State private var tracks: [Track] = []
+
+    var body: some View {
+        ZStack {
+            PastelMeshBackground(artworkURL: tracks.first?.artworkURL, artworkOpacity: 0.22)
+            List {
+                if !tracks.isEmpty {
+                    Section {
+                        Button {
+                            env.playerService.play(tracks: tracks, startIndex: 0)
+                        } label: {
+                            HStack {
+                                Image(systemName: "play.fill")
+                                Text("播放全部（\(tracks.count) 首）")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(AppTheme.accentInkForeground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(AppTheme.accentInk, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    }
+                }
+
+                if tracks.isEmpty {
+                    ContentUnavailableView(
+                        "暂无符合条件的歌曲",
+                        systemImage: kind.systemImage,
+                        description: Text(kind.subtitle)
+                    )
+                    .listRowBackground(Color.clear)
+                } else {
+                    Section {
+                        ForEach(tracks, id: \.self) { track in
+                            Button {
+                                if let idx = tracks.firstIndex(where: { $0.sourceId == track.sourceId && $0.id == track.id }) {
+                                    env.playerService.play(tracks: tracks, startIndex: idx)
+                                }
+                            } label: {
+                                TrackRowContent(
+                                    track: track,
+                                    isPlaying: env.playerService.currentTrack?.id == track.id
+                                        && env.playerService.currentTrack?.sourceId == track.sourceId,
+                                    isDownloaded: env.downloadManager.isDownloaded(track)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(AppTheme.surfaceRow)
+                        }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
+        }
+        .navigationTitle(kind.title)
+        .navigationBarTitleDisplayMode(.large)
+        .task {
+            let allLocal = env.localLibraryManager.singleTracks
+                + env.localLibraryManager.folderTracksById.values.flatMap { $0 }
+            let all = env.libraryStore.computeSmartPlaylists(
+                localTracks: allLocal,
+                downloadedRecords: env.downloadManager.downloadedRecords
+            )
+            tracks = all.first(where: { $0.kind == kind })?.tracks ?? []
+        }
+    }
+}

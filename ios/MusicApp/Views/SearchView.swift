@@ -17,6 +17,8 @@ struct SearchView: View {
     @State private var trackForPlaylist: Track?
     @State private var searchTask: Task<Void, Never>?
     @State private var searchGeneration: UInt64 = 0
+    @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "com.hjz101.music.searchHistory") ?? []
+    private static let searchHistoryKey = "com.hjz101.music.searchHistory"
 
     private static let allSourcesId = "__all_sources__"
 
@@ -54,6 +56,10 @@ struct SearchView: View {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 14) {
                             modeAndSourceHeader
+
+                            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !searchHistory.isEmpty {
+                                searchHistorySection
+                            }
 
                             if let errorMessage {
                                 Text(errorMessage)
@@ -374,7 +380,72 @@ struct SearchView: View {
         }
     }
 
+    private var searchHistorySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("最近搜索")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+                Spacer()
+                Button("清空") {
+                    searchHistory = []
+                    UserDefaults.standard.removeObject(forKey: Self.searchHistoryKey)
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(AppTheme.textTertiary)
+                .buttonStyle(.plain)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(searchHistory, id: \.self) { term in
+                        HStack(spacing: 5) {
+                            Button(term) {
+                                query = term
+                                startSearch(reset: true)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textPrimary)
+                            Button {
+                                removeHistory(term)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(AppTheme.textTertiary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.surfacePill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                    }
+                }
+            }
+        }
+    }
+
+    private func recordSearchHistory(_ term: String) {
+        let clean = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var updated = searchHistory.filter { $0.caseInsensitiveCompare(clean) != .orderedSame }
+        updated.insert(clean, at: 0)
+        if updated.count > 20 {
+            updated = Array(updated.prefix(20))
+        }
+        searchHistory = updated
+        UserDefaults.standard.set(updated, forKey: Self.searchHistoryKey)
+    }
+
+    private func removeHistory(_ term: String) {
+        searchHistory.removeAll { $0 == term }
+        UserDefaults.standard.set(searchHistory, forKey: Self.searchHistoryKey)
+    }
+
     private func startSearch(reset: Bool) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if reset && !trimmed.isEmpty {
+            recordSearchHistory(trimmed)
+        }
         searchTask?.cancel()
         searchGeneration &+= 1
         let gen = searchGeneration

@@ -50,6 +50,8 @@ struct LibraryView: View {
 
                         playlistsCarouselSection
 
+                        SmartPlaylistsSection()
+
                         if !env.libraryStore.playHistory.isEmpty {
                             HStack(spacing: 12) {
                                 recentHistoryEntryCard

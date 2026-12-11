@@ -10,6 +10,8 @@ public struct SourceCapabilities: OptionSet, Sendable {
     public static let importSheet = SourceCapabilities(rawValue: 1 << 3)
     public static let browse = SourceCapabilities(rawValue: 1 << 4)
     public static let sheetDetail = SourceCapabilities(rawValue: 1 << 5)
+    public static let topList = SourceCapabilities(rawValue: 1 << 6)
+    public static let recommendSheets = SourceCapabilities(rawValue: 1 << 7)
 }
 
 public enum SearchType: String, Codable, Sendable {
@@ -96,6 +98,43 @@ public struct ImportedPlaylist: Equatable, Sendable {
     }
 }
 
+public struct TopListSummary: Codable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let sourceId: String
+    public let title: String
+    public let description: String?
+    public let artworkURL: URL?
+    public let rawPayload: [String: JSONValue]?
+
+    public init(
+        id: String,
+        sourceId: String,
+        title: String,
+        description: String? = nil,
+        artworkURL: URL? = nil,
+        rawPayload: [String: JSONValue]? = nil
+    ) {
+        self.id = id
+        self.sourceId = sourceId
+        self.title = title
+        self.description = description
+        self.artworkURL = artworkURL
+        self.rawPayload = rawPayload
+    }
+}
+
+public struct TopListGroup: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let lists: [TopListSummary]
+
+    public init(id: String? = nil, title: String, lists: [TopListSummary]) {
+        self.id = id ?? title
+        self.title = title
+        self.lists = lists
+    }
+}
+
 public struct LyricPayload: Equatable, Sendable {
     public let rawLyric: String
     public let translation: String?
@@ -170,6 +209,9 @@ public protocol MusicSourceProvider: Sendable {
     func fetchPlaylistDetail(sheet: RemotePlaylist, page: Int) async throws -> PlaylistDetailPage
     func importPlaylist(urlOrText: String) async throws -> ImportedPlaylist?
     func browse(path: String?) async throws -> [BrowseItem]
+    func fetchTopLists() async throws -> [TopListGroup]
+    func fetchTopListDetail(list: TopListSummary, page: Int) async throws -> PlaylistDetailPage
+    func fetchRecommendSheets(tag: String?, page: Int) async throws -> PlaylistSearchPage
 }
 
 public extension MusicSourceProvider {
@@ -186,6 +228,18 @@ public extension MusicSourceProvider {
     }
 
     func browse(path: String?) async throws -> [BrowseItem] {
+        throw PluginError.unsupportedCapability
+    }
+
+    func fetchTopLists() async throws -> [TopListGroup] {
+        throw PluginError.unsupportedCapability
+    }
+
+    func fetchTopListDetail(list: TopListSummary, page: Int) async throws -> PlaylistDetailPage {
+        throw PluginError.unsupportedCapability
+    }
+
+    func fetchRecommendSheets(tag: String?, page: Int) async throws -> PlaylistSearchPage {
         throw PluginError.unsupportedCapability
     }
 }

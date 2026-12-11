@@ -55,6 +55,54 @@ public struct ListeningStats: Equatable, Sendable {
     }
 }
 
+public enum SmartPlaylistKind: String, CaseIterable, Identifiable, Sendable {
+    case frequentNotFavorited
+    case recentSevenDays
+    case localLossless
+    case topPlayed
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .frequentNotFavorited: return "常听未收藏"
+        case .recentSevenDays: return "近 7 天新听"
+        case .localLossless: return "本地无损"
+        case .topPlayed: return "最常循环"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .frequentNotFavorited: return "播放 2 次以上但尚未红心"
+        case .recentSevenDays: return "过去一周播放过的曲目"
+        case .localLossless: return "FLAC / ALAC / WAV / Hi-Res"
+        case .topPlayed: return "按历史播放次数排行"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .frequentNotFavorited: return "sparkles"
+        case .recentSevenDays: return "clock.badge.checkmark"
+        case .localLossless: return "hifispeaker.fill"
+        case .topPlayed: return "flame.fill"
+        }
+    }
+}
+
+public struct SmartPlaylist: Identifiable, Equatable, Sendable {
+    public let kind: SmartPlaylistKind
+    public let tracks: [Track]
+
+    public var id: SmartPlaylistKind { kind }
+
+    public init(kind: SmartPlaylistKind, tracks: [Track]) {
+        self.kind = kind
+        self.tracks = tracks
+    }
+}
+
 @Observable
 @MainActor
 public final class LibraryStore {
@@ -428,6 +476,60 @@ public final class LibraryStore {
             topArtists: Array(topArtists),
             sourceCounts: sourceCounts
         )
+    }
+
+    public func computeSmartPlaylists(
+        localTracks: [Track],
+        downloadedRecords: [DownloadedTrackRecord],
+        now: Date = Date()
+    ) -> [SmartPlaylist] {
+        let historyRecords: [PlayHistoryRecord] = {
+            guard hasPlayHistoryEntity else { return [] }
+            let descriptor = FetchDescriptor<PlayHistoryRecord>(
+                sortBy: [SortDescriptor(\.playCount, order: .reverse), SortDescriptor(\.playedAt, order: .reverse)]
+            )
+            return (try? modelContext.fetch(descriptor)) ?? []
+        }()
+
+        let frequentNotFav: [Track] = historyRecords
+            .filter { $0.playCount >= 2 && !favoriteKeys.contains($0.trackKey) }
+            .prefix(30)
+            .compactMap { $0.decodedTrack() }
+
+        let sevenDaysAgo = now.addingTimeInterval(-7 * 86_400)
+        let recentSevenDays: [Track] = historyRecords
+            .filter { $0.playedAt >= sevenDaysAgo }
+            .sorted { $0.playedAt > $1.playedAt }
+            .prefix(50)
+            .compactMap { $0.decodedTrack() }
+
+        let topPlayed: [Track] = historyRecords
+            .prefix(30)
+            .compactMap { $0.decodedTrack() }
+
+        let losslessExts: Set<String> = ["flac", "alac", "wav", "aiff", "aif"]
+        var seenLossless: Set<String> = []
+        var losslessTracks: [Track] = []
+        for rec in downloadedRecords where rec.quality >= .flac {
+            if let track = rec.decodedTrack(), seenLossless.insert(Self.trackKey(track)).inserted {
+                losslessTracks.append(track)
+            }
+        }
+        for track in localTracks {
+            let relPath = (track.rawPayload?["relativePath"]?.stringValue ?? track.title).lowercased()
+            let ext = URL(fileURLWithPath: relPath).pathExtension.lowercased()
+            let isLosslessFile = losslessExts.contains(ext)
+            if isLosslessFile && seenLossless.insert(Self.trackKey(track)).inserted {
+                losslessTracks.append(track)
+            }
+        }
+
+        return [
+            SmartPlaylist(kind: .frequentNotFavorited, tracks: frequentNotFav),
+            SmartPlaylist(kind: .recentSevenDays, tracks: recentSevenDays),
+            SmartPlaylist(kind: .localLossless, tracks: losslessTracks),
+            SmartPlaylist(kind: .topPlayed, tracks: topPlayed)
+        ]
     }
 
     private func findPlaylist(id: String) -> UserPlaylistRecord? {
