@@ -16,6 +16,9 @@ struct MusicWidgetBundle: WidgetBundle {
     var body: some Widget {
         MusicNowPlayingWidget()
         MusicLiveActivityWidget()
+        MusicPlayPauseControlWidget()
+        MusicNextTrackControlWidget()
+        MusicDrivingModeControlWidget()
     }
 }
 

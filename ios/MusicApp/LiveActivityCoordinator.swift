@@ -12,6 +12,7 @@ import ActivityKit
 @MainActor
 final class LiveActivityCoordinator {
     static let widgetKind = "MusicNowPlayingWidget"
+    static let playPauseControlKind = "MusicPlayPauseControl"
 
     private var lastWidgetFingerprint: String?
     private var lastActivityFingerprint: String?
@@ -36,6 +37,7 @@ final class LiveActivityCoordinator {
                 lastWidgetFingerprint = "empty"
                 SharedWidgetStore.clear()
                 WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
+                ControlCenter.shared.reloadControls(ofKind: Self.playPauseControlKind)
             }
             endLiveActivityIfNeeded()
             return
@@ -76,6 +78,7 @@ final class LiveActivityCoordinator {
         if widgetFingerprint != lastWidgetFingerprint || force {
             lastWidgetFingerprint = widgetFingerprint
             WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
+            ControlCenter.shared.reloadControls(ofKind: Self.playPauseControlKind)
         }
 
         updateLiveActivity(snapshot: snapshot, structuralFingerprint: widgetFingerprint, force: force)

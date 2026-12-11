@@ -317,12 +317,28 @@ final class AppEnvironment {
             break
         case .togglePlayPause:
             if playerService.currentTrack == nil {
-                let favs = libraryStore.favorites
-                if !favs.isEmpty {
-                    playerService.play(tracks: favs, startIndex: 0)
+                let pool = !libraryStore.favorites.isEmpty ? libraryStore.favorites : localLibraryManager.allTracks
+                if !pool.isEmpty {
+                    playerService.play(tracks: pool, startIndex: 0)
                     await playerService.waitUntilLoadSettles()
                 }
             } else {
+                playerService.togglePlayPause()
+                await playerService.waitUntilLoadSettles()
+            }
+        case .play:
+            if playerService.currentTrack == nil {
+                let pool = !libraryStore.favorites.isEmpty ? libraryStore.favorites : localLibraryManager.allTracks
+                if !pool.isEmpty {
+                    playerService.play(tracks: pool, startIndex: 0)
+                    await playerService.waitUntilLoadSettles()
+                }
+            } else if playerService.status != .playing {
+                playerService.togglePlayPause()
+                await playerService.waitUntilLoadSettles()
+            }
+        case .pause:
+            if playerService.status == .playing {
                 playerService.togglePlayPause()
                 await playerService.waitUntilLoadSettles()
             }
@@ -332,8 +348,11 @@ final class AppEnvironment {
         case .previous:
             playerService.previous()
             await playerService.waitUntilLoadSettles()
+        case .openDrivingMode:
+            openDrivingMode()
         }
         liveActivityCoordinator.sync(from: playerService, force: true)
+        refreshHomeQuickActions()
     }
 
     func handleDeviceShake() {

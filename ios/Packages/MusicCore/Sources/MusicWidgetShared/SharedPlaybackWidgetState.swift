@@ -209,8 +209,11 @@ public enum WidgetDeepLink {
     public enum Action: String, CaseIterable, Sendable {
         case open
         case togglePlayPause = "toggle"
+        case play
+        case pause
         case next
         case previous
+        case openDrivingMode = "driving"
     }
 
     public static func url(for action: Action) -> URL {
@@ -350,6 +353,43 @@ public struct LiveActivityPreviousTrackIntent: LiveActivityIntent {
     @MainActor
     public func perform() async throws -> some IntentResult {
         await WidgetPlaybackBridge.handler?(.previous)
+        return .result()
+    }
+}
+
+public struct ControlSetPlaybackIntent: SetValueIntent, AudioPlaybackIntent {
+    public static let title: LocalizedStringResource = "控制中心播放或暂停"
+    public static let isDiscoverable: Bool = false
+    public static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "正在播放")
+    public var value: Bool
+
+    public init() {
+        self.value = true
+    }
+
+    public init(value: Bool) {
+        self.value = value
+    }
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.handler?(value ? .play : .pause)
+        return .result()
+    }
+}
+
+public struct OpenDrivingModeIntent: AppIntent {
+    public static let title: LocalizedStringResource = "打开驾驶模式"
+    public static let isDiscoverable: Bool = false
+    public static let openAppWhenRun: Bool = true
+
+    public init() {}
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.handler?(.openDrivingMode)
         return .result()
     }
 }
