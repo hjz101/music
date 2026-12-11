@@ -47,11 +47,29 @@ public final class PluginManager {
 
     public func loadAllEnabledPlugins() async {
         reloadRecords()
-        for record in installedPlugins where record.isEnabled {
+        let candidates: [(pluginId: String, kind: PluginProtocolKind, code: String)] = installedPlugins.compactMap { record in
+            guard record.isEnabled else { return nil }
             let fileURL = scriptFileURL(for: record.pluginId)
-            guard let code = try? String(contentsOf: fileURL, encoding: .utf8) else { continue }
-            if let loaded = try? await buildRuntime(pluginId: record.pluginId, protocolKind: record.protocolKind, code: code) {
-                registerRuntime(loaded, pluginId: record.pluginId)
+            guard let code = try? String(contentsOf: fileURL, encoding: .utf8) else { return nil }
+            return (record.pluginId, record.protocolKind, code)
+        }
+        guard !candidates.isEmpty else { return }
+
+        await withTaskGroup(of: (String, LoadedRuntime?).self) { group in
+            for item in candidates {
+                group.addTask {
+                    let loaded = try? await self.buildRuntime(
+                        pluginId: item.pluginId,
+                        protocolKind: item.kind,
+                        code: item.code
+                    )
+                    return (item.pluginId, loaded)
+                }
+            }
+            for await (pluginId, loaded) in group {
+                if let loaded {
+                    registerRuntime(loaded, pluginId: pluginId)
+                }
             }
         }
     }

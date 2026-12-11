@@ -33,10 +33,13 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
 
         try ctx.evaluateSync(code, sourceURL: "music-plugin:///\(pluginId).js")
 
-        // Check if script already called send(inited) synchronously, otherwise wait briefly for async init (e.g. checkUpdate then send(inited))
+        // Check if script already called send(inited) synchronously, otherwise wait for async init (e.g. checkUpdate then send(inited))
         var initedJson = try ctx.callFunctionSync("__lxGetInited", arguments: [])
         if initedJson.isEmpty {
-            initedJson = await initBox.wait(timeoutSeconds: min(timeoutSeconds, 5.0)) ?? ""
+            initedJson = await initBox.wait(timeoutSeconds: timeoutSeconds + 2.0) ?? ""
+            if initedJson.isEmpty {
+                initedJson = (try? ctx.callFunctionSync("__lxGetInited", arguments: [])) ?? ""
+            }
         }
 
         var supported: [PlatformCode: [AudioQuality]] = [:]

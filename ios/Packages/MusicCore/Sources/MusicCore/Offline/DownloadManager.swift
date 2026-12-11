@@ -7,6 +7,7 @@ public enum DownloadError: Error, LocalizedError, Equatable, Sendable {
     case hlsNotSupported
     case disallowedURLScheme(String)
     case httpStatus(Int)
+    case invalidAudioContent(String)
     case ioFailed(String)
 
     public var errorDescription: String? {
@@ -17,6 +18,8 @@ public enum DownloadError: Error, LocalizedError, Equatable, Sendable {
             return "不支持的下载协议：\(scheme)"
         case .httpStatus(let code):
             return "下载失败（HTTP \(code)）"
+        case .invalidAudioContent(let detail):
+            return "下载内容不是有效音频（\(detail)）"
         case .ioFailed(let detail):
             return "离线文件保存失败：\(detail)"
         }
@@ -377,6 +380,14 @@ public final class DownloadManager {
                 if URLSessionFileDownloadTransport.isHLSContentType(downloadResult.contentType) {
                     throw DownloadError.hlsNotSupported
                 }
+                if Self.isNonAudioErrorContentType(downloadResult.contentType) {
+                    throw DownloadError.invalidAudioContent(downloadResult.contentType ?? "非音频响应")
+                }
+                let tempAttrs = try? FileManager.default.attributesOfItem(atPath: downloadResult.tempFileURL.path)
+                let tempSize = (tempAttrs?[.size] as? NSNumber)?.int64Value ?? 0
+                guard tempSize > 0 else {
+                    throw DownloadError.invalidAudioContent("空文件")
+                }
 
                 try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
                 let ext = Self.inferExtension(url: resolved.url, contentType: downloadResult.contentType, quality: resolved.quality)
@@ -440,6 +451,16 @@ public final class DownloadManager {
             }
         }
         runningSwiftTasks[key] = task
+    }
+
+    internal nonisolated static func isNonAudioErrorContentType(_ contentType: String?) -> Bool {
+        guard let raw = contentType?.lowercased() else { return false }
+        let mime = raw.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? raw
+        return mime == "text/html"
+            || mime == "application/json"
+            || mime == "text/plain"
+            || mime == "application/xml"
+            || mime == "text/xml"
     }
 
     internal nonisolated static func inferExtension(url: URL, contentType: String?, quality: AudioQuality) -> String {

@@ -241,4 +241,47 @@ struct DownloadManagerTests {
         #expect(manager.isDownloaded(track) == false)
         #expect(!FileManager.default.fileExists(atPath: fileURL.path))
     }
+
+    @Test @MainActor func rejectsHTMLAndJSONErrorPayloadsFromOfflineDownloads() async throws {
+        let container = try makeDownloadContainer()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dls-non-audio-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let resolveCounter = CounterBox()
+        let resolver = CountingResolver(counter: resolveCounter) { track, _ in
+            ResolvedMediaSource(
+                url: URL(string: "https://cdn.test/\(track.id)")!,
+                quality: .q320k,
+                resolverId: "lx"
+            )
+        }
+        let transport = StubDownloadTransport { _, _, _ in
+            FileDownloadResult(
+                tempFileURL: try makeTempAudioFile("{\"code\":500,\"msg\":\"expired\"}"),
+                contentType: "application/json; charset=utf-8",
+                expectedLength: 28
+            )
+        }
+
+        let manager = DownloadManager(
+            modelContext: container.mainContext,
+            downloadsDirectory: dir,
+            transport: transport,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        let track = Track(id: "bad-json", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "Bad", artist: "A")
+        let key = DownloadManager.trackKey(track)
+        manager.enqueue(track: track, preferredQuality: .q320k)
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        #expect(manager.isDownloaded(track) == false)
+        if case .failed(let msg)? = manager.activeTasks.first(where: { $0.id == key })?.status {
+            #expect(msg.contains("不是有效音频"))
+        } else {
+            Issue.record("Expected failed status for JSON error payload")
+        }
+    }
 }
