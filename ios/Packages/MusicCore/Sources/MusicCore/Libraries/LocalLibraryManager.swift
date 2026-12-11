@@ -178,6 +178,11 @@ public final class LocalLibraryManager {
     public private(set) var singleTracks: [Track] = []
     public private(set) var folders: [LocalFolderRecord] = []
     public private(set) var folderTracksById: [String: [Track]] = [:]
+    public var onTracksChanged: (@MainActor () -> Void)?
+
+    public var allTracks: [Track] {
+        singleTracks + folders.flatMap { folderTracksById[$0.folderId] ?? [] }
+    }
 
     private let modelContext: ModelContext
     private let artworkDirectory: URL
@@ -305,6 +310,7 @@ public final class LocalLibraryManager {
             folderTracksById[folder.folderId] = scanned
         }
         try? modelContext.save()
+        onTracksChanged?()
     }
 
     public func browseFolder(folderId: String, subpath: String?) async throws -> [BrowseItem] {
@@ -652,6 +658,7 @@ public final class LocalLibraryManager {
             sortBy: [SortDescriptor(\.name, order: .forward)]
         )
         folders = (try? modelContext.fetch(folderDesc)) ?? []
+        onTracksChanged?()
     }
 
     private func makeTrack(from record: LocalTrackRecord) -> Track {

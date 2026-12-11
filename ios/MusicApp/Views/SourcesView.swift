@@ -643,6 +643,69 @@ struct SourcesView: View {
             }
             .padding(14)
             .glassCard(cornerRadius: 20)
+
+            VStack(spacing: 12) {
+                Toggle(
+                    isOn: Binding(
+                        get: { env.spotlightIndexer.isEnabled },
+                        set: { enabled in
+                            env.spotlightIndexer.isEnabled = enabled
+                            if enabled {
+                                Task { await env.reindexSpotlightNow() }
+                            }
+                        }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Spotlight 桌面全局搜索")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("在主屏幕下拉直接搜收藏、本地歌曲与歌单并直达播放")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+                .tint(AppTheme.accentPrimary)
+
+                if env.spotlightIndexer.isEnabled {
+                    Divider().overlay(AppTheme.surfaceSubtle)
+                    HStack {
+                        Text(
+                            env.spotlightIndexer.lastIndexedAt == nil
+                                ? "等待首次建立索引"
+                                : "已索引 \(env.spotlightIndexer.lastIndexedCount) 项"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        Spacer()
+                        Button {
+                            Task {
+                                await env.reindexSpotlightNow()
+                                importFeedback = "Spotlight 索引已更新（共 \(env.spotlightIndexer.lastIndexedCount) 项）。"
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if env.spotlightIndexer.isIndexing {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                Text("重建索引")
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(AppTheme.surfacePill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(env.spotlightIndexer.isIndexing)
+                    }
+                }
+            }
+            .padding(14)
+            .glassCard(cornerRadius: 20)
         }
     }
 

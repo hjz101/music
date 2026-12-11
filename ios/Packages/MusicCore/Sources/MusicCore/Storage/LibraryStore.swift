@@ -111,6 +111,7 @@ public final class LibraryStore {
     public private(set) var playHistory: [Track] = []
     public private(set) var historyRevision: UInt64 = 0
     public var onFavoritesChanged: (@MainActor () -> Void)?
+    public var onLibraryChanged: (@MainActor () -> Void)?
 
     private let modelContext: ModelContext
     private var favoriteKeys: Set<String> = []
@@ -148,6 +149,7 @@ public final class LibraryStore {
         } else {
             playHistory = []
         }
+        onLibraryChanged?()
     }
 
     public func isFavorite(_ track: Track) -> Bool {

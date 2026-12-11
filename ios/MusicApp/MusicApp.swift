@@ -1,3 +1,4 @@
+import CoreSpotlight
 import MusicCore
 import SwiftData
 import SwiftUI
@@ -24,6 +25,11 @@ struct MusicApp: App {
                 .onOpenURL { url in
                     Task {
                         await env.handleDeepLink(url)
+                    }
+                }
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    Task {
+                        await env.handleSpotlightActivity(activity)
                     }
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in

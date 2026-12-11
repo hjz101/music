@@ -1,3 +1,4 @@
+import CoreSpotlight
 import Foundation
 import MusicCore
 import MusicWidgetShared
@@ -22,6 +23,11 @@ final class AppEnvironment {
     let networkMonitor: NetworkMonitor
     let playerService: AudioPlayerService
     let liveActivityCoordinator = LiveActivityCoordinator()
+    let spotlightIndexer = SpotlightIndexer()
+
+    var selectedTab: Int = 0
+    var showNowPlaying: Bool = false
+    var showDrivingMode: Bool = false
 
     static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
     static let appearanceModeKey = "com.hjz101.music.appearanceMode"
@@ -281,6 +287,12 @@ final class AppEnvironment {
         libStore.onFavoritesChanged = { [weak self] in
             self?.playerService.refreshFavoriteCommandState()
         }
+        libStore.onLibraryChanged = { [weak self] in
+            self?.scheduleSpotlightReindex()
+        }
+        self.localLibraryManager.onTracksChanged = { [weak self] in
+            self?.scheduleSpotlightReindex()
+        }
         netMonitor.onNetworkChanged = { [weak self] _, _ in
             self?.applyDownloadNetworkPolicy()
         }
@@ -366,6 +378,94 @@ final class AppEnvironment {
         }
     }
 
+    func openDrivingMode() {
+        if showNowPlaying {
+            showNowPlaying = false
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                self?.showDrivingMode = true
+            }
+        } else {
+            showDrivingMode = true
+        }
+    }
+
+    func openSearchTab() {
+        showDrivingMode = false
+        showNowPlaying = false
+        selectedTab = 2
+    }
+
+    func scheduleSpotlightReindex() {
+        spotlightIndexer.scheduleReindex(
+            favorites: libraryStore.favorites,
+            localTracks: localLibraryManager.allTracks,
+            playlists: libraryStore.playlists
+        )
+    }
+
+    func reindexSpotlightNow() async {
+        await spotlightIndexer.reindexNow(
+            favorites: libraryStore.favorites,
+            localTracks: localLibraryManager.allTracks,
+            playlists: libraryStore.playlists
+        )
+    }
+
+    func handleSpotlightActivity(_ userActivity: NSUserActivity) async {
+        guard userActivity.activityType == CSSearchableItemActionType,
+              let identifier = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+              let target = SpotlightIndexBuilder.parseIdentifier(identifier) else {
+            return
+        }
+        await bootstrapIfNeeded()
+
+        switch target {
+        case .track(let sourceId, let trackId):
+            if let favIdx = libraryStore.favorites.firstIndex(where: { $0.sourceId == sourceId && $0.id == trackId }) {
+                playerService.play(tracks: libraryStore.favorites, startIndex: favIdx)
+                showDrivingMode = false
+                showNowPlaying = true
+                return
+            }
+            let locals = localLibraryManager.allTracks
+            if let localIdx = locals.firstIndex(where: { $0.sourceId == sourceId && $0.id == trackId }) {
+                playerService.play(tracks: locals, startIndex: localIdx)
+                showDrivingMode = false
+                showNowPlaying = true
+                return
+            }
+            for playlist in libraryStore.playlists {
+                let tracks = playlist.decodedTracks()
+                if let idx = tracks.firstIndex(where: { $0.sourceId == sourceId && $0.id == trackId }) {
+                    playerService.play(tracks: tracks, startIndex: idx)
+                    showDrivingMode = false
+                    showNowPlaying = true
+                    return
+                }
+            }
+            if let hist = libraryStore.playHistory.first(where: { $0.sourceId == sourceId && $0.id == trackId }) {
+                playerService.play(tracks: [hist], startIndex: 0)
+                showDrivingMode = false
+                showNowPlaying = true
+            }
+
+        case .playlist(let playlistId):
+            guard let playlist = libraryStore.playlists.first(where: { $0.playlistId == playlistId }) else {
+                selectedTab = 0
+                return
+            }
+            let tracks = playlist.decodedTracks()
+            if !tracks.isEmpty {
+                playerService.play(tracks: tracks, startIndex: 0)
+                showDrivingMode = false
+                showNowPlaying = true
+            } else {
+                selectedTab = 0
+            }
+        }
+    }
+
     func bootstrapIfNeeded() async {
         if let existing = bootstrapTask {
             await existing.value
@@ -377,6 +477,7 @@ final class AppEnvironment {
             if playerService.queue.isEmpty, let snapshot = libraryStore.loadPlaybackSnapshot() {
                 playerService.restore(snapshot: snapshot)
             }
+            scheduleSpotlightReindex()
         }
         bootstrapTask = task
         await task.value

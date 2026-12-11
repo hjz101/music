@@ -3,12 +3,12 @@ import SwiftUI
 
 struct RootTabView: View {
     @Environment(AppEnvironment.self) private var env
-    @State private var selectedTab = 0
-    @State private var showNowPlaying = false
 
     var body: some View {
+        @Bindable var bindableEnv = env
+
         ZStack(alignment: .bottom) {
-            TabView(selection: $selectedTab) {
+            TabView(selection: $bindableEnv.selectedTab) {
                 LibraryView()
                     .tabItem {
                         Label("曲库", systemImage: "music.note")
@@ -36,7 +36,7 @@ struct RootTabView: View {
 
             if env.playerService.currentTrack != nil {
                 MiniPlayerBar {
-                    showNowPlaying = true
+                    env.showNowPlaying = true
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 64)
@@ -44,10 +44,16 @@ struct RootTabView: View {
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.86), value: env.playerService.currentTrack?.id)
-        .fullScreenCover(isPresented: $showNowPlaying) {
+        .fullScreenCover(isPresented: $bindableEnv.showNowPlaying) {
             NowPlayingView()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+                .tint(AppTheme.accentInk)
+        }
+        .fullScreenCover(isPresented: $bindableEnv.showDrivingMode) {
+            DrivingModeView()
+                .environment(env)
+                .preferredColorScheme(.dark)
                 .tint(AppTheme.accentInk)
         }
         .onReceive(NotificationCenter.default.publisher(for: .musicDeviceDidShake)) { _ in
