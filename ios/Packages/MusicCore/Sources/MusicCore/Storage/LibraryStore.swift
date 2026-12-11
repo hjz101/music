@@ -115,6 +115,7 @@ public final class LibraryStore {
 
     private let modelContext: ModelContext
     private var favoriteKeys: Set<String> = []
+    private var lastIndexedContentSignature: String?
     private let maxHistoryCount = 200
 
     public init(modelContext: ModelContext) {
@@ -149,7 +150,14 @@ public final class LibraryStore {
         } else {
             playHistory = []
         }
-        onLibraryChanged?()
+
+        let contentSignature = favRecords.map(\.trackKey).joined(separator: "|")
+            + "##"
+            + playlists.map { "\($0.playlistId):\($0.name):\($0.updatedAt.timeIntervalSinceReferenceDate):\($0.tracksJSON.count)" }.joined(separator: "|")
+        if contentSignature != lastIndexedContentSignature {
+            lastIndexedContentSignature = contentSignature
+            onLibraryChanged?()
+        }
     }
 
     public func isFavorite(_ track: Track) -> Bool {

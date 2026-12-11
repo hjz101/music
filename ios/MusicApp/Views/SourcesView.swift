@@ -671,17 +671,25 @@ struct SourcesView: View {
                     Divider().overlay(AppTheme.surfaceSubtle)
                     HStack {
                         Text(
-                            env.spotlightIndexer.lastIndexedAt == nil
-                                ? "等待首次建立索引"
-                                : "已索引 \(env.spotlightIndexer.lastIndexedCount) 项"
+                            !env.spotlightIndexer.isIndexingAvailable
+                                ? "当前设备不支持 Spotlight 索引"
+                                : (env.spotlightIndexer.lastErrorMessage != nil
+                                    ? "索引异常：\(env.spotlightIndexer.lastErrorMessage ?? "")"
+                                    : (env.spotlightIndexer.lastIndexedAt == nil
+                                        ? "等待首次建立索引"
+                                        : "已索引 \(env.spotlightIndexer.lastIndexedCount) 项"))
                         )
                         .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(env.spotlightIndexer.lastErrorMessage == nil ? AppTheme.textSecondary : Color.orange)
                         Spacer()
                         Button {
                             Task {
-                                await env.reindexSpotlightNow()
-                                importFeedback = "Spotlight 索引已更新（共 \(env.spotlightIndexer.lastIndexedCount) 项）。"
+                                let ok = await env.reindexSpotlightNow()
+                                if ok {
+                                    importFeedback = "Spotlight 索引已更新（共 \(env.spotlightIndexer.lastIndexedCount) 项）。"
+                                } else {
+                                    importFeedback = "Spotlight 索引更新失败：\(env.spotlightIndexer.lastErrorMessage ?? "设备不支持索引")"
+                                }
                             }
                         } label: {
                             HStack(spacing: 4) {

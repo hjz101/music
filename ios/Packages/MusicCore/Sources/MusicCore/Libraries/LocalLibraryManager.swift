@@ -279,6 +279,7 @@ public final class LocalLibraryManager {
         reloadRecords()
         let scanned = await scanFolderRecursive(folderId: record.folderId, rootURL: accessibleURL)
         folderTracksById[record.folderId] = scanned
+        onTracksChanged?()
         return record
     }
 

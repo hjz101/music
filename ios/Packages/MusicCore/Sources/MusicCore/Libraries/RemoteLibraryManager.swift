@@ -33,13 +33,18 @@ public final class RemoteLibraryManager {
         password: String = ""
     ) throws -> RemoteSourceRecord {
         try Self.validateBaseURL(baseURL)
+        let cleanedPath = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectivePath = cleanedPath.isEmpty ? "/" : cleanedPath
+        guard WebDAVProvider.isSafePathString(effectivePath) else {
+            throw WebDAVError.invalidPath
+        }
 
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = RemoteSourceRecord(
             name: trimmedName.isEmpty ? (baseURL.host ?? kind.displayName) : trimmedName,
             kind: kind,
             baseURLString: baseURL.absoluteString,
-            basePath: basePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : basePath,
+            basePath: effectivePath,
             username: username
         )
 
@@ -70,6 +75,11 @@ public final class RemoteLibraryManager {
         password: String = ""
     ) async throws {
         try Self.validateBaseURL(baseURL)
+        let cleanedPath = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectivePath = cleanedPath.isEmpty ? "/" : cleanedPath
+        guard WebDAVProvider.isSafePathString(effectivePath) else {
+            throw WebDAVError.invalidPath
+        }
         let tempId = "temp-test-\(UUID().uuidString)"
         let tempSecrets = InMemorySecretStore()
         if !password.isEmpty {
@@ -194,6 +204,7 @@ public final class RemoteLibraryManager {
         guard scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil,
+              WebDAVProvider.isSafePathString(url.path),
               LogRedactor.redact(url.absoluteString) == url.absoluteString else {
             throw WebDAVError.invalidURL
         }

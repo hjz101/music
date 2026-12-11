@@ -299,7 +299,8 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
                 method: "PROPFIND",
                 headers: headers,
                 body: Self.propfindBody,
-                timeoutSeconds: 15
+                timeoutSeconds: 15,
+                followMax: 0
             )
         )
         guard response.statusCode == 207 else {
@@ -326,7 +327,8 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
                 method: "PROPFIND",
                 headers: headers,
                 body: Self.propfindBody,
-                timeoutSeconds: 20
+                timeoutSeconds: 20,
+                followMax: 0
             )
         )
         guard (200..<300).contains(response.statusCode) else {
@@ -438,40 +440,52 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
 
     public static let maxBackupDownloadBytes = 10 * 1024 * 1024
 
-    public func resolveRelativePath(_ relativePath: String) throws -> (URL, String) {
-        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw WebDAVError.invalidPath
-        }
-        let singleDecoded = trimmed.removingPercentEncoding ?? trimmed
-        for form in [trimmed, singleDecoded] {
+    public static func isSafePathString(_ raw: String) -> Bool {
+        let singleDecoded = raw.removingPercentEncoding ?? raw
+        let doubleDecoded = singleDecoded.removingPercentEncoding ?? singleDecoded
+        for form in [raw, singleDecoded, doubleDecoded] {
             if form.contains("\\") {
-                throw WebDAVError.invalidPath
+                return false
             }
             let segments = form.split(separator: "/").map(String.init)
-            if segments.isEmpty || segments.contains("..") || segments.contains(".") {
-                throw WebDAVError.invalidPath
+            if segments.contains("..") || segments.contains(".") {
+                return false
             }
+        }
+        return true
+    }
+
+    public func resolveRelativePath(_ relativePath: String) throws -> (URL, String) {
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, Self.isSafePathString(trimmed) else {
+            throw WebDAVError.invalidPath
         }
         let cleaned = trimmed.split(separator: "/", omittingEmptySubsequences: true).joined(separator: "/")
         guard !cleaned.isEmpty else {
             throw WebDAVError.invalidPath
         }
-        let base = effectiveBasePath()
+        let base = try effectiveBasePath()
         let combined = base == "/" ? "/\(cleaned)" : "\(base)/\(cleaned)"
         return try validatedURL(forPath: combined)
     }
 
     public func ensureDirectory(relativePath: String) async throws {
-        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let components = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        guard !components.isEmpty else { return }
+        let (_, normalizedTarget) = try resolveRelativePath(relativePath)
+        let base = try effectiveBasePath()
+        let baseSegments = base.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let targetSegments = normalizedTarget.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard targetSegments.count > baseSegments.count else { return }
 
-        var accumulated: [String] = []
-        for component in components {
-            accumulated.append(component)
-            let partial = accumulated.joined(separator: "/")
-            let (dirURL, _) = try resolveRelativePath(partial)
+        let relativeSegments = Array(targetSegments.dropFirst(baseSegments.count))
+        try await createCollectionChain(baseSegments: baseSegments, appendSegments: relativeSegments)
+    }
+
+    private func createCollectionChain(baseSegments: [String], appendSegments: [String]) async throws {
+        var accumulated = baseSegments
+        for segment in appendSegments {
+            accumulated.append(segment)
+            let fullPath = "/" + accumulated.joined(separator: "/")
+            let (dirURL, _) = try validatedURL(forPath: fullPath, trailingSlash: true)
             var headers: [String: String] = [:]
             if let auth = basicAuthHeader() {
                 headers["Authorization"] = auth
@@ -482,7 +496,8 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
                     method: "MKCOL",
                     headers: headers,
                     body: nil,
-                    timeoutSeconds: 15
+                    timeoutSeconds: 15,
+                    followMax: 0
                 )
             )
             // 200/201/204 created; 301/405 already exists on standard WebDAV servers (Nextcloud, Alist, Synology, Nginx).
@@ -503,13 +518,12 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
         contentType: String = "application/json; charset=utf-8"
     ) async throws -> String {
         let (fileURL, normalizedPath) = try resolveRelativePath(relativePath)
-        let components = relativePath
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "/", omittingEmptySubsequences: true)
-            .map(String.init)
-        if components.count > 1 {
-            let parentRel = components.dropLast().joined(separator: "/")
-            try await ensureDirectory(relativePath: parentRel)
+        let base = try effectiveBasePath()
+        let baseSegments = base.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let fullSegments = normalizedPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        if fullSegments.count > baseSegments.count + 1 {
+            let parentRelSegments = Array(fullSegments.dropFirst(baseSegments.count).dropLast())
+            try await createCollectionChain(baseSegments: baseSegments, appendSegments: parentRelSegments)
         }
 
         var headers: [String: String] = [
@@ -518,15 +532,20 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
         if let auth = basicAuthHeader() {
             headers["Authorization"] = auth
         }
-        let response = try await httpClient.send(
-            HTTPBridgeRequest(
-                url: fileURL,
-                method: "PUT",
-                headers: headers,
-                body: data,
-                timeoutSeconds: 25
-            )
+        let putRequest = HTTPBridgeRequest(
+            url: fileURL,
+            method: "PUT",
+            headers: headers,
+            body: data,
+            timeoutSeconds: 25,
+            followMax: 0
         )
+        var response = try await httpClient.send(putRequest)
+        if response.statusCode == 409, fullSegments.count > 1 {
+            // Intermediate basePath directory may not exist yet; create full parent chain and retry once.
+            try await createCollectionChain(baseSegments: [], appendSegments: Array(fullSegments.dropLast()))
+            response = try await httpClient.send(putRequest)
+        }
         guard (200..<300).contains(response.statusCode) else {
             throw WebDAVError.httpError(
                 statusCode: response.statusCode,
@@ -546,15 +565,22 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
         if let auth = basicAuthHeader() {
             headers["Authorization"] = auth
         }
-        let response = try await httpClient.send(
-            HTTPBridgeRequest(
-                url: fileURL,
-                method: "GET",
-                headers: headers,
-                body: nil,
-                timeoutSeconds: 25
+        let response: HTTPBridgeResponse
+        do {
+            response = try await httpClient.send(
+                HTTPBridgeRequest(
+                    url: fileURL,
+                    method: "GET",
+                    headers: headers,
+                    body: nil,
+                    timeoutSeconds: 25,
+                    followMax: 0,
+                    maxResponseBytes: effectiveMax
+                )
             )
-        )
+        } catch HTTPBridgeError.responseTooLarge(let limit) {
+            throw WebDAVError.fileTooLarge(maxBytes: limit)
+        }
         if response.statusCode == 404 {
             throw WebDAVError.notFound
         }
@@ -569,7 +595,7 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
            declaredLength > effectiveMax {
             throw WebDAVError.fileTooLarge(maxBytes: effectiveMax)
         }
-        let data = Data(response.body.utf8)
+        let data = response.bodyData
         guard data.count <= effectiveMax else {
             throw WebDAVError.fileTooLarge(maxBytes: effectiveMax)
         }
@@ -587,9 +613,13 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
         return "Basic \(token)"
     }
 
-    private func effectiveBasePath() -> String {
+    private func effectiveBasePath() throws -> String {
+        guard Self.isSafePathString(config.baseURL.path), Self.isSafePathString(config.basePath) else {
+            throw WebDAVError.invalidPath
+        }
         let urlBase = Self.normalizePath(config.baseURL.path)
-        let cfgBase = Self.normalizePath(config.basePath)
+        let decodedCfg = config.basePath.removingPercentEncoding ?? config.basePath
+        let cfgBase = Self.normalizePath(decodedCfg)
         if cfgBase == "/" {
             return urlBase
         }
@@ -599,7 +629,7 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
         return Self.normalizePath(urlBase + "/" + cfgBase)
     }
 
-    private func validatedURL(forPath rawPath: String?) throws -> (URL, String) {
+    private func validatedURL(forPath rawPath: String?, trailingSlash: Bool = false) throws -> (URL, String) {
         let scheme = (config.baseURL.scheme ?? "").lowercased()
         guard scheme == "http" || scheme == "https",
               let host = config.baseURL.host, !host.isEmpty,
@@ -607,21 +637,14 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
             throw WebDAVError.invalidURL
         }
 
-        let normalizedBase = effectiveBasePath()
+        let normalizedBase = try effectiveBasePath()
         let candidateRaw = (rawPath?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? normalizedBase
 
-        // Check traversal on both raw and single-decoded forms without double-decoding the final path.
-        let singleDecoded = candidateRaw.removingPercentEncoding ?? candidateRaw
-        for form in [candidateRaw, singleDecoded] {
-            if form.contains("\\") {
-                throw WebDAVError.invalidPath
-            }
-            let segments = form.split(separator: "/").map(String.init)
-            if segments.contains("..") || segments.contains(".") {
-                throw WebDAVError.invalidPath
-            }
+        guard Self.isSafePathString(candidateRaw) else {
+            throw WebDAVError.invalidPath
         }
 
+        // Preserve logical filenames (e.g., literal "50%20off.mp3") without double-decoding.
         let normalizedCandidate = Self.normalizePath(candidateRaw)
         let basePrefix = normalizedBase == "/" ? "/" : normalizedBase + "/"
         if normalizedBase != "/",
@@ -633,7 +656,7 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
         guard var components = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false) else {
             throw WebDAVError.invalidURL
         }
-        components.path = normalizedCandidate
+        components.path = (trailingSlash && normalizedCandidate != "/") ? normalizedCandidate + "/" : normalizedCandidate
         components.query = nil
         components.fragment = nil
         guard let finalURL = components.url else {

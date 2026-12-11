@@ -365,17 +365,23 @@ public struct ControlSetPlaybackIntent: SetValueIntent, AudioPlaybackIntent {
     @Parameter(title: "正在播放")
     public var value: Bool
 
+    @Parameter(title: "无状态切换")
+    public var stateless: Bool
+
     public init() {
         self.value = true
+        self.stateless = false
     }
 
-    public init(value: Bool) {
+    public init(value: Bool = true, stateless: Bool = false) {
         self.value = value
+        self.stateless = stateless
     }
 
     @MainActor
     public func perform() async throws -> some IntentResult {
-        await WidgetPlaybackBridge.handler?(value ? .play : .pause)
+        let action: WidgetDeepLink.Action = stateless ? .togglePlayPause : (value ? .play : .pause)
+        await WidgetPlaybackBridge.handler?(action)
         return .result()
     }
 }
@@ -383,7 +389,7 @@ public struct ControlSetPlaybackIntent: SetValueIntent, AudioPlaybackIntent {
 public struct OpenDrivingModeIntent: AppIntent {
     public static let title: LocalizedStringResource = "打开驾驶模式"
     public static let isDiscoverable: Bool = false
-    public static let openAppWhenRun: Bool = true
+    public static let supportedModes: IntentModes = .foreground(.dynamic)
 
     public init() {}
 

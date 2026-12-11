@@ -21,13 +21,20 @@ final class AppEnvironment {
     let lyricOverrideStore: LyricOverrideStore
     let playlistCoverStore: PlaylistCoverStore
     let networkMonitor: NetworkMonitor
+    enum ActiveFullScreenCover: String, Identifiable {
+        case nowPlaying
+        case drivingMode
+        var id: String { rawValue }
+    }
+
     let playerService: AudioPlayerService
     let liveActivityCoordinator = LiveActivityCoordinator()
     let spotlightIndexer = SpotlightIndexer()
 
     var selectedTab: Int = 0
-    var showNowPlaying: Bool = false
-    var showDrivingMode: Bool = false
+    var activeCover: ActiveFullScreenCover?
+    private var pendingCover: ActiveFullScreenCover?
+    private var isRootViewMounted: Bool = false
 
     static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
     static let appearanceModeKey = "com.hjz101.music.appearanceMode"
@@ -311,6 +318,17 @@ final class AppEnvironment {
     }
 
     func handleWidgetAction(_ action: WidgetDeepLink.Action) async {
+        // Open Driving Mode immediately without stalling UI on plugin/folder bootstrap.
+        if action == .openDrivingMode {
+            openDrivingMode()
+            Task { @MainActor [weak self] in
+                await self?.bootstrapIfNeeded()
+                guard let self else { return }
+                self.liveActivityCoordinator.sync(from: self.playerService, force: true)
+            }
+            return
+        }
+
         await bootstrapIfNeeded()
         switch action {
         case .open:
@@ -338,8 +356,8 @@ final class AppEnvironment {
                 await playerService.waitUntilLoadSettles()
             }
         case .pause:
-            if playerService.status == .playing {
-                playerService.togglePlayPause()
+            if playerService.status == .playing || playerService.status == .loading {
+                playerService.pause()
                 await playerService.waitUntilLoadSettles()
             }
         case .next:
@@ -349,7 +367,7 @@ final class AppEnvironment {
             playerService.previous()
             await playerService.waitUntilLoadSettles()
         case .openDrivingMode:
-            openDrivingMode()
+            break
         }
         liveActivityCoordinator.sync(from: playerService, force: true)
         refreshHomeQuickActions()
@@ -400,33 +418,68 @@ final class AppEnvironment {
         }
     }
 
-    func openDrivingMode() {
-        if showNowPlaying {
-            showNowPlaying = false
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                self?.showDrivingMode = true
-            }
+    func markRootViewMounted() {
+        guard !isRootViewMounted else { return }
+        isRootViewMounted = true
+        if activeCover == nil, let queued = pendingCover {
+            pendingCover = nil
+            activeCover = queued
+        }
+        QuickActionRouter.shared.markUIMountedAndDrain()
+    }
+
+    func presentCover(_ cover: ActiveFullScreenCover) {
+        guard isRootViewMounted else {
+            pendingCover = cover
+            return
+        }
+        if activeCover == cover {
+            pendingCover = nil
+            return
+        }
+        if activeCover == nil {
+            pendingCover = nil
+            activeCover = cover
         } else {
-            showDrivingMode = true
+            // Sequence modal swap via fullScreenCover onDismiss so UIKit never drops concurrent presentations.
+            pendingCover = cover
+            activeCover = nil
         }
     }
 
+    func handleCoverDismissed() {
+        guard isRootViewMounted, activeCover == nil, let next = pendingCover else { return }
+        pendingCover = nil
+        activeCover = next
+    }
+
+    func openNowPlaying() {
+        presentCover(.nowPlaying)
+    }
+
+    func openDrivingMode() {
+        presentCover(.drivingMode)
+    }
+
     func openSearchTab() {
-        showDrivingMode = false
-        showNowPlaying = false
+        pendingCover = nil
+        activeCover = nil
         selectedTab = 2
     }
 
     func scheduleSpotlightReindex() {
-        spotlightIndexer.scheduleReindex(
-            favorites: libraryStore.favorites,
-            localTracks: localLibraryManager.allTracks,
-            playlists: libraryStore.playlists
-        )
+        spotlightIndexer.scheduleReindex { [weak self] in
+            guard let self else { return ([], [], []) }
+            return (
+                favorites: self.libraryStore.favorites,
+                localTracks: self.localLibraryManager.allTracks,
+                playlists: self.libraryStore.playlists
+            )
+        }
     }
 
-    func reindexSpotlightNow() async {
+    @discardableResult
+    func reindexSpotlightNow() async -> Bool {
         await spotlightIndexer.reindexNow(
             favorites: libraryStore.favorites,
             localTracks: localLibraryManager.allTracks,
@@ -446,30 +499,26 @@ final class AppEnvironment {
         case .track(let sourceId, let trackId):
             if let favIdx = libraryStore.favorites.firstIndex(where: { $0.sourceId == sourceId && $0.id == trackId }) {
                 playerService.play(tracks: libraryStore.favorites, startIndex: favIdx)
-                showDrivingMode = false
-                showNowPlaying = true
+                openNowPlaying()
                 return
             }
             let locals = localLibraryManager.allTracks
             if let localIdx = locals.firstIndex(where: { $0.sourceId == sourceId && $0.id == trackId }) {
                 playerService.play(tracks: locals, startIndex: localIdx)
-                showDrivingMode = false
-                showNowPlaying = true
+                openNowPlaying()
                 return
             }
             for playlist in libraryStore.playlists {
                 let tracks = playlist.decodedTracks()
                 if let idx = tracks.firstIndex(where: { $0.sourceId == sourceId && $0.id == trackId }) {
                     playerService.play(tracks: tracks, startIndex: idx)
-                    showDrivingMode = false
-                    showNowPlaying = true
+                    openNowPlaying()
                     return
                 }
             }
             if let hist = libraryStore.playHistory.first(where: { $0.sourceId == sourceId && $0.id == trackId }) {
                 playerService.play(tracks: [hist], startIndex: 0)
-                showDrivingMode = false
-                showNowPlaying = true
+                openNowPlaying()
             }
 
         case .playlist(let playlistId):
@@ -480,8 +529,7 @@ final class AppEnvironment {
             let tracks = playlist.decodedTracks()
             if !tracks.isEmpty {
                 playerService.play(tracks: tracks, startIndex: 0)
-                showDrivingMode = false
-                showNowPlaying = true
+                openNowPlaying()
             } else {
                 selectedTab = 0
             }
@@ -513,6 +561,19 @@ final class AppEnvironment {
     }
 
     func handleQuickAction(_ action: HomeQuickAction) async {
+        // Immediate UI-only actions don't need to wait on plugin/folder bootstrap.
+        if action == .search {
+            openSearchTab()
+            return
+        }
+        if action == .drivingMode {
+            openDrivingMode()
+            Task { @MainActor [weak self] in
+                await self?.bootstrapIfNeeded()
+            }
+            return
+        }
+
         await bootstrapIfNeeded()
         switch action {
         case .resumePlayback:
@@ -520,28 +581,23 @@ final class AppEnvironment {
                 let pool = !libraryStore.favorites.isEmpty ? libraryStore.favorites : localLibraryManager.allTracks
                 if !pool.isEmpty {
                     playerService.play(tracks: pool, startIndex: 0)
-                    showDrivingMode = false
-                    showNowPlaying = true
+                    openNowPlaying()
                 } else {
                     selectedTab = 0
                 }
             } else {
                 playerService.togglePlayPause()
-                showDrivingMode = false
-                showNowPlaying = true
+                openNowPlaying()
             }
-        case .search:
-            openSearchTab()
-        case .drivingMode:
-            openDrivingMode()
+        case .search, .drivingMode:
+            break
         case .shuffleFavorites:
             let pool = !libraryStore.favorites.isEmpty ? libraryStore.favorites : localLibraryManager.allTracks
             if !pool.isEmpty {
                 playerService.playMode = .shuffle
                 let startIndex = Int.random(in: 0..<pool.count)
                 playerService.play(tracks: pool, startIndex: startIndex)
-                showDrivingMode = false
-                showNowPlaying = true
+                openNowPlaying()
             } else {
                 selectedTab = 0
             }
@@ -566,6 +622,5 @@ final class AppEnvironment {
         }
         bootstrapTask = task
         await task.value
-        QuickActionRouter.shared.markReadyAndDrain()
     }
 }

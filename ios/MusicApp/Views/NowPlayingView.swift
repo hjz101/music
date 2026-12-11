@@ -11,7 +11,6 @@ struct NowPlayingView: View {
     @State private var showSleepTimer = false
     @State private var showEqualizer = false
     @State private var showInspector = false
-    @State private var showDrivingMode = false
     @State private var showLrcImporter = false
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
@@ -114,7 +113,7 @@ struct NowPlayingView: View {
                         }
 
                         Button {
-                            showDrivingMode = true
+                            env.openDrivingMode()
                         } label: {
                             Image(systemName: "car.fill")
                                 .font(.system(size: 13, weight: .semibold))
@@ -177,10 +176,6 @@ struct NowPlayingView: View {
         }
         .onDisappear {
             env.setNowPlayingVisible(false)
-        }
-        .fullScreenCover(isPresented: $showDrivingMode) {
-            DrivingModeView()
-                .environment(env)
         }
         .sheet(isPresented: $showQueue) {
             QueueSheet()

@@ -223,9 +223,11 @@ public enum LibraryBackupService {
         for remote in payload.remoteSources {
             let sig = "\(remote.kind.rawValue)|\(remote.baseURLString)|\(remote.basePath)|\(remote.username)"
             guard isSafeHTTPURLString(remote.baseURLString),
+                  WebDAVProvider.isSafePathString(remote.basePath),
                   LogRedactor.redact(remote.basePath) == remote.basePath,
                   !existingRemotes.contains(sig),
-                  let baseURL = URL(string: remote.baseURLString) else { continue }
+                  let baseURL = URL(string: remote.baseURLString),
+                  WebDAVProvider.isSafePathString(baseURL.path) else { continue }
             if (try? remoteLibraryManager.addSource(
                 name: remote.name,
                 kind: remote.kind,

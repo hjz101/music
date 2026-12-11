@@ -36,7 +36,7 @@ struct RootTabView: View {
 
             if env.playerService.currentTrack != nil {
                 MiniPlayerBar {
-                    env.showNowPlaying = true
+                    env.openNowPlaying()
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 64)
@@ -44,17 +44,27 @@ struct RootTabView: View {
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.86), value: env.playerService.currentTrack?.id)
-        .fullScreenCover(isPresented: $bindableEnv.showNowPlaying) {
-            NowPlayingView()
-                .environment(env)
-                .preferredColorScheme(env.appearanceMode.colorScheme)
-                .tint(AppTheme.accentInk)
+        .onAppear {
+            env.markRootViewMounted()
         }
-        .fullScreenCover(isPresented: $bindableEnv.showDrivingMode) {
-            DrivingModeView()
-                .environment(env)
-                .preferredColorScheme(.dark)
-                .tint(AppTheme.accentInk)
+        .fullScreenCover(
+            item: $bindableEnv.activeCover,
+            onDismiss: {
+                env.handleCoverDismissed()
+            }
+        ) { cover in
+            switch cover {
+            case .nowPlaying:
+                NowPlayingView()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+                    .tint(AppTheme.accentInk)
+            case .drivingMode:
+                DrivingModeView()
+                    .environment(env)
+                    .preferredColorScheme(.dark)
+                    .tint(AppTheme.accentInk)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .musicDeviceDidShake)) { _ in
             env.handleDeviceShake()

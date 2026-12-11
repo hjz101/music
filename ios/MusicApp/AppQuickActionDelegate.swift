@@ -6,7 +6,7 @@ final class QuickActionRouter {
     static let shared = QuickActionRouter()
 
     private var pendingAction: HomeQuickAction?
-    private var isBootstrapped = false
+    private var isUIMounted = false
 
     private init() {}
 
@@ -14,7 +14,7 @@ final class QuickActionRouter {
         guard let action = HomeQuickAction(rawValue: shortcutItem.type) else {
             return false
         }
-        if isBootstrapped {
+        if isUIMounted {
             Task { @MainActor in
                 await AppEnvironment.shared.handleQuickAction(action)
             }
@@ -24,8 +24,8 @@ final class QuickActionRouter {
         return true
     }
 
-    func markReadyAndDrain() {
-        isBootstrapped = true
+    func markUIMountedAndDrain() {
+        isUIMounted = true
         guard let action = pendingAction else { return }
         pendingAction = nil
         Task { @MainActor in
@@ -40,9 +40,8 @@ final class MusicAppDelegate: NSObject, UIApplicationDelegate {
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
-        if let shortcutItem = options.shortcutItem {
-            _ = QuickActionRouter.shared.enqueue(shortcutItem)
-        }
+        // Cold-launch shortcutItem is intentionally handled once in MusicSceneDelegate.scene(_:willConnectTo:options:)
+        // to avoid duplicate execution when the process was already woken in background by an AppIntent.
         let config = UISceneConfiguration(
             name: connectingSceneSession.configuration.name,
             sessionRole: connectingSceneSession.role

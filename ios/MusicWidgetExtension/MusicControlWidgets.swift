@@ -7,19 +7,22 @@ struct MusicControlPlaybackValue: Sendable {
     let isPlaying: Bool
     let title: String
     let hasTrack: Bool
+    let isAppGroupAvailable: Bool
 }
 
 struct MusicPlaybackControlValueProvider: ControlValueProvider {
     var previewValue: MusicControlPlaybackValue {
-        MusicControlPlaybackValue(isPlaying: true, title: "晴天", hasTrack: true)
+        MusicControlPlaybackValue(isPlaying: true, title: "晴天", hasTrack: true, isAppGroupAvailable: true)
     }
 
     func currentValue() async throws -> MusicControlPlaybackValue {
+        let appGroupAvailable = SharedWidgetStore.isAppGroupAvailable
         let snapshot = SharedWidgetStore.load()
         return MusicControlPlaybackValue(
             isPlaying: snapshot.isPlaying,
             title: snapshot.hasTrack ? snapshot.title : "Music",
-            hasTrack: snapshot.hasTrack
+            hasTrack: snapshot.hasTrack,
+            isAppGroupAvailable: appGroupAvailable
         )
     }
 }
@@ -33,13 +36,17 @@ struct MusicPlayPauseControlWidget: ControlWidget {
             provider: MusicPlaybackControlValueProvider()
         ) { value in
             ControlWidgetToggle(
-                value.title,
-                isOn: value.isPlaying,
-                action: ControlSetPlaybackIntent()
+                value.isAppGroupAvailable ? value.title : "播放 / 暂停",
+                isOn: value.isAppGroupAvailable ? value.isPlaying : false,
+                action: ControlSetPlaybackIntent(stateless: !value.isAppGroupAvailable)
             ) { isOn in
                 Label(
-                    isOn ? "正在播放" : "已暂停",
-                    systemImage: isOn ? "pause.fill" : "play.fill"
+                    value.isAppGroupAvailable
+                        ? (isOn ? "正在播放" : "已暂停")
+                        : "切换播放",
+                    systemImage: value.isAppGroupAvailable
+                        ? (isOn ? "pause.fill" : "play.fill")
+                        : "playpause.fill"
                 )
             }
             .tint(.indigo)
