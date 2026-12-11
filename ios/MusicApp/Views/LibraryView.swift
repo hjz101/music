@@ -396,6 +396,28 @@ struct LibraryView: View {
                     .glassCard(cornerRadius: 16)
                 }
                 .buttonStyle(TactileScaleButtonStyle())
+
+                NavigationLink {
+                    WiFiTransferView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentMint)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Wi-Fi 传歌")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text(env.wifiTransferServer.isRunning ? "运行中" : "局域网互传")
+                                .font(.caption2)
+                                .foregroundStyle(env.wifiTransferServer.isRunning ? AppTheme.accentPrimary : AppTheme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 16)
+                }
+                .buttonStyle(TactileScaleButtonStyle())
             }
             .padding(.vertical, 2)
         }

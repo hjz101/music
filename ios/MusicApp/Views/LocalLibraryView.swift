@@ -327,6 +327,11 @@ struct LocalLibraryView: View {
                     } label: {
                         Label("关联音乐文件夹", systemImage: "folder.badge.plus")
                     }
+                    NavigationLink {
+                        WiFiTransferView()
+                    } label: {
+                        Label("Wi-Fi 局域网传歌", systemImage: "wifi")
+                    }
                     Divider()
                     Button {
                         showFilenameTagSheet = true

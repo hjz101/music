@@ -33,6 +33,7 @@ final class AppEnvironment {
     let liveActivityCoordinator = LiveActivityCoordinator()
     let spotlightIndexer = SpotlightIndexer()
     let artworkPaletteStore = ArtworkPaletteStore()
+    let wifiTransferServer = WiFiTransferServer()
 
     var selectedTab: Int = 0
     var activeCover: ActiveFullScreenCover?
@@ -522,6 +523,9 @@ final class AppEnvironment {
             applyDownloadNetworkPolicy()
         } else if isBackground {
             downloadManager.pauseAll()
+            if wifiTransferServer.isRunning {
+                wifiTransferServer.stop()
+            }
         }
     }
 
