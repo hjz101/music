@@ -110,6 +110,7 @@ public final class LibraryStore {
     public private(set) var playlists: [UserPlaylistRecord] = []
     public private(set) var playHistory: [Track] = []
     public private(set) var historyRevision: UInt64 = 0
+    public var onFavoritesChanged: (@MainActor () -> Void)?
 
     private let modelContext: ModelContext
     private var favoriteKeys: Set<String> = []
@@ -131,6 +132,7 @@ public final class LibraryStore {
         let favRecords = (try? modelContext.fetch(favDescriptor)) ?? []
         favorites = favRecords.compactMap { $0.decodedTrack() }
         favoriteKeys = Set(favRecords.map(\.trackKey))
+        onFavoritesChanged?()
 
         let playlistDescriptor = FetchDescriptor<UserPlaylistRecord>(
             sortBy: [SortDescriptor(\.createdAt, order: .reverse)]

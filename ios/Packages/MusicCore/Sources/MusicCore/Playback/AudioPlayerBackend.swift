@@ -12,6 +12,7 @@ public enum RemotePlaybackCommand: Sendable {
     case next
     case previous
     case seek(TimeInterval)
+    case toggleLike
 }
 
 @MainActor
@@ -31,6 +32,7 @@ public protocol AudioPlayerBackend: AnyObject {
     func applyEqualizer(_ settings: EqualizerSettings)
     func setPlaybackRate(_ rate: Float)
     func setVolume(_ volume: Float)
+    func setLikeCommandState(isActive: Bool)
 }
 
 public extension AudioPlayerBackend {
@@ -41,6 +43,7 @@ public extension AudioPlayerBackend {
     func applyEqualizer(_ settings: EqualizerSettings) {}
     func setPlaybackRate(_ rate: Float) {}
     func setVolume(_ volume: Float) {}
+    func setLikeCommandState(isActive: Bool) {}
 }
 
 @MainActor
@@ -367,6 +370,19 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             Task { @MainActor [weak self] in self?.onRemoteCommand?(.seek(pos)) }
             return .success
         }
+        center.likeCommand.isEnabled = true
+        center.likeCommand.localizedTitle = "我喜欢"
+        center.likeCommand.localizedShortTitle = "喜欢"
+        center.likeCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.onRemoteCommand?(.toggleLike) }
+            return .success
+        }
+        #endif
+    }
+
+    public func setLikeCommandState(isActive: Bool) {
+        #if os(iOS)
+        MPRemoteCommandCenter.shared().likeCommand.isActive = isActive
         #endif
     }
 

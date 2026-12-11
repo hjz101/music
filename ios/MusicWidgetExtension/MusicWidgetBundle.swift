@@ -1,6 +1,8 @@
 import ActivityKit
+import AppIntents
 import MusicWidgetShared
 import SwiftUI
+import UIKit
 import WidgetKit
 
 @main
@@ -8,6 +10,40 @@ struct MusicWidgetBundle: WidgetBundle {
     var body: some Widget {
         MusicNowPlayingWidget()
         MusicLiveActivityWidget()
+    }
+}
+
+private struct WidgetArtworkBadge: View {
+    let artworkFileName: String?
+    let isPlaying: Bool
+    let size: CGFloat
+    let cornerRadius: CGFloat
+    let iconSize: CGFloat
+
+    private let accentColor = Color(red: 0.39, green: 0.40, blue: 0.95)
+
+    var body: some View {
+        Group {
+            if let data = SharedWidgetStore.loadArtworkData(fileName: artworkFileName),
+               let uiImage = UIImage(data: data) {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    LinearGradient(
+                        colors: [accentColor, Color(red: 0.25, green: 0.72, blue: 0.96)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Image(systemName: isPlaying ? "waveform" : "music.note")
+                        .font(.system(size: iconSize, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
@@ -55,7 +91,7 @@ struct MusicNowPlayingWidget: Widget {
             MusicNowPlayingWidgetView(entry: entry)
         }
         .configurationDisplayName("正在播放")
-        .description("快速查看当前播放歌曲并控制切歌与暂停。")
+        .description("快速查看当前播放歌曲并后台无感切歌与暂停。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -110,30 +146,25 @@ private struct MusicNowPlayingWidgetView: View {
     private var smallView: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [accentColor, Color(red: 0.25, green: 0.72, blue: 0.96)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Image(systemName: snap.isPlaying ? "waveform" : "music.note")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 38, height: 38)
+                WidgetArtworkBadge(
+                    artworkFileName: snap.artworkFileName,
+                    isPlaying: snap.isPlaying,
+                    size: 40,
+                    cornerRadius: 12,
+                    iconSize: 16
+                )
 
                 Spacer()
 
                 if snap.hasTrack {
-                    Text(snap.qualityLabel)
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(accentColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(accentColor.opacity(0.12), in: Capsule())
+                    Button(intent: WidgetTogglePlayPauseIntent()) {
+                        Image(systemName: snap.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(accentColor, in: Circle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -161,20 +192,13 @@ private struct MusicNowPlayingWidgetView: View {
     private var mediumView: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [accentColor, Color(red: 0.25, green: 0.72, blue: 0.96)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Image(systemName: snap.isPlaying ? "waveform" : "music.note")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 54, height: 54)
+                WidgetArtworkBadge(
+                    artworkFileName: snap.artworkFileName,
+                    isPlaying: snap.isPlaying,
+                    size: 54,
+                    cornerRadius: 14,
+                    iconSize: 22
+                )
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(snap.title)
@@ -202,25 +226,28 @@ private struct MusicNowPlayingWidgetView: View {
 
             HStack(spacing: 18) {
                 Spacer()
-                Link(destination: WidgetDeepLink.url(for: .previous)) {
+                Button(intent: WidgetPreviousTrackIntent()) {
                     Image(systemName: "backward.fill")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(primaryText)
                         .frame(width: 34, height: 34)
                 }
-                Link(destination: WidgetDeepLink.url(for: .togglePlayPause)) {
+                .buttonStyle(.plain)
+                Button(intent: WidgetTogglePlayPauseIntent()) {
                     Image(systemName: snap.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 40, height: 40)
                         .background(accentColor, in: Circle())
                 }
-                Link(destination: WidgetDeepLink.url(for: .next)) {
+                .buttonStyle(.plain)
+                Button(intent: WidgetNextTrackIntent()) {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(primaryText)
                         .frame(width: 34, height: 34)
                 }
+                .buttonStyle(.plain)
                 Spacer()
             }
         }
@@ -236,23 +263,13 @@ struct MusicLiveActivityWidget: Widget {
             let state = context.state
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.42, green: 0.40, blue: 0.96),
-                                        Color(red: 0.25, green: 0.72, blue: 0.96)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                        Image(systemName: state.isPlaying ? "waveform" : "music.note")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 44, height: 44)
+                    WidgetArtworkBadge(
+                        artworkFileName: state.artworkFileName,
+                        isPlaying: state.isPlaying,
+                        size: 44,
+                        cornerRadius: 12,
+                        iconSize: 18
+                    )
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(state.title)
@@ -279,18 +296,21 @@ struct MusicLiveActivityWidget: Widget {
 
                 HStack(spacing: 24) {
                     Spacer()
-                    Link(destination: WidgetDeepLink.url(for: .previous)) {
+                    Button(intent: WidgetPreviousTrackIntent()) {
                         Image(systemName: "backward.fill")
                             .font(.system(size: 15, weight: .semibold))
                     }
-                    Link(destination: WidgetDeepLink.url(for: .togglePlayPause)) {
+                    .buttonStyle(.plain)
+                    Button(intent: WidgetTogglePlayPauseIntent()) {
                         Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 17, weight: .bold))
                     }
-                    Link(destination: WidgetDeepLink.url(for: .next)) {
+                    .buttonStyle(.plain)
+                    Button(intent: WidgetNextTrackIntent()) {
                         Image(systemName: "forward.fill")
                             .font(.system(size: 15, weight: .semibold))
                     }
+                    .buttonStyle(.plain)
                     Spacer()
                 }
             }
@@ -301,10 +321,14 @@ struct MusicLiveActivityWidget: Widget {
             let state = context.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Image(systemName: state.isPlaying ? "waveform" : "music.note")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(Color(red: 0.56, green: 0.54, blue: 1.0))
-                        .padding(.leading, 4)
+                    WidgetArtworkBadge(
+                        artworkFileName: state.artworkFileName,
+                        isPlaying: state.isPlaying,
+                        size: 36,
+                        cornerRadius: 9,
+                        iconSize: 15
+                    )
+                    .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Text(state.qualityLabel)
@@ -330,18 +354,21 @@ struct MusicLiveActivityWidget: Widget {
                         ProgressView(value: state.progress)
                             .tint(Color(red: 0.56, green: 0.54, blue: 1.0))
                         HStack(spacing: 28) {
-                            Link(destination: WidgetDeepLink.url(for: .previous)) {
+                            Button(intent: WidgetPreviousTrackIntent()) {
                                 Image(systemName: "backward.fill")
                                     .font(.system(size: 15, weight: .semibold))
                             }
-                            Link(destination: WidgetDeepLink.url(for: .togglePlayPause)) {
+                            .buttonStyle(.plain)
+                            Button(intent: WidgetTogglePlayPauseIntent()) {
                                 Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
                                     .font(.system(size: 18, weight: .bold))
                             }
-                            Link(destination: WidgetDeepLink.url(for: .next)) {
+                            .buttonStyle(.plain)
+                            Button(intent: WidgetNextTrackIntent()) {
                                 Image(systemName: "forward.fill")
                                     .font(.system(size: 15, weight: .semibold))
                             }
+                            .buttonStyle(.plain)
                         }
                         .foregroundStyle(.white)
                     }

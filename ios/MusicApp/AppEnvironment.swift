@@ -241,14 +241,30 @@ final class AppEnvironment {
             guard let self else { return }
             self.liveActivityCoordinator.sync(from: self.playerService)
         }
+        self.playerService.isTrackFavoriteProvider = { [weak libStore] track in
+            libStore?.isFavorite(track) ?? false
+        }
+        self.playerService.onToggleTrackFavorite = { [weak libStore] track in
+            libStore?.toggleFavorite(track)
+        }
+        libStore.onFavoritesChanged = { [weak self] in
+            self?.playerService.refreshFavoriteCommandState()
+        }
         netMonitor.onNetworkChanged = { [weak self] _, _ in
             self?.applyDownloadNetworkPolicy()
         }
         AppCommandCenter.shared.environment = self
+        WidgetPlaybackBridge.handler = { [weak self] action in
+            await self?.handleWidgetAction(action)
+        }
     }
 
     func handleDeepLink(_ url: URL) async {
         guard let action = WidgetDeepLink.parse(url) else { return }
+        await handleWidgetAction(action)
+    }
+
+    func handleWidgetAction(_ action: WidgetDeepLink.Action) async {
         await bootstrapIfNeeded()
         switch action {
         case .open:
@@ -258,15 +274,20 @@ final class AppEnvironment {
                 let favs = libraryStore.favorites
                 if !favs.isEmpty {
                     playerService.play(tracks: favs, startIndex: 0)
+                    await playerService.waitUntilLoadSettles()
                 }
             } else {
                 playerService.togglePlayPause()
+                await playerService.waitUntilLoadSettles()
             }
         case .next:
             playerService.next()
+            await playerService.waitUntilLoadSettles()
         case .previous:
             playerService.previous()
+            await playerService.waitUntilLoadSettles()
         }
+        liveActivityCoordinator.sync(from: playerService, force: true)
     }
 
     func handleDeviceShake() {

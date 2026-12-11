@@ -1,7 +1,12 @@
+import CryptoKit
 import Foundation
 
 #if canImport(ActivityKit) && os(iOS)
 import ActivityKit
+#endif
+
+#if canImport(AppIntents) && os(iOS)
+import AppIntents
 #endif
 
 public struct SharedNowPlayingSnapshot: Codable, Equatable, Sendable {
@@ -13,6 +18,7 @@ public struct SharedNowPlayingSnapshot: Codable, Equatable, Sendable {
     public let qualityLabel: String
     public let currentTime: TimeInterval
     public let duration: TimeInterval
+    public let artworkFileName: String?
     public let updatedAt: Date
 
     public static let empty = SharedNowPlayingSnapshot(
@@ -24,6 +30,7 @@ public struct SharedNowPlayingSnapshot: Codable, Equatable, Sendable {
         qualityLabel: "FLAC",
         currentTime: 0,
         duration: 0,
+        artworkFileName: nil,
         updatedAt: .distantPast
     )
 
@@ -36,6 +43,7 @@ public struct SharedNowPlayingSnapshot: Codable, Equatable, Sendable {
         qualityLabel: String,
         currentTime: TimeInterval = 0,
         duration: TimeInterval = 0,
+        artworkFileName: String? = nil,
         updatedAt: Date = Date()
     ) {
         self.trackId = trackId
@@ -46,6 +54,7 @@ public struct SharedNowPlayingSnapshot: Codable, Equatable, Sendable {
         self.qualityLabel = qualityLabel
         self.currentTime = max(0, currentTime.isFinite ? currentTime : 0)
         self.duration = max(0, duration.isFinite ? duration : 0)
+        self.artworkFileName = artworkFileName
         self.updatedAt = updatedAt
     }
 
@@ -64,6 +73,7 @@ public enum SharedWidgetStore {
     public static let defaultAppGroupIdentifier = "group.com.hjz101.music"
     public static let appGroupInfoPlistKey = "MusicAppGroupIdentifier"
     public static let snapshotKey = "com.hjz101.music.sharedNowPlayingSnapshot"
+    private static let maxCachedArtworks = 10
 
     public static var appGroupIdentifier: String {
         if let configured = Bundle.main.object(forInfoDictionaryKey: appGroupInfoPlistKey) as? String {
@@ -112,6 +122,85 @@ public enum SharedWidgetStore {
         let store = defaults ?? resolvedDefaults()
         store.removeObject(forKey: snapshotKey)
     }
+
+    public static func sharedArtworkDirectory(baseDirectory: URL? = nil, suiteName: String? = nil) -> URL? {
+        if let baseDirectory {
+            return baseDirectory
+        }
+        let resolvedSuite = suiteName ?? appGroupIdentifier
+        guard !resolvedSuite.isEmpty,
+              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: resolvedSuite) else {
+            return nil
+        }
+        return container.appendingPathComponent("Library/Caches/WidgetArtwork", isDirectory: true)
+    }
+
+    public static func isSafeArtworkFileName(_ fileName: String) -> Bool {
+        guard !fileName.isEmpty,
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains(".."),
+              fileName.hasPrefix("art-"),
+              fileName.hasSuffix(".jpg") else {
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    public static func saveArtworkData(
+        _ jpegData: Data,
+        forTrackKey trackKey: String,
+        baseDirectory: URL? = nil,
+        suiteName: String? = nil
+    ) -> String? {
+        guard !jpegData.isEmpty, jpegData.count <= 512 * 1024,
+              let dir = sharedArtworkDirectory(baseDirectory: baseDirectory, suiteName: suiteName) else {
+            return nil
+        }
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let digest = SHA256.hash(data: Data(trackKey.utf8))
+            let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+            let fileName = "art-\(hex).jpg"
+            let fileURL = dir.appendingPathComponent(fileName)
+            try jpegData.write(to: fileURL, options: .atomic)
+            pruneOldArtworks(in: dir, keeping: fileName)
+            return fileName
+        } catch {
+            return nil
+        }
+    }
+
+    public static func loadArtworkData(
+        fileName: String?,
+        baseDirectory: URL? = nil,
+        suiteName: String? = nil
+    ) -> Data? {
+        guard let fileName,
+              isSafeArtworkFileName(fileName),
+              let dir = sharedArtworkDirectory(baseDirectory: baseDirectory, suiteName: suiteName) else {
+            return nil
+        }
+        let fileURL = dir.appendingPathComponent(fileName)
+        return try? Data(contentsOf: fileURL)
+    }
+
+    private static func pruneOldArtworks(in directory: URL, keeping newestFileName: String) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: .skipsHiddenFiles
+        ) else { return }
+        let sorted = files.sorted { lhs, rhs in
+            let d1 = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let d2 = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return d1 > d2
+        }
+        for stale in sorted.dropFirst(maxCachedArtworks) where stale.lastPathComponent != newestFileName {
+            try? FileManager.default.removeItem(at: stale)
+        }
+    }
 }
 
 public enum WidgetDeepLink {
@@ -136,6 +225,11 @@ public enum WidgetDeepLink {
     }
 }
 
+@MainActor
+public enum WidgetPlaybackBridge {
+    public static var handler: (@MainActor (WidgetDeepLink.Action) async -> Void)?
+}
+
 #if canImport(ActivityKit) && os(iOS)
 public struct MusicPlaybackActivityAttributes: ActivityAttributes, Sendable {
     public struct ContentState: Codable, Hashable, Sendable {
@@ -144,19 +238,22 @@ public struct MusicPlaybackActivityAttributes: ActivityAttributes, Sendable {
         public var isPlaying: Bool
         public var qualityLabel: String
         public var progress: Double
+        public var artworkFileName: String?
 
         public init(
             title: String,
             artist: String,
             isPlaying: Bool,
             qualityLabel: String,
-            progress: Double
+            progress: Double,
+            artworkFileName: String? = nil
         ) {
             self.title = title
             self.artist = artist
             self.isPlaying = isPlaying
             self.qualityLabel = qualityLabel
             self.progress = min(1.0, max(0.0, progress.isFinite ? progress : 0))
+            self.artworkFileName = artworkFileName
         }
     }
 
@@ -164,6 +261,50 @@ public struct MusicPlaybackActivityAttributes: ActivityAttributes, Sendable {
 
     public init(sourceLabel: String = "Music") {
         self.sourceLabel = sourceLabel
+    }
+}
+#endif
+
+#if canImport(AppIntents) && os(iOS)
+public struct WidgetTogglePlayPauseIntent: AudioPlaybackIntent, LiveActivityIntent {
+    public static let title: LocalizedStringResource = "切换播放状态"
+    public static let isDiscoverable: Bool = false
+    public static let openAppWhenRun: Bool = false
+
+    public init() {}
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.handler?(.togglePlayPause)
+        return .result()
+    }
+}
+
+public struct WidgetNextTrackIntent: AudioPlaybackIntent, LiveActivityIntent {
+    public static let title: LocalizedStringResource = "下一首"
+    public static let isDiscoverable: Bool = false
+    public static let openAppWhenRun: Bool = false
+
+    public init() {}
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.handler?(.next)
+        return .result()
+    }
+}
+
+public struct WidgetPreviousTrackIntent: AudioPlaybackIntent, LiveActivityIntent {
+    public static let title: LocalizedStringResource = "上一首"
+    public static let isDiscoverable: Bool = false
+    public static let openAppWhenRun: Bool = false
+
+    public init() {}
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.handler?(.previous)
+        return .result()
     }
 }
 #endif

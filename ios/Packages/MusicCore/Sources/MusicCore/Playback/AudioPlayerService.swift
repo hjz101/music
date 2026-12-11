@@ -131,6 +131,16 @@ public final class AudioPlayerService {
     public private(set) var abLoop: ABLoopRange?
 
     public var onNowPlayingPresentationChanged: (@MainActor () -> Void)?
+    public var isTrackFavoriteProvider: (@MainActor (Track) -> Bool)?
+    public var onToggleTrackFavorite: (@MainActor (Track) -> Void)?
+
+    public func refreshFavoriteCommandState() {
+        if let track = currentTrack {
+            backend.setLikeCommandState(isActive: isTrackFavoriteProvider?(track) ?? false)
+        } else {
+            backend.setLikeCommandState(isActive: false)
+        }
+    }
 
     public var currentTrack: Track? {
         guard let idx = currentIndex, queue.indices.contains(idx) else { return nil }
@@ -792,6 +802,11 @@ public final class AudioPlayerService {
                 self.previous()
             case .seek(let time):
                 self.seek(to: time)
+            case .toggleLike:
+                if let track = self.currentTrack {
+                    self.onToggleTrackFavorite?(track)
+                    self.backend.setLikeCommandState(isActive: self.isTrackFavoriteProvider?(track) ?? false)
+                }
             }
         }
     }
@@ -804,6 +819,9 @@ public final class AudioPlayerService {
                 duration: duration,
                 rate: status == .playing ? playbackRate : 0.0
             )
+            backend.setLikeCommandState(isActive: isTrackFavoriteProvider?(track) ?? false)
+        } else {
+            backend.setLikeCommandState(isActive: false)
         }
         onNowPlayingPresentationChanged?()
     }
