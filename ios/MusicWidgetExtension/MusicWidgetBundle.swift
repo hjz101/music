@@ -112,11 +112,29 @@ struct MusicNowPlayingWidget: Widget {
     }
 }
 
+private struct StaticAccessoryEntry: TimelineEntry {
+    let date: Date
+}
+
+private struct StaticAccessoryProvider: TimelineProvider {
+    func placeholder(in context: Context) -> StaticAccessoryEntry {
+        StaticAccessoryEntry(date: Date())
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (StaticAccessoryEntry) -> Void) {
+        completion(StaticAccessoryEntry(date: Date()))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<StaticAccessoryEntry>) -> Void) {
+        completion(Timeline(entries: [StaticAccessoryEntry(date: Date())], policy: .never))
+    }
+}
+
 struct MusicDrivingModeAccessoryWidget: Widget {
     let kind: String = "MusicDrivingModeAccessoryWidget"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: MusicNowPlayingProvider()) { _ in
+        StaticConfiguration(kind: kind, provider: StaticAccessoryProvider()) { _ in
             ZStack {
                 AccessoryWidgetBackground()
                 VStack(spacing: 2) {
@@ -175,17 +193,20 @@ private struct MusicNowPlayingWidgetView: View {
             switch family {
             case .systemMedium:
                 mediumView
+                    .widgetURL(WidgetDeepLink.url(for: .open))
             case .accessoryCircular:
                 accessoryCircularView
             case .accessoryRectangular:
                 accessoryRectangularView
+                    .widgetURL(WidgetDeepLink.url(for: .open))
             case .accessoryInline:
                 accessoryInlineView
+                    .widgetURL(WidgetDeepLink.url(for: .open))
             default:
                 smallView
+                    .widgetURL(WidgetDeepLink.url(for: .open))
             }
         }
-        .widgetURL(WidgetDeepLink.url(for: .open))
         .containerBackground(for: .widget) {
             if isAccessoryFamily {
                 Color.clear
@@ -202,14 +223,21 @@ private struct MusicNowPlayingWidgetView: View {
     }
 
     private var accessoryCircularView: some View {
-        Button(intent: WidgetTogglePlayPauseIntent()) {
-            Gauge(value: snap.hasTrack ? snap.progress : 0.0, in: 0...1) {
-                Image(systemName: snap.isPlaying ? "waveform" : "play.fill")
-                    .font(.system(size: 16, weight: .semibold))
+        ZStack {
+            AccessoryWidgetBackground()
+            Button(intent: WidgetTogglePlayPauseIntent()) {
+                Gauge(value: snap.hasTrack ? snap.progress : 0.0, in: 0...1) {
+                    Text("播放进度")
+                } currentValueLabel: {
+                    Image(systemName: snap.isPlaying ? "waveform" : "play.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .widgetAccentable()
+                }
+                .gaugeStyle(.accessoryCircularCapacity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .gaugeStyle(.accessoryCircularCapacity)
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
     private var accessoryRectangularView: some View {
@@ -217,6 +245,7 @@ private struct MusicNowPlayingWidgetView: View {
             HStack(spacing: 4) {
                 Image(systemName: snap.isPlaying ? "waveform" : "music.note")
                     .font(.caption2.bold())
+                    .widgetAccentable()
                 Text(snap.title)
                     .font(.headline)
                     .lineLimit(1)
@@ -225,8 +254,11 @@ private struct MusicNowPlayingWidgetView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            ProgressView(value: snap.hasTrack ? snap.progress : 0.0, total: 1.0)
-                .progressViewStyle(.linear)
+            Gauge(value: snap.hasTrack ? snap.progress : 0.0, in: 0...1) {
+                EmptyView()
+            }
+            .gaugeStyle(.accessoryLinearCapacity)
+            .widgetAccentable()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

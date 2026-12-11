@@ -33,7 +33,12 @@ public enum ArtworkPaletteExtractor {
         var count: Int = 0
     }
 
-    public static func extract(rgbaBytes: [UInt8], width: Int, height: Int) -> DynamicArtworkPalette? {
+    public static func extract(
+        rgbaBytes: [UInt8],
+        width: Int,
+        height: Int,
+        isPremultiplied: Bool = false
+    ) -> DynamicArtworkPalette? {
         guard width > 0, height > 0 else { return nil }
         let pixelCount = width * height
         guard rgbaBytes.count >= pixelCount * 4 else { return nil }
@@ -50,9 +55,12 @@ public enum ArtworkPaletteExtractor {
             let a = Double(rgbaBytes[offset + 3]) / 255.0
             guard a >= 0.4 else { continue }
 
-            let r = Double(rgbaBytes[offset]) / 255.0
-            let g = Double(rgbaBytes[offset + 1]) / 255.0
-            let b = Double(rgbaBytes[offset + 2]) / 255.0
+            let rawR = Double(rgbaBytes[offset]) / 255.0
+            let rawG = Double(rgbaBytes[offset + 1]) / 255.0
+            let rawB = Double(rgbaBytes[offset + 2]) / 255.0
+            let r = (isPremultiplied && a < 1.0) ? min(1.0, rawR / a) : rawR
+            let g = (isPremultiplied && a < 1.0) ? min(1.0, rawG / a) : rawG
+            let b = (isPremultiplied && a < 1.0) ? min(1.0, rawB / a) : rawB
 
             fallbackR += r
             fallbackG += g

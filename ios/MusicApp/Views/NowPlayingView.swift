@@ -23,6 +23,7 @@ struct NowPlayingView: View {
     @State private var stageSwipeOffsetX: CGFloat = 0
     @State private var showHeartBurst = false
     @State private var isHeartBurstFavorited = true
+    @State private var heartBurstTask: Task<Void, Never>?
     @State private var isFastForwarding2x = false
     @State private var savedRateBeforeBoost: Float?
 
@@ -196,12 +197,19 @@ struct NowPlayingView: View {
         .gesture(
             DragGesture(minimumDistance: 16)
                 .onChanged { value in
-                    guard !showLyrics, !isScrubbing, value.translation.height > 0,
+                    guard !showLyrics, !isScrubbing, !isFastForwarding2x,
+                          value.translation.height > 0,
                           abs(value.translation.height) > abs(value.translation.width) else { return }
                     dismissDragY = value.translation.height * 0.65
                 }
                 .onEnded { value in
-                    if dismissDragY > 90 || value.predictedEndTranslation.height > 180 {
+                    let isValidVerticalDismiss = !showLyrics
+                        && !isScrubbing
+                        && !isFastForwarding2x
+                        && value.translation.height > 0
+                        && abs(value.translation.height) > abs(value.translation.width)
+                        && dismissDragY > 0
+                    if isValidVerticalDismiss && (dismissDragY > 90 || value.predictedEndTranslation.height > 180) {
                         dismiss()
                     } else {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
@@ -219,6 +227,21 @@ struct NowPlayingView: View {
                 endTemporaryFastForward()
             }
         }
+        .onChange(of: env.isSceneActive) { _, active in
+            if !active {
+                endTemporaryFastForward()
+            }
+        }
+        .onChange(of: showLyrics) { _, showing in
+            if showing {
+                endTemporaryFastForward()
+            }
+        }
+        .onChange(of: env.playbackRate) { _, newRate in
+            if isFastForwarding2x {
+                savedRateBeforeBoost = newRate
+            }
+        }
         .onAppear {
             env.setNowPlayingVisible(true)
             env.artworkPaletteStore.update(
@@ -227,6 +250,8 @@ struct NowPlayingView: View {
             )
         }
         .onDisappear {
+            heartBurstTask?.cancel()
+            heartBurstTask = nil
             endTemporaryFastForward()
             env.setNowPlayingVisible(false)
         }
@@ -347,11 +372,13 @@ struct NowPlayingView: View {
                         env.libraryStore.toggleFavorite(track)
                         isHeartBurstFavorited = willFavorite
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        heartBurstTask?.cancel()
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
                             showHeartBurst = true
                         }
-                        Task { @MainActor in
+                        heartBurstTask = Task { @MainActor in
                             try? await Task.sleep(nanoseconds: 650_000_000)
+                            guard !Task.isCancelled else { return }
                             withAnimation(.easeOut(duration: 0.25)) {
                                 showHeartBurst = false
                             }
@@ -363,17 +390,18 @@ struct NowPlayingView: View {
                             showLyrics = true
                         }
                     }
-                    .onLongPressGesture(
-                        minimumDuration: 0.35,
-                        maximumDistance: 18,
-                        pressing: { pressing in
-                            if !pressing {
+                    .gesture(
+                        // Sequence LongPress -> DragGesture(0) so 2.0x stays active for the full hold and ends on actual finger lift.
+                        LongPressGesture(minimumDuration: 0.35, maximumDistance: 18)
+                            .sequenced(before: DragGesture(minimumDistance: 0))
+                            .onChanged { value in
+                                if case .second(true, _) = value {
+                                    beginTemporaryFastForward()
+                                }
+                            }
+                            .onEnded { _ in
                                 endTemporaryFastForward()
                             }
-                        },
-                        perform: {
-                            beginTemporaryFastForward()
-                        }
                     )
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 18)
@@ -381,8 +409,11 @@ struct NowPlayingView: View {
                                 guard !isFastForwarding2x, !isScrubbing else { return }
                                 let dx = value.translation.width
                                 let dy = value.translation.height
-                                guard abs(dx) > abs(dy) * 1.25 else { return }
-                                stageSwipeOffsetX = max(-90, min(90, dx * 0.38))
+                                if abs(dx) > abs(dy) * 1.25 {
+                                    stageSwipeOffsetX = max(-90, min(90, dx * 0.38))
+                                } else if dy > 0 && abs(dy) > abs(dx) * 1.25 && stageSwipeOffsetX == 0 {
+                                    dismissDragY = dy * 0.65
+                                }
                             }
                             .onEnded { value in
                                 let dx = value.translation.width
@@ -394,9 +425,14 @@ struct NowPlayingView: View {
                                     } else {
                                         player.previous()
                                     }
+                                } else if !isFastForwarding2x, dy > 0, abs(dy) > abs(dx) * 1.25,
+                                          dismissDragY > 0,
+                                          (dismissDragY > 90 || value.predictedEndTranslation.height > 180) {
+                                    dismiss()
                                 }
                                 withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
                                     stageSwipeOffsetX = 0
+                                    dismissDragY = 0
                                 }
                             }
                     )

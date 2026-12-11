@@ -13,6 +13,16 @@ struct MusicAppIntentsPackage: AppIntentsPackage {
 final class AppCommandCenter {
     static let shared = AppCommandCenter()
     var environment: AppEnvironment?
+
+    /// Resolves the live `AppEnvironment`, lazily instantiating `AppEnvironment.shared` during headless background intent wakeups.
+    func resolveEnvironment() -> AppEnvironment {
+        if let environment {
+            return environment
+        }
+        let sharedEnv = AppEnvironment.shared
+        environment = sharedEnv
+        return sharedEnv
+    }
 }
 
 @MainActor
@@ -32,81 +42,77 @@ private func formatIntentPlaybackDialog(player: AudioPlayerService, fallbackTitl
     }
 }
 
-struct PlayPauseMusicIntent: AppIntent {
+struct PlayPauseMusicIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "播放或暂停音乐"
     static let description = IntentDescription("切换当前播放状态，若队列为空则播放收藏歌曲。")
     static let openAppWhenRun: Bool = false
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let env = AppCommandCenter.shared.environment else {
-            return .result(dialog: "请先打开音乐 App。")
-        }
+        let env = AppCommandCenter.shared.resolveEnvironment()
         await env.bootstrapIfNeeded()
         if env.playerService.currentTrack == nil {
             if !env.libraryStore.favorites.isEmpty {
                 env.playerService.play(tracks: env.libraryStore.favorites, startIndex: 0)
                 await env.playerService.waitUntilLoadSettles()
+                env.liveActivityCoordinator.sync(from: env.playerService, force: true)
                 return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "我喜欢的音乐")))
             }
             return .result(dialog: "当前播放队列为空。")
         }
         env.playerService.togglePlayPause()
         await env.playerService.waitUntilLoadSettles()
+        env.liveActivityCoordinator.sync(from: env.playerService, force: true)
         return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "音乐")))
     }
 }
 
-struct NextTrackIntent: AppIntent {
+struct NextTrackIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "播放下一首"
     static let description = IntentDescription("切换到播放队列中的下一首歌曲。")
     static let openAppWhenRun: Bool = false
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let env = AppCommandCenter.shared.environment else {
-            return .result(dialog: "请先打开音乐 App。")
-        }
+        let env = AppCommandCenter.shared.resolveEnvironment()
         await env.bootstrapIfNeeded()
         guard !env.playerService.queue.isEmpty else {
             return .result(dialog: "当前播放队列为空。")
         }
         env.playerService.next()
         await env.playerService.waitUntilLoadSettles()
+        env.liveActivityCoordinator.sync(from: env.playerService, force: true)
         return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "下一首")))
     }
 }
 
-struct PreviousTrackIntent: AppIntent {
+struct PreviousTrackIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "播放上一首"
     static let description = IntentDescription("切换到播放队列中的上一首歌曲。")
     static let openAppWhenRun: Bool = false
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let env = AppCommandCenter.shared.environment else {
-            return .result(dialog: "请先打开音乐 App。")
-        }
+        let env = AppCommandCenter.shared.resolveEnvironment()
         await env.bootstrapIfNeeded()
         guard !env.playerService.queue.isEmpty else {
             return .result(dialog: "当前播放队列为空。")
         }
         env.playerService.previous()
         await env.playerService.waitUntilLoadSettles()
+        env.liveActivityCoordinator.sync(from: env.playerService, force: true)
         return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "上一首")))
     }
 }
 
-struct PlayFavoritesIntent: AppIntent {
+struct PlayFavoritesIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "播放我喜欢的音乐"
     static let description = IntentDescription("直接播放收藏列表中的全部歌曲。")
     static let openAppWhenRun: Bool = false
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let env = AppCommandCenter.shared.environment else {
-            return .result(dialog: "请先打开音乐 App。")
-        }
+        let env = AppCommandCenter.shared.resolveEnvironment()
         await env.bootstrapIfNeeded()
         let favs = env.libraryStore.favorites
         guard !favs.isEmpty else {
@@ -114,6 +120,7 @@ struct PlayFavoritesIntent: AppIntent {
         }
         env.playerService.play(tracks: favs, startIndex: 0)
         await env.playerService.waitUntilLoadSettles()
+        env.liveActivityCoordinator.sync(from: env.playerService, force: true)
         return .result(dialog: IntentDialog(stringLiteral: formatIntentPlaybackDialog(player: env.playerService, fallbackTitle: "我喜欢的音乐")))
     }
 }
@@ -131,9 +138,7 @@ struct SetSleepTimerIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let env = AppCommandCenter.shared.environment else {
-            return .result(dialog: "请先打开音乐 App。")
-        }
+        let env = AppCommandCenter.shared.resolveEnvironment()
         await env.bootstrapIfNeeded()
         if endOfTrack {
             env.playerService.setSleepTimer(.endOfTrack)
@@ -148,12 +153,15 @@ struct SetSleepTimerIntent: AppIntent {
     }
 }
 
-struct PlayNamedPlaylistIntent: AppIntent {
+struct PlayNamedPlaylistIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "播放指定歌单"
     static let description = IntentDescription("按歌单名称模糊匹配并直接开始播放，适合车载蓝牙与 NFC 自动化。")
     static let openAppWhenRun: Bool = false
 
-    @Parameter(title: "歌单名称")
+    @Parameter(
+        title: "歌单名称",
+        requestValueDialog: IntentDialog("想播放哪个歌单？")
+    )
     var playlistName: String
 
     @Parameter(title: "随机播放", default: false)
@@ -161,9 +169,7 @@ struct PlayNamedPlaylistIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let env = AppCommandCenter.shared.environment else {
-            return .result(dialog: "请先打开音乐 App。")
-        }
+        let env = AppCommandCenter.shared.resolveEnvironment()
         await env.bootstrapIfNeeded()
         let candidates = env.libraryStore.playlists.map {
             PlaylistMatchCandidate(id: $0.playlistId, name: $0.name)
@@ -236,15 +242,15 @@ struct SelectEqualizerPresetIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let env = AppCommandCenter.shared.environment else {
-            return .result(dialog: "请先打开音乐 App。")
-        }
+        let env = AppCommandCenter.shared.resolveEnvironment()
         await env.bootstrapIfNeeded()
         if let mapped = preset.mappedPreset {
             let current = env.equalizerSettings
-            env.equalizerSettings = EqualizerSettings.preset(
-                mapped,
-                enabled: true,
+            // Keep `isEnabled: true` explicitly even for `.flat` so `.flat` stays distinct from `.off`.
+            env.equalizerSettings = EqualizerSettings(
+                isEnabled: true,
+                preset: mapped,
+                bandGainsDB: mapped.defaultGainsDB,
                 preampGainDB: current.preampGainDB,
                 balance: current.balance,
                 loudnessNormalizationEnabled: current.loudnessNormalizationEnabled
@@ -266,10 +272,12 @@ struct OpenDrivingModeShortcutIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let env = AppCommandCenter.shared.environment else {
-            return .result(dialog: "请先打开音乐 App。")
-        }
+        let env = AppCommandCenter.shared.resolveEnvironment()
         env.openDrivingMode()
+        Task { @MainActor in
+            await env.bootstrapIfNeeded()
+            env.liveActivityCoordinator.sync(from: env.playerService, force: true)
+        }
         return .result(dialog: "已打开驾驶模式。")
     }
 }
@@ -313,6 +321,7 @@ struct MusicAppShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: SelectEqualizerPresetIntent(),
             phrases: [
+                "用\(.applicationName)把均衡器切到\(\.$preset)",
                 "用\(.applicationName)切换均衡器"
             ],
             shortTitle: "切换均衡器",

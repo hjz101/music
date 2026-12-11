@@ -192,6 +192,13 @@ private struct SpinningVinylStageView: View {
                 lastTickDate = now
             }
         }
+        .onChange(of: playbackRate) { oldRate, _ in
+            guard isSpinning, let last = lastTickDate else { return }
+            let now = Date()
+            let dt = max(0, now.timeIntervalSince(last))
+            accumulatedAngle = (accumulatedAngle + dt * 36.0 * Double(oldRate)).truncatingRemainder(dividingBy: 360.0)
+            lastTickDate = now
+        }
         .onAppear {
             lastTickDate = isSpinning ? Date() : nil
         }
@@ -250,7 +257,8 @@ private struct RetroCassetteStageView: View {
     let accentPrimary: Color
     let accentSecondary: Color
 
-    @State private var accumulatedAngle: Double = 0
+    @State private var leftAccumulatedAngle: Double = 0
+    @State private var rightAccumulatedAngle: Double = 0
     @State private var lastTickDate: Date?
 
     var body: some View {
@@ -258,7 +266,7 @@ private struct RetroCassetteStageView: View {
         let reelSize = height * 0.28
 
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isSpinning)) { timeline in
-            let angle = currentAngle(at: timeline.date)
+            let angles = currentAngles(at: timeline.date)
 
             ZStack {
                 // Translucent frosted cassette shell
@@ -319,7 +327,7 @@ private struct RetroCassetteStageView: View {
 
                     // Central tape window with two spinning hubs
                     HStack(spacing: width * 0.14) {
-                        tapeReel(size: reelSize, angle: angle)
+                        tapeReel(size: reelSize, angle: angles.left)
                         RoundedRectangle(cornerRadius: 4)
                             .fill(Color.black.opacity(0.55))
                             .frame(width: width * 0.20, height: reelSize * 0.56)
@@ -332,7 +340,7 @@ private struct RetroCassetteStageView: View {
                                     }
                                 }
                             )
-                        tapeReel(size: reelSize, angle: angle * 1.15)
+                        tapeReel(size: reelSize, angle: angles.right)
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
@@ -359,16 +367,27 @@ private struct RetroCassetteStageView: View {
         .onChange(of: isSpinning) { oldVal, newVal in
             let now = Date()
             if oldVal && !newVal, let last = lastTickDate {
-                let dt = max(0, now.timeIntervalSince(last))
-                accumulatedAngle = (accumulatedAngle + dt * 95.0 * Double(playbackRate)).truncatingRemainder(dividingBy: 360.0)
+                bakeAngles(until: now, rate: playbackRate, from: last)
                 lastTickDate = nil
             } else if !oldVal && newVal {
                 lastTickDate = now
             }
         }
+        .onChange(of: playbackRate) { oldRate, _ in
+            guard isSpinning, let last = lastTickDate else { return }
+            let now = Date()
+            bakeAngles(until: now, rate: oldRate, from: last)
+            lastTickDate = now
+        }
         .onAppear {
             lastTickDate = isSpinning ? Date() : nil
         }
+    }
+
+    private func bakeAngles(until now: Date, rate: Float, from last: Date) {
+        let dt = max(0, now.timeIntervalSince(last))
+        leftAccumulatedAngle = (leftAccumulatedAngle + dt * 95.0 * Double(rate)).truncatingRemainder(dividingBy: 360.0)
+        rightAccumulatedAngle = (rightAccumulatedAngle + dt * 109.25 * Double(rate)).truncatingRemainder(dividingBy: 360.0)
     }
 
     private func tapeReel(size: CGFloat, angle: Double) -> some View {
@@ -392,9 +411,13 @@ private struct RetroCassetteStageView: View {
         .rotationEffect(.degrees(angle))
     }
 
-    private func currentAngle(at date: Date) -> Double {
-        guard isSpinning, let last = lastTickDate else { return accumulatedAngle }
+    private func currentAngles(at date: Date) -> (left: Double, right: Double) {
+        guard isSpinning, let last = lastTickDate else {
+            return (leftAccumulatedAngle, rightAccumulatedAngle)
+        }
         let dt = max(0, date.timeIntervalSince(last))
-        return (accumulatedAngle + dt * 95.0 * Double(playbackRate)).truncatingRemainder(dividingBy: 360.0)
+        let left = (leftAccumulatedAngle + dt * 95.0 * Double(playbackRate)).truncatingRemainder(dividingBy: 360.0)
+        let right = (rightAccumulatedAngle + dt * 109.25 * Double(playbackRate)).truncatingRemainder(dividingBy: 360.0)
+        return (left, right)
     }
 }

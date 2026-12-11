@@ -18,24 +18,33 @@ final class ArtworkPaletteStore {
 
     private var cache: [String: DynamicArtworkPalette] = [:]
     private var cacheOrder: [String] = []
+    private var failedAttempts: [String: Date] = [:]
     private let maxCacheEntries = 32
-    private var currentURLKey: String?
+    private let failureRetryCooldown: TimeInterval = 120.0
+    private var currentCacheKey: String?
     private var fetchTask: Task<Void, Never>?
 
     func update(for url: URL?, enabled: Bool) {
         guard enabled, let url else {
             fetchTask?.cancel()
             fetchTask = nil
-            currentURLKey = nil
+            currentCacheKey = nil
             activePalette = nil
             return
         }
 
-        let key = url.absoluteString
-        if currentURLKey == key, activePalette != nil {
-            return
+        let key = Self.cacheKey(for: url)
+        if currentCacheKey == key {
+            // Avoid re-downloading failing/unextractable artwork every 15s presentation tick.
+            if activePalette != nil || fetchTask != nil {
+                return
+            }
+            if let lastFail = failedAttempts[key],
+               Date().timeIntervalSince(lastFail) < failureRetryCooldown {
+                return
+            }
         }
-        currentURLKey = key
+        currentCacheKey = key
 
         if let cached = cache[key] {
             fetchTask?.cancel()
@@ -44,18 +53,29 @@ final class ArtworkPaletteStore {
             return
         }
 
+        if let lastFail = failedAttempts[key],
+           Date().timeIntervalSince(lastFail) < failureRetryCooldown {
+            fetchTask?.cancel()
+            fetchTask = nil
+            activePalette = nil
+            return
+        }
+
         fetchTask?.cancel()
         fetchTask = Task.detached(priority: .utility) { [weak self] in
             let extracted = await Self.extractPalette(from: url)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self, self.currentURLKey == key else { return }
+                guard let self, self.currentCacheKey == key else { return }
+                self.fetchTask = nil
                 if let extracted {
+                    self.failedAttempts.removeValue(forKey: key)
                     self.storeInCache(extracted, forKey: key)
                     withAnimation(.easeInOut(duration: 0.45)) {
                         self.activePalette = extracted
                     }
                 } else {
+                    self.failedAttempts[key] = Date()
                     self.activePalette = nil
                 }
             }
@@ -72,13 +92,38 @@ final class ArtworkPaletteStore {
         }
     }
 
+    private static func cacheKey(for url: URL) -> String {
+        guard url.isFileURL else { return url.absoluteString }
+        if let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) {
+            let mtime = vals.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
+            let size = vals.fileSize ?? 0
+            return "\(url.absoluteString)#\(Int64(mtime * 1000))#\(size)"
+        }
+        return url.absoluteString
+    }
+
     private nonisolated static func extractPalette(from url: URL) async -> DynamicArtworkPalette? {
         let data: Data?
         if url.isFileURL {
             guard isAllowedLocalCoverURL(url) else { return nil }
             data = try? Data(contentsOf: url)
         } else if let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" {
-            data = await fetchBoundedData(from: url, maxBytes: 4 * 1024 * 1024)
+            // Reuse URLSessionHTTPBridgeClient for chunked streaming byte cap & redirect security.
+            let client = URLSessionHTTPBridgeClient()
+            let request = HTTPBridgeRequest(
+                url: url,
+                method: "GET",
+                timeoutSeconds: 10,
+                followMax: 3,
+                maxResponseBytes: 4 * 1024 * 1024
+            )
+            if let response = try? await client.send(request),
+               (200..<300).contains(response.statusCode),
+               !response.bodyData.isEmpty {
+                data = response.bodyData
+            } else {
+                data = nil
+            }
         } else {
             return nil
         }
@@ -127,34 +172,12 @@ final class ArtworkPaletteStore {
             return true
         }
         guard drawn else { return nil }
-        return ArtworkPaletteExtractor.extract(rgbaBytes: rgba, width: width, height: height)
-    }
-
-    private nonisolated static func fetchBoundedData(from url: URL, maxBytes: Int) async -> Data? {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 8
-        cfg.timeoutIntervalForResource = 12
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
-        do {
-            let (bytes, response) = try await session.bytes(from: url)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else {
-                return nil
-            }
-            if http.expectedContentLength > 0, http.expectedContentLength > Int64(maxBytes) {
-                return nil
-            }
-            var buffer = Data()
-            for try await byte in bytes {
-                if Task.isCancelled { return nil }
-                if buffer.count >= maxBytes { return nil }
-                buffer.append(byte)
-            }
-            return buffer
-        } catch {
-            return nil
-        }
+        return ArtworkPaletteExtractor.extract(
+            rgbaBytes: rgba,
+            width: width,
+            height: height,
+            isPremultiplied: true
+        )
     }
 
     private nonisolated static func isAllowedLocalCoverURL(_ url: URL) -> Bool {

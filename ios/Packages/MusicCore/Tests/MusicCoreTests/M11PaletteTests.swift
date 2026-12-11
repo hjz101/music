@@ -41,4 +41,18 @@ struct M11PaletteTests {
         #expect(ArtworkPaletteExtractor.extract(rgbaBytes: transparent, width: 4, height: 4) == nil)
         #expect(ArtworkPaletteExtractor.extract(rgbaBytes: [], width: 0, height: 0) == nil)
     }
+
+    @Test("Premultiplied semi-transparent RGBA un-premultiplies to match straight RGBA")
+    func premultipliedUnpremultiplicationMatchesStraight() throws {
+        // Straight vivid orange (240, 120, 20) at alpha 50% (128): premultiplied bytes are (120, 60, 10, 128)
+        let straight = makeSolidRGBA(r: 240, g: 120, b: 20, a: 128, count: 16)
+        let premul = makeSolidRGBA(r: 120, g: 60, b: 10, a: 128, count: 16)
+
+        let straightPalette = try #require(ArtworkPaletteExtractor.extract(rgbaBytes: straight, width: 4, height: 4, isPremultiplied: false))
+        let premulPalette = try #require(ArtworkPaletteExtractor.extract(rgbaBytes: premul, width: 4, height: 4, isPremultiplied: true))
+
+        #expect(abs(straightPalette.primary.r - premulPalette.primary.r) < 0.03)
+        #expect(abs(straightPalette.primary.g - premulPalette.primary.g) < 0.03)
+        #expect(abs(straightPalette.primary.b - premulPalette.primary.b) < 0.03)
+    }
 }
