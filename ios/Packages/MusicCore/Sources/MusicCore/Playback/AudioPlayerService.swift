@@ -225,14 +225,59 @@ public final class AudioPlayerService {
     }
 
     public func enqueueNext(_ track: Track) {
+        enqueueNext([track])
+    }
+
+    public func enqueueNext(_ tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
         if queue.isEmpty {
-            play(tracks: [track], startIndex: 0)
+            play(tracks: tracks, startIndex: 0)
             return
         }
         let insertIdx = min((currentIndex ?? 0) + 1, queue.count)
-        queue.insert(track, at: insertIdx)
-        queueEntryIds.insert(UUID(), at: insertIdx)
+        queue.insert(contentsOf: tracks, at: insertIdx)
+        queueEntryIds.insert(contentsOf: tracks.map { _ in UUID() }, at: insertIdx)
         persistSnapshot()
+    }
+
+    /// Removes duplicate tracks from the playback queue while preserving the currently active track slot.
+    @discardableResult
+    public func deduplicateQueue() -> Int {
+        guard queue.count > 1 else { return 0 }
+        if queueEntryIds.count != queue.count {
+            queueEntryIds = queue.map { _ in UUID() }
+        }
+        let activeIdx = currentIndex
+        let activeKey: String? = activeIdx.flatMap { queue.indices.contains($0) ? "\(queue[$0].sourceId)::\(queue[$0].id)" : nil }
+
+        var newQueue: [Track] = []
+        var newIds: [UUID] = []
+        var seenKeys: Set<String> = []
+        var nextActiveIndex: Int?
+
+        for idx in queue.indices {
+            let track = queue[idx]
+            let key = "\(track.sourceId)::\(track.id)"
+            if let activeIdx, let activeKey, key == activeKey {
+                // Keep the currently playing instance rather than an earlier duplicate.
+                guard idx == activeIdx else { continue }
+                nextActiveIndex = newQueue.count
+                newQueue.append(track)
+                newIds.append(queueEntryIds[idx])
+                seenKeys.insert(key)
+            } else if seenKeys.insert(key).inserted {
+                newQueue.append(track)
+                newIds.append(queueEntryIds[idx])
+            }
+        }
+
+        let removed = queue.count - newQueue.count
+        guard removed > 0 else { return 0 }
+        queue = newQueue
+        queueEntryIds = newIds
+        currentIndex = nextActiveIndex ?? (newQueue.isEmpty ? nil : min(activeIdx ?? 0, newQueue.count - 1))
+        persistSnapshot()
+        return removed
     }
 
     public func removeFromQueue(at index: Int) {

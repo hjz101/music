@@ -5,13 +5,24 @@ struct QueueSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
     @State private var editMode: EditMode = .inactive
+    @State private var searchQuery = ""
+    @State private var noticeMessage: String?
 
     var body: some View {
         let player = env.playerService
-        let items: [(id: UUID, index: Int, track: Track)] = player.queue.enumerated().map { idx, track in
+        let allItems: [(id: UUID, index: Int, track: Track)] = player.queue.enumerated().map { idx, track in
             let entryId = player.queueEntryIds.indices.contains(idx) ? player.queueEntryIds[idx] : UUID()
             return (id: entryId, index: idx, track: track)
         }
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFiltering = !trimmed.isEmpty
+        let visibleItems = isFiltering
+            ? allItems.filter { entry in
+                entry.track.title.localizedCaseInsensitiveContains(trimmed)
+                    || entry.track.artist.localizedCaseInsensitiveContains(trimmed)
+                    || (entry.track.album?.localizedCaseInsensitiveContains(trimmed) ?? false)
+            }
+            : allItems
 
         NavigationStack {
             ZStack {
@@ -24,37 +35,65 @@ struct QueueSheet: View {
                     )
                 } else {
                     List {
-                        ForEach(items, id: \.id) { entry in
-                            Button {
-                                player.playTrackAt(index: entry.index)
-                            } label: {
-                                TrackRowContent(
-                                    track: entry.track,
-                                    isPlaying: player.currentIndex == entry.index,
-                                    isDownloaded: env.downloadManager.isDownloaded(entry.track)
-                                )
+                        if let noticeMessage {
+                            Section {
+                                HStack {
+                                    Text(noticeMessage)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(AppTheme.accentPrimary)
+                                    Spacer()
+                                    Button("知道了") { self.noticeMessage = nil }
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .listRowBackground(AppTheme.surfaceRowActive)
                             }
-                            .buttonStyle(.plain)
-                            .listRowBackground(player.currentIndex == entry.index ? AppTheme.surfaceRowActive : AppTheme.surfaceRow)
                         }
-                        .onMove { source, destination in
-                            player.moveQueueItem(fromOffsets: source, toOffset: destination)
-                        }
-                        .onDelete { offsets in
-                            for idx in offsets.sorted(by: >) {
-                                player.removeFromQueue(at: idx)
+
+                        if visibleItems.isEmpty {
+                            ContentUnavailableView(
+                                "队列中无匹配歌曲",
+                                systemImage: "magnifyingglass",
+                                description: Text("请尝试其他歌名、歌手或专辑关键词")
+                            )
+                            .listRowBackground(Color.clear)
+                        } else if isFiltering {
+                            ForEach(visibleItems, id: \.id) { entry in
+                                queueRow(entry: entry, player: player)
+                                    .swipeActions {
+                                        Button("移除", role: .destructive) {
+                                            player.removeFromQueue(at: entry.index)
+                                        }
+                                    }
+                            }
+                        } else {
+                            ForEach(visibleItems, id: \.id) { entry in
+                                queueRow(entry: entry, player: player)
+                            }
+                            .onMove { source, destination in
+                                player.moveQueueItem(fromOffsets: source, toOffset: destination)
+                            }
+                            .onDelete { offsets in
+                                for idx in offsets.sorted(by: >) {
+                                    player.removeFromQueue(at: idx)
+                                }
                             }
                         }
                     }
                     .scrollContentBackground(.hidden)
-                    .environment(\.editMode, $editMode)
+                    .environment(\.editMode, isFiltering ? .constant(.inactive) : $editMode)
                 }
             }
             .navigationTitle("播放队列（\(player.queue.count)）")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchQuery, prompt: "搜索队列歌名、歌手或专辑")
+            .onChange(of: isFiltering) { _, filtering in
+                if filtering && editMode.isEditing {
+                    editMode = .inactive
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if !player.queue.isEmpty {
+                    if !player.queue.isEmpty && !isFiltering {
                         Button(editMode.isEditing ? "完成排序" : "排序") {
                             withAnimation {
                                 editMode = editMode.isEditing ? .inactive : .active
@@ -64,13 +103,39 @@ struct QueueSheet: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !player.queue.isEmpty && !editMode.isEditing {
-                        Button("清空", role: .destructive) {
-                            player.clearQueue()
+                        Menu {
+                            if player.queue.count > 1 {
+                                Button {
+                                    let removed = player.deduplicateQueue()
+                                    noticeMessage = removed > 0 ? "已去重，移除 \(removed) 首重复歌曲" : "队列中没有重复歌曲"
+                                } label: {
+                                    Label("一键去重", systemImage: "sparkles")
+                                }
+                            }
+                            Button("清空队列", role: .destructive) {
+                                player.clearQueue()
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
                         }
                     }
                     Button("关闭") { dismiss() }
                 }
             }
         }
+    }
+
+    private func queueRow(entry: (id: UUID, index: Int, track: Track), player: AudioPlayerService) -> some View {
+        Button {
+            player.playTrackAt(index: entry.index)
+        } label: {
+            TrackRowContent(
+                track: entry.track,
+                isPlaying: player.currentIndex == entry.index,
+                isDownloaded: env.downloadManager.isDownloaded(entry.track)
+            )
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(player.currentIndex == entry.index ? AppTheme.surfaceRowActive : AppTheme.surfaceRow)
     }
 }

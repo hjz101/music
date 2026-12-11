@@ -278,6 +278,35 @@ public final class LibraryStore {
         let artist: String
     }
 
+    public func moveTracks(fromOffsets source: IndexSet, toOffset destination: Int, inPlaylist playlistId: String) {
+        guard !source.isEmpty, let record = findPlaylist(id: playlistId) else { return }
+        var list = record.decodedTracks()
+        guard list.count > 1 else { return }
+
+        let moving = source.sorted().compactMap { list.indices.contains($0) ? list[$0] : nil }
+        guard !moving.isEmpty else { return }
+        let adjustedDest = destination - source.filter { $0 < destination }.count
+        for idx in source.sorted(by: >) where list.indices.contains(idx) {
+            list.remove(at: idx)
+        }
+        let target = max(0, min(adjustedDest, list.count))
+        list.insert(contentsOf: moving, at: target)
+
+        guard let data = try? JSONEncoder().encode(list) else { return }
+        let prevData = record.tracksJSON
+        let prevUpdated = record.updatedAt
+        record.tracksJSON = data
+        record.updatedAt = Date()
+        do {
+            try modelContext.save()
+        } catch {
+            record.tracksJSON = prevData
+            record.updatedAt = prevUpdated
+            return
+        }
+        reload()
+    }
+
     @discardableResult
     public func deduplicatePlaylist(id playlistId: String) -> Int {
         guard let record = findPlaylist(id: playlistId) else { return 0 }

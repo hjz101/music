@@ -11,6 +11,7 @@ struct PlaylistDetailView: View {
     @State private var sortOption: TrackSortOption = .defaultOrder
     @State private var filterQuery = ""
     @State private var isSelecting = false
+    @State private var reorderMode: EditMode = .inactive
     @State private var selectedKeys: Set<String> = []
     @State private var showBatchPlaylistSheet = false
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -29,6 +30,7 @@ struct PlaylistDetailView: View {
     var body: some View {
         let rawTracks = playlist?.decodedTracks() ?? []
         let tracks = sortOption.apply(to: rawTracks, query: filterQuery)
+        let canDragReorder = sortOption == .defaultOrder && filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSelecting
         let visibleKeys = Set(tracks.map(trackKey))
         let allVisibleSelected = !visibleKeys.isEmpty && visibleKeys.isSubset(of: selectedKeys)
         let selectedTracks = tracks.filter { selectedKeys.contains(trackKey($0)) }
@@ -118,6 +120,15 @@ struct PlaylistDetailView: View {
 
                             Spacer()
 
+                            Button("下一首") {
+                                env.playerService.enqueueNext(selectedTracks)
+                                noticeMessage = "已将 \(selectedTracks.count) 首加入下一首播放"
+                                isSelecting = false
+                                selectedKeys.removeAll()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .disabled(selectedTracks.isEmpty)
+
                             Button("加入歌单") {
                                 showBatchPlaylistSheet = true
                             }
@@ -186,15 +197,45 @@ struct PlaylistDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .listRowBackground(AppTheme.surfaceRow)
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            if !isSelecting && !reorderMode.isEditing {
+                                Button {
+                                    env.playerService.enqueueNext(track)
+                                    noticeMessage = "已插播「\(track.title)」到下一首"
+                                } label: {
+                                    Label("下一首", systemImage: "text.insert")
+                                }
+                                .tint(AppTheme.accentPrimary)
+                            }
+                        }
                         .swipeActions {
                             Button("移除", role: .destructive) {
                                 env.libraryStore.removeTracks(keys: [key], fromPlaylist: playlistId)
                             }
                         }
+                        .contextMenu {
+                            Button {
+                                env.playerService.enqueueNext(track)
+                            } label: {
+                                Label("下一首播放", systemImage: "text.insert")
+                            }
+                            if track.sourceKind != .local {
+                                Button {
+                                    env.downloadManager.enqueue(track: track, preferredQuality: env.playerService.preferredQuality)
+                                } label: {
+                                    Label("离线下载", systemImage: "arrow.down.circle")
+                                }
+                            }
+                        }
+                    }
+                    .onMove { source, destination in
+                        guard canDragReorder else { return }
+                        env.libraryStore.moveTracks(fromOffsets: source, toOffset: destination, inPlaylist: playlistId)
                     }
                 }
             }
             .scrollContentBackground(.hidden)
+            .environment(\.editMode, canDragReorder ? $reorderMode : .constant(.inactive))
             .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
         .navigationTitle(playlist?.name ?? "歌单")
@@ -218,7 +259,11 @@ struct PlaylistDetailView: View {
                     Image(systemName: "arrow.up.arrow.down")
                 }
 
-                if !rawTracks.isEmpty {
+                if reorderMode.isEditing {
+                    Button("完成排序") {
+                        withAnimation { reorderMode = .inactive }
+                    }
+                } else if !rawTracks.isEmpty {
                     Button(isSelecting ? "完成" : "管理") {
                         isSelecting.toggle()
                         if !isSelecting { selectedKeys.removeAll() }
@@ -226,6 +271,28 @@ struct PlaylistDetailView: View {
                 }
 
                 Menu {
+                    if rawTracks.count > 1 {
+                        Button {
+                            sortOption = .defaultOrder
+                            filterQuery = ""
+                            isSelecting = false
+                            selectedKeys.removeAll()
+                            withAnimation { reorderMode = .active }
+                        } label: {
+                            Label("拖拽排序", systemImage: "arrow.up.arrow.down.circle")
+                        }
+                    }
+                    if rawTracks.contains(where: { $0.sourceKind != .local }) {
+                        Button {
+                            let remote = rawTracks.filter { $0.sourceKind != .local }
+                            for t in remote {
+                                env.downloadManager.enqueue(track: t, preferredQuality: env.playerService.preferredQuality)
+                            }
+                            noticeMessage = "已将 \(remote.count) 首曲目加入离线下载队列"
+                        } label: {
+                            Label("批量下载全部", systemImage: "arrow.down.circle")
+                        }
+                    }
                     Button {
                         showPhotoPicker = true
                     } label: {

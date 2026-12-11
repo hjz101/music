@@ -875,6 +875,14 @@ private struct CollectionTracksView: View {
 
                             Spacer()
 
+                            Button("下一首") {
+                                env.playerService.enqueueNext(selectedTracks)
+                                isSelecting = false
+                                selectedKeys.removeAll()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .disabled(selectedTracks.isEmpty)
+
                             Button("加入歌单") {
                                 showBatchPlaylistSheet = true
                             }
@@ -947,9 +955,33 @@ private struct CollectionTracksView: View {
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(AppTheme.surfaceRow)
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                if !isSelecting {
+                                    Button {
+                                        env.playerService.enqueueNext(track)
+                                    } label: {
+                                        Label("下一首", systemImage: "text.insert")
+                                    }
+                                    .tint(AppTheme.accentPrimary)
+                                }
+                            }
                             .swipeActions {
                                 Button(swipeActionTitle, role: .destructive) {
                                     removeSingle(track)
+                                }
+                            }
+                            .contextMenu {
+                                Button {
+                                    env.playerService.enqueueNext(track)
+                                } label: {
+                                    Label("下一首播放", systemImage: "text.insert")
+                                }
+                                if kind != .downloads && track.sourceKind != .local {
+                                    Button {
+                                        env.downloadManager.enqueue(track: track, preferredQuality: env.playerService.preferredQuality)
+                                    } label: {
+                                        Label("离线下载", systemImage: "arrow.down.circle")
+                                    }
                                 }
                             }
                         }

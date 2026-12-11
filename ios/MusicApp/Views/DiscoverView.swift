@@ -404,6 +404,22 @@ struct TopListDetailView: View {
                                             .background(AppTheme.surfaceSubtle, in: Capsule())
                                     }
                                     .buttonStyle(.plain)
+
+                                    if tracks.contains(where: { $0.sourceKind != .local }) {
+                                        Button {
+                                            for t in tracks where t.sourceKind != .local {
+                                                env.downloadManager.enqueue(track: t, preferredQuality: env.playerService.preferredQuality)
+                                            }
+                                        } label: {
+                                            Image(systemName: "arrow.down.circle")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(AppTheme.accentPrimary)
+                                                .frame(width: 30, height: 30)
+                                                .background(AppTheme.surfaceSubtle, in: Circle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("批量下载榜单")
+                                    }
                                 }
                             }
                         }
@@ -449,6 +465,28 @@ struct TopListDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(AppTheme.surfaceRow)
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                Button {
+                                    env.playerService.enqueueNext(track)
+                                } label: {
+                                    Label("下一首", systemImage: "text.insert")
+                                }
+                                .tint(AppTheme.accentPrimary)
+                            }
+                            .contextMenu {
+                                Button {
+                                    env.playerService.enqueueNext(track)
+                                } label: {
+                                    Label("下一首播放", systemImage: "text.insert")
+                                }
+                                if track.sourceKind != .local {
+                                    Button {
+                                        env.downloadManager.enqueue(track: track, preferredQuality: env.playerService.preferredQuality)
+                                    } label: {
+                                        Label("离线下载", systemImage: "arrow.down.circle")
+                                    }
+                                }
+                            }
                         }
 
                         if !isEnd {
@@ -654,6 +692,28 @@ struct SmartPlaylistDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(AppTheme.surfaceRow)
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                Button {
+                                    env.playerService.enqueueNext(track)
+                                } label: {
+                                    Label("下一首", systemImage: "text.insert")
+                                }
+                                .tint(AppTheme.accentPrimary)
+                            }
+                            .contextMenu {
+                                Button {
+                                    env.playerService.enqueueNext(track)
+                                } label: {
+                                    Label("下一首播放", systemImage: "text.insert")
+                                }
+                                if track.sourceKind != .local {
+                                    Button {
+                                        env.downloadManager.enqueue(track: track, preferredQuality: env.playerService.preferredQuality)
+                                    } label: {
+                                        Label("离线下载", systemImage: "arrow.down.circle")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
