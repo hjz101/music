@@ -1,16 +1,44 @@
 import Foundation
 
+public struct LyricWordSegment: Equatable, Hashable, Sendable {
+    public let startTime: TimeInterval
+    public let endTime: TimeInterval
+    public let text: String
+
+    public init(startTime: TimeInterval, endTime: TimeInterval, text: String) {
+        self.startTime = startTime
+        self.endTime = max(startTime, endTime)
+        self.text = text
+    }
+
+    /// Returns 0...1 karaoke fill progress at `time`.
+    public func progress(at time: TimeInterval) -> Double {
+        if time <= startTime { return 0 }
+        let span = endTime - startTime
+        if span <= 0.001 || time >= endTime { return 1 }
+        return max(0, min(1, (time - startTime) / span))
+    }
+}
+
 public struct LyricLine: Equatable, Hashable, Identifiable, Sendable {
     public let id: Int
     public let time: TimeInterval
     public let text: String
     public let translation: String?
+    public let segments: [LyricWordSegment]
 
-    public init(id: Int, time: TimeInterval, text: String, translation: String? = nil) {
+    public init(
+        id: Int,
+        time: TimeInterval,
+        text: String,
+        translation: String? = nil,
+        segments: [LyricWordSegment] = []
+    ) {
         self.id = id
         self.time = time
         self.text = text
         self.translation = translation
+        self.segments = segments
     }
 }
 
@@ -63,6 +91,10 @@ public struct LyricDocument: Equatable, Sendable {
         lines.contains { ($0.translation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) }
     }
 
+    public var hasWordTiming: Bool {
+        lines.contains { !$0.segments.isEmpty }
+    }
+
     public init(lines: [LyricLine], offsetMilliseconds: Int = 0, isSynced: Bool = true) {
         self.lines = lines
         self.offsetMilliseconds = offsetMilliseconds
@@ -98,6 +130,14 @@ public enum LRCParser {
     )
     private static let inlineWordTimestampRegex = try! NSRegularExpression(
         pattern: #"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>"#,
+        options: []
+    )
+    private static let yrcLineRegex = try! NSRegularExpression(
+        pattern: #"^\[(\d+),(\d+)\](.+)$"#,
+        options: []
+    )
+    private static let yrcWordRegex = try! NSRegularExpression(
+        pattern: #"\((\d+),(\d+)(?:,\d+)?\)([^\(]*)"#,
         options: []
     )
     private static let offsetRegex = try! NSRegularExpression(
@@ -144,7 +184,8 @@ public enum LRCParser {
                             id: resultLines.count,
                             time: adjustedTime,
                             text: entry.text,
-                            translation: sortedMain[idx + 1].text
+                            translation: sortedMain[idx + 1].text,
+                            segments: shiftSegments(entry.segments, offsetSeconds: offsetSeconds)
                         )
                     )
                     idx += 2
@@ -156,7 +197,8 @@ public enum LRCParser {
                                 id: resultLines.count,
                                 time: max(0, item.rawTime - offsetSeconds),
                                 text: item.text,
-                                translation: nil
+                                translation: nil,
+                                segments: shiftSegments(item.segments, offsetSeconds: offsetSeconds)
                             )
                         )
                     }
@@ -173,7 +215,8 @@ public enum LRCParser {
                         id: index,
                         time: adjustedTime,
                         text: entry.text,
-                        translation: matchedTranslation
+                        translation: matchedTranslation,
+                        segments: shiftSegments(entry.segments, offsetSeconds: offsetSeconds)
                     )
                 )
             }
@@ -258,6 +301,116 @@ public enum LRCParser {
     private struct RawEntry {
         let rawTime: TimeInterval
         let text: String
+        let segments: [LyricWordSegment]
+    }
+
+    private static func shiftSegments(_ segments: [LyricWordSegment], offsetSeconds: TimeInterval) -> [LyricWordSegment] {
+        guard offsetSeconds != 0 else { return segments }
+        return segments.map { seg in
+            LyricWordSegment(
+                startTime: max(0, seg.startTime - offsetSeconds),
+                endTime: max(0, seg.endTime - offsetSeconds),
+                text: seg.text
+            )
+        }
+    }
+
+    private static func parseYRC(line: String) -> RawEntry? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let nsLine = trimmed as NSString
+        let fullRange = NSRange(location: 0, length: nsLine.length)
+        guard let lineMatch = yrcLineRegex.firstMatch(in: trimmed, options: [], range: fullRange),
+              lineMatch.numberOfRanges >= 4,
+              let lineStartMs = Double(nsLine.substring(with: lineMatch.range(at: 1))),
+              let lineDurMs = Double(nsLine.substring(with: lineMatch.range(at: 2))) else {
+            return nil
+        }
+        let body = nsLine.substring(with: lineMatch.range(at: 3))
+        let nsBody = body as NSString
+        let wordMatches = yrcWordRegex.matches(in: body, options: [], range: NSRange(location: 0, length: nsBody.length))
+        guard !wordMatches.isEmpty else { return nil }
+
+        var segments: [LyricWordSegment] = []
+        var fullText = ""
+        for wm in wordMatches {
+            guard wm.numberOfRanges >= 4,
+                  let wStartMs = Double(nsBody.substring(with: wm.range(at: 1))),
+                  let wDurMs = Double(nsBody.substring(with: wm.range(at: 2))) else {
+                continue
+            }
+            let wordText = nsBody.substring(with: wm.range(at: 3))
+            guard !wordText.isEmpty else { continue }
+            let start = wStartMs / 1000.0
+            let end = (wStartMs + max(0, wDurMs)) / 1000.0
+            segments.append(LyricWordSegment(startTime: start, endTime: end, text: wordText))
+            fullText += wordText
+        }
+        let cleanText = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanText.isEmpty else { return nil }
+        let lineStart = lineStartMs / 1000.0
+        _ = lineDurMs
+        return RawEntry(rawTime: lineStart, text: cleanText, segments: segments)
+    }
+
+    private static func parseEnhancedSegments(in withoutLineTags: String, lineStart: TimeInterval) -> [LyricWordSegment] {
+        let ns = withoutLineTags as NSString
+        let matches = inlineWordTimestampRegex.matches(in: withoutLineTags, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [] }
+
+        var rawPairs: [(time: TimeInterval, text: String)] = []
+        let firstLoc = matches[0].range.location
+        if firstLoc > 0 {
+            let prefix = ns.substring(with: NSRange(location: 0, length: firstLoc))
+            if !prefix.isEmpty {
+                rawPairs.append((lineStart, prefix))
+            }
+        }
+
+        for idx in matches.indices {
+            let m = matches[idx]
+            guard let t = parseTimestampMatch(m, in: ns) else { continue }
+            let textStart = m.range.location + m.range.length
+            let textEnd = (idx + 1 < matches.count) ? matches[idx + 1].range.location : ns.length
+            guard textEnd >= textStart else { continue }
+            let chunk = ns.substring(with: NSRange(location: textStart, length: textEnd - textStart))
+            if !chunk.isEmpty {
+                rawPairs.append((t, chunk))
+            }
+        }
+        guard !rawPairs.isEmpty else { return [] }
+
+        var result: [LyricWordSegment] = []
+        result.reserveCapacity(rawPairs.count)
+        for idx in rawPairs.indices {
+            let cur = rawPairs[idx]
+            let endTime: TimeInterval
+            if idx + 1 < rawPairs.count {
+                endTime = max(cur.time, rawPairs[idx + 1].time)
+            } else {
+                // Estimate trailing syllable duration (~0.45s) when no closing inline tag is given.
+                endTime = cur.time + 0.45
+            }
+            result.append(LyricWordSegment(startTime: cur.time, endTime: endTime, text: cur.text))
+        }
+        return result
+    }
+
+    private static func parseTimestampMatch(_ match: NSTextCheckingResult, in nsLine: NSString) -> TimeInterval? {
+        let minStr = nsLine.substring(with: match.range(at: 1))
+        let secStr = nsLine.substring(with: match.range(at: 2))
+        guard let minutes = Double(minStr), let seconds = Double(secStr) else { return nil }
+        var fraction: Double = 0
+        if match.range(at: 3).location != NSNotFound {
+            let fracStr = nsLine.substring(with: match.range(at: 3))
+            if let fracVal = Double(fracStr) {
+                switch fracStr.count {
+                case 1: fraction = fracVal / 10.0
+                case 2: fraction = fracVal / 100.0
+                default: fraction = fracVal / 1000.0
+                }
+            }
+        }
+        return minutes * 60.0 + seconds + fraction
     }
 
     private static func parseRaw(_ input: String) -> (entries: [RawEntry], offsetMs: Int) {
@@ -266,6 +419,11 @@ public enum LRCParser {
 
         let lines = input.components(separatedBy: .newlines)
         for line in lines {
+            if let yrcEntry = parseYRC(line: line) {
+                entries.append(yrcEntry)
+                continue
+            }
+
             let nsLine = line as NSString
             let fullRange = NSRange(location: 0, length: nsLine.length)
 
@@ -282,21 +440,9 @@ public enum LRCParser {
 
             var times: [TimeInterval] = []
             for match in matches {
-                let minStr = nsLine.substring(with: match.range(at: 1))
-                let secStr = nsLine.substring(with: match.range(at: 2))
-                guard let minutes = Double(minStr), let seconds = Double(secStr) else { continue }
-                var fraction: Double = 0
-                if match.range(at: 3).location != NSNotFound {
-                    let fracStr = nsLine.substring(with: match.range(at: 3))
-                    if let fracVal = Double(fracStr) {
-                        switch fracStr.count {
-                        case 1: fraction = fracVal / 10.0
-                        case 2: fraction = fracVal / 100.0
-                        default: fraction = fracVal / 1000.0
-                        }
-                    }
+                if let parsed = parseTimestampMatch(match, in: nsLine) {
+                    times.append(parsed)
                 }
-                times.append(minutes * 60.0 + seconds + fraction)
             }
 
             let withoutLineTags = timestampRegex
@@ -313,7 +459,10 @@ public enum LRCParser {
 
             guard !text.isEmpty else { continue }
             for time in times {
-                entries.append(RawEntry(rawTime: time, text: text))
+                let segments = times.count == 1
+                    ? parseEnhancedSegments(in: withoutLineTags, lineStart: time)
+                    : []
+                entries.append(RawEntry(rawTime: time, text: text, segments: segments))
             }
         }
 

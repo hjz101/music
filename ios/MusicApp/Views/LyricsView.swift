@@ -11,15 +11,24 @@ struct LyricsView: View {
     let onTapBackground: () -> Void
     var onImportLRC: (() -> Void)? = nil
     var onRemoveCustomLRC: (() -> Void)? = nil
+    var isPiPSupported: Bool = false
+    var isPiPActive: Bool = false
+    var onTogglePiP: (() -> Void)? = nil
 
     @AppStorage("com.hjz101.music.lyricFontScale") private var fontScale: Double = 1.0
     @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
+    @AppStorage("com.hjz101.music.lyricPronunciationMode") private var pronunciationModeRaw: String = LyricPronunciationMode.off.rawValue
     @State private var showSearchBar = false
     @State private var searchQuery = ""
     @State private var showShareCard = false
+    @State private var pronunciationCache: [Int: String] = [:]
 
     private var lyricDisplayMode: LyricDisplayMode {
         LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
+    }
+
+    private var pronunciationMode: LyricPronunciationMode {
+        LyricPronunciationMode(rawValue: pronunciationModeRaw) ?? .off
     }
 
     private func filteredLines(in document: LyricDocument) -> [(index: Int, line: LyricLine)] {
@@ -158,6 +167,16 @@ struct LyricsView: View {
                     .onChange(of: track.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
                         searchQuery = ""
                         showSearchBar = false
+                        rebuildPronunciationCache(document: document)
+                    }
+                    .onChange(of: document) { _, newDoc in
+                        rebuildPronunciationCache(document: newDoc)
+                    }
+                    .onChange(of: pronunciationModeRaw) { _, _ in
+                        rebuildPronunciationCache(document: document)
+                    }
+                    .onAppear {
+                        rebuildPronunciationCache(document: document)
                     }
                     .sheet(isPresented: $showShareCard) {
                         if let track {
@@ -207,11 +226,29 @@ struct LyricsView: View {
         let baseMainSize: CGFloat = (isSynced && isActive) ? 21 : 16
         let baseSubSize: CGFloat = (isSynced && isActive) ? 14 : 12
         let formatted = lyricDisplayMode.formattedLines(for: line)
-        return VStack(spacing: 5) {
-            Text(formatted.primary)
-                .font(.system(size: baseMainSize * clampedScale, weight: (isSynced && isActive) ? .bold : .medium))
-                .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary.opacity(0.32))
-                .multilineTextAlignment(.center)
+        let effectiveTime = currentTime + lyricOffsetSeconds
+        let showKaraoke = isSynced && isActive && !line.segments.isEmpty && lyricDisplayMode != .translationOnly
+        let pronunciation = pronunciationMode != .off ? pronunciationCache[line.id] : nil
+
+        return VStack(spacing: 4) {
+            if let pronunciation, !pronunciation.isEmpty, lyricDisplayMode != .translationOnly {
+                Text(pronunciation)
+                    .font(.system(size: max(10, (isActive ? 12 : 10.5) * clampedScale), weight: .medium))
+                    .foregroundStyle(isActive ? AppTheme.accentPrimary.opacity(0.88) : AppTheme.textTertiary.opacity(0.6))
+                    .multilineTextAlignment(.center)
+            }
+
+            if showKaraoke {
+                Text(karaokeAttributedText(for: line.segments, at: effectiveTime))
+                    .font(.system(size: baseMainSize * clampedScale, weight: .bold))
+                    .multilineTextAlignment(.center)
+            } else {
+                Text(formatted.primary)
+                    .font(.system(size: baseMainSize * clampedScale, weight: (isSynced && isActive) ? .bold : .medium))
+                    .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary.opacity(0.32))
+                    .multilineTextAlignment(.center)
+            }
+
             if let trans = formatted.secondary, !trans.isEmpty {
                 Text(trans)
                     .font(.system(size: baseSubSize * clampedScale, weight: isActive ? .medium : .regular))
@@ -225,6 +262,39 @@ struct LyricsView: View {
         .animation(.easeInOut(duration: 0.22), value: isActive)
     }
 
+    private func karaokeAttributedText(for segments: [LyricWordSegment], at time: TimeInterval) -> AttributedString {
+        var result = AttributedString()
+        for seg in segments {
+            var piece = AttributedString(seg.text)
+            let p = seg.progress(at: time)
+            if p >= 0.5 {
+                piece.foregroundColor = AppTheme.accentPrimary
+            } else if p > 0 {
+                piece.foregroundColor = AppTheme.textPrimary
+            } else {
+                piece.foregroundColor = AppTheme.textPrimary.opacity(0.42)
+            }
+            result.append(piece)
+        }
+        return result
+    }
+
+    private func rebuildPronunciationCache(document: LyricDocument?) {
+        let mode = pronunciationMode
+        guard mode != .off, let document else {
+            pronunciationCache = [:]
+            return
+        }
+        var next: [Int: String] = [:]
+        next.reserveCapacity(document.lines.count)
+        for line in document.lines {
+            if let romanized = LyricPronunciationEngine.pronunciation(for: line.text, mode: mode) {
+                next[line.id] = romanized
+            }
+        }
+        pronunciationCache = next
+    }
+
     private func lyricControlsBar(showOffset: Bool, canShare: Bool, hasTranslation: Bool) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -235,6 +305,32 @@ struct LyricsView: View {
                         Label("译 · \(lyricDisplayMode.displayName)", systemImage: "character.book.closed")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(lyricDisplayMode == .originalOnly ? AppTheme.textSecondary : AppTheme.accentPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.surfacePill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                    }
+                }
+
+                Button {
+                    pronunciationModeRaw = pronunciationMode.next.rawValue
+                } label: {
+                    Label("注音 · \(pronunciationMode.displayName)", systemImage: "textformat.abc")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(pronunciationMode == .off ? AppTheme.textSecondary : AppTheme.accentPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.surfacePill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                }
+
+                if isPiPSupported, let onTogglePiP {
+                    Button {
+                        onTogglePiP()
+                    } label: {
+                        Label(isPiPActive ? "关悬浮词" : "悬浮词", systemImage: isPiPActive ? "pip.exit" : "pip.enter")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(isPiPActive ? AppTheme.accentPrimary : AppTheme.textSecondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(AppTheme.surfacePill, in: Capsule())

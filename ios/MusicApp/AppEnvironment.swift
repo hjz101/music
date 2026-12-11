@@ -19,6 +19,7 @@ final class AppEnvironment {
     let streamCacheManager: StreamCacheManager
     let downloadManager: DownloadManager
     let lyricOverrideStore: LyricOverrideStore
+    let lyricCacheStore: LyricCacheStore
     let localMetadataOverrideStore: LocalMetadataOverrideStore
     let curationStore: TrackCurationStore
     let playlistCoverStore: PlaylistCoverStore
@@ -185,6 +186,7 @@ final class AppEnvironment {
         let customLyricsDir = supportDir.appendingPathComponent("CustomLyrics", isDirectory: true)
         let playlistCoversDir = supportDir.appendingPathComponent("PlaylistCovers", isDirectory: true)
         let streamCacheDir = cachesDir.appendingPathComponent("StreamCache", isDirectory: true)
+        let lyricCacheDir = cachesDir.appendingPathComponent("LyricCache", isDirectory: true)
 
         let secretStore = KeychainSecretStore()
         let httpClient = URLSessionHTTPBridgeClient()
@@ -292,11 +294,13 @@ final class AppEnvironment {
         self.localLibraryManager = localManager
         self.remoteLibraryManager = remoteManager
         let lrcStore = LyricOverrideStore(directory: customLyricsDir)
+        let lrcCache = LyricCacheStore(directory: lyricCacheDir)
         let curation = TrackCurationStore(directory: curationDir)
         let coverStore = PlaylistCoverStore(directory: playlistCoversDir)
         self.streamCacheManager = cacheManager
         self.downloadManager = dlManager
         self.lyricOverrideStore = lrcStore
+        self.lyricCacheStore = lrcCache
         self.localMetadataOverrideStore = metadataOverrideStore
         self.curationStore = curation
         self.playlistCoverStore = coverStore
@@ -375,6 +379,7 @@ final class AppEnvironment {
         self.playerService.onToggleTrackFavorite = { [weak libStore] track in
             libStore?.toggleFavorite(track)
         }
+        self.playerService.lyricCacheStore = lrcCache
         self.playerService.shuffleExcludePredicate = { [weak curation] track in
             curation?.isExcludedFromShuffle(track) ?? false
         }

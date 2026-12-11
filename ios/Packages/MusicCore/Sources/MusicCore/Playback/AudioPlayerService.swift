@@ -180,6 +180,7 @@ public final class AudioPlayerService {
     public var shuffleExcludePredicate: (@MainActor (Track) -> Bool)? {
         didSet { invalidatePreload() }
     }
+    public var lyricCacheStore: LyricCacheStore?
 
     public func currentSpectrumBands(count: Int = 24) -> [Float] {
         guard status == .playing, spectrumVisualizerEnabled else {
@@ -909,12 +910,17 @@ public final class AudioPlayerService {
             self.lyrics = customDoc
             return
         }
+        let cacheStore = self.lyricCacheStore
+        if let cachedDoc = cacheStore?.loadDocument(for: track), !cachedDoc.lines.isEmpty {
+            self.lyrics = cachedDoc
+        }
         if let origin, origin.capabilities.contains(.lyric) {
             activeLyricTask = Task { [weak self] in
                 if let payload = try? await origin.fetchLyric(track: track),
                    !Task.isCancelled {
                     let doc = LRCParser.parse(lyric: payload.rawLyric, translation: payload.translation)
                     if !doc.lines.isEmpty {
+                        cacheStore?.save(payload: payload, for: track)
                         await MainActor.run { [weak self] in
                             guard let self, self.playbackGeneration == generation else { return }
                             self.lyrics = doc
@@ -925,7 +931,7 @@ public final class AudioPlayerService {
                 if let fallback = await self?.localLyricsLookup?(track, localFileURL),
                    !Task.isCancelled {
                     await MainActor.run { [weak self] in
-                        guard let self, self.playbackGeneration == generation else { return }
+                        guard let self, self.playbackGeneration == generation, self.lyrics == nil else { return }
                         self.lyrics = fallback
                     }
                 }
