@@ -11,18 +11,26 @@ let package = Package(
         .library(
             name: "MusicCore",
             targets: ["MusicCore"]
+        ),
+        .library(
+            name: "MusicWidgetShared",
+            targets: ["MusicWidgetShared"]
         )
     ],
     targets: [
         .target(
+            name: "MusicWidgetShared"
+        ),
+        .target(
             name: "MusicCore",
+            dependencies: ["MusicWidgetShared"],
             resources: [
                 .copy("Resources/JSShims")
             ]
         ),
         .testTarget(
             name: "MusicCoreTests",
-            dependencies: ["MusicCore"]
+            dependencies: ["MusicCore", "MusicWidgetShared"]
         )
     ]
 )

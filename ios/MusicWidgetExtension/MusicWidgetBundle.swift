@@ -1,0 +1,355 @@
+import ActivityKit
+import MusicWidgetShared
+import SwiftUI
+import WidgetKit
+
+@main
+struct MusicWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        MusicNowPlayingWidget()
+        MusicLiveActivityWidget()
+    }
+}
+
+// MARK: - Home Screen Widget (.systemSmall & .systemMedium)
+
+struct MusicNowPlayingEntry: TimelineEntry {
+    let date: Date
+    let snapshot: SharedNowPlayingSnapshot
+}
+
+struct MusicNowPlayingProvider: TimelineProvider {
+    func placeholder(in context: Context) -> MusicNowPlayingEntry {
+        MusicNowPlayingEntry(
+            date: Date(),
+            snapshot: SharedNowPlayingSnapshot(
+                trackId: "placeholder",
+                title: "夜曲",
+                artist: "周杰伦",
+                album: "十一月的萧邦",
+                isPlaying: true,
+                qualityLabel: "LOSSLESS",
+                currentTime: 64,
+                duration: 226
+            )
+        )
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (MusicNowPlayingEntry) -> Void) {
+        let snap = SharedWidgetStore.load()
+        completion(MusicNowPlayingEntry(date: Date(), snapshot: snap.hasTrack ? snap : placeholder(in: context).snapshot))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<MusicNowPlayingEntry>) -> Void) {
+        let entry = MusicNowPlayingEntry(date: Date(), snapshot: SharedWidgetStore.load())
+        let refresh = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
+        completion(Timeline(entries: [entry], policy: .after(refresh)))
+    }
+}
+
+struct MusicNowPlayingWidget: Widget {
+    let kind: String = "MusicNowPlayingWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: MusicNowPlayingProvider()) { entry in
+            MusicNowPlayingWidgetView(entry: entry)
+        }
+        .configurationDisplayName("正在播放")
+        .description("快速查看当前播放歌曲并控制切歌与暂停。")
+        .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+private struct MusicNowPlayingWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var colorScheme
+    let entry: MusicNowPlayingEntry
+
+    private var snap: SharedNowPlayingSnapshot { entry.snapshot }
+
+    private var primaryText: Color {
+        colorScheme == .dark ? .white : Color(red: 0.11, green: 0.13, blue: 0.22)
+    }
+
+    private var secondaryText: Color {
+        colorScheme == .dark ? Color.white.opacity(0.68) : Color(red: 0.36, green: 0.39, blue: 0.50)
+    }
+
+    private var accentColor: Color {
+        Color(red: 0.39, green: 0.40, blue: 0.95)
+    }
+
+    var body: some View {
+        Group {
+            switch family {
+            case .systemMedium:
+                mediumView
+            default:
+                smallView
+            }
+        }
+        .widgetURL(WidgetDeepLink.url(for: .open))
+        .containerBackground(for: .widget) {
+            LinearGradient(
+                colors: colorScheme == .dark
+                    ? [Color(red: 0.10, green: 0.12, blue: 0.22), Color(red: 0.16, green: 0.13, blue: 0.28)]
+                    : [Color(red: 0.94, green: 0.95, blue: 1.0), Color(red: 0.98, green: 0.93, blue: 0.97)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+    }
+
+    private var smallView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [accentColor, Color(red: 0.25, green: 0.72, blue: 0.96)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Image(systemName: snap.isPlaying ? "waveform" : "music.note")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 38, height: 38)
+
+                Spacer()
+
+                if snap.hasTrack {
+                    Text(snap.qualityLabel)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(accentColor.opacity(0.12), in: Capsule())
+                }
+            }
+
+            Spacer(minLength: 2)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(snap.title)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(primaryText)
+                    .lineLimit(2)
+                Text(snap.artist)
+                    .font(.caption2)
+                    .foregroundStyle(secondaryText)
+                    .lineLimit(1)
+            }
+
+            if snap.hasTrack {
+                ProgressView(value: snap.progress)
+                    .tint(accentColor)
+            }
+        }
+        .padding(2)
+    }
+
+    private var mediumView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [accentColor, Color(red: 0.25, green: 0.72, blue: 0.96)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Image(systemName: snap.isPlaying ? "waveform" : "music.note")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 54, height: 54)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(snap.title)
+                        .font(.headline.bold())
+                        .foregroundStyle(primaryText)
+                        .lineLimit(1)
+                    Text(snap.artist)
+                        .font(.subheadline)
+                        .foregroundStyle(secondaryText)
+                        .lineLimit(1)
+                    if snap.hasTrack {
+                        Text(snap.qualityLabel)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(accentColor)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            if snap.hasTrack {
+                ProgressView(value: snap.progress)
+                    .tint(accentColor)
+            }
+
+            HStack(spacing: 18) {
+                Spacer()
+                Link(destination: WidgetDeepLink.url(for: .previous)) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(primaryText)
+                        .frame(width: 34, height: 34)
+                }
+                Link(destination: WidgetDeepLink.url(for: .togglePlayPause)) {
+                    Image(systemName: snap.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(accentColor, in: Circle())
+                }
+                Link(destination: WidgetDeepLink.url(for: .next)) {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(primaryText)
+                        .frame(width: 34, height: 34)
+                }
+                Spacer()
+            }
+        }
+        .padding(2)
+    }
+}
+
+// MARK: - Dynamic Island & Lock Screen Live Activity
+
+struct MusicLiveActivityWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: MusicPlaybackActivityAttributes.self) { context in
+            let state = context.state
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.42, green: 0.40, blue: 0.96),
+                                        Color(red: 0.25, green: 0.72, blue: 0.96)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                        Image(systemName: state.isPlaying ? "waveform" : "music.note")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 44, height: 44)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(state.title)
+                            .font(.subheadline.bold())
+                            .lineLimit(1)
+                        Text(state.artist)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 6)
+
+                    Text(state.qualityLabel)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color(red: 0.42, green: 0.40, blue: 0.96))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(red: 0.42, green: 0.40, blue: 0.96).opacity(0.14), in: Capsule())
+                }
+
+                ProgressView(value: state.progress)
+                    .tint(Color(red: 0.42, green: 0.40, blue: 0.96))
+
+                HStack(spacing: 24) {
+                    Spacer()
+                    Link(destination: WidgetDeepLink.url(for: .previous)) {
+                        Image(systemName: "backward.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    Link(destination: WidgetDeepLink.url(for: .togglePlayPause)) {
+                        Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 17, weight: .bold))
+                    }
+                    Link(destination: WidgetDeepLink.url(for: .next)) {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    Spacer()
+                }
+            }
+            .padding(14)
+            .activityBackgroundTint(Color(.systemBackground).opacity(0.86))
+        } dynamicIsland: { context in
+            let state = context.state
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    Image(systemName: state.isPlaying ? "waveform" : "music.note")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Color(red: 0.56, green: 0.54, blue: 1.0))
+                        .padding(.leading, 4)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Text(state.qualityLabel)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color(red: 0.56, green: 0.54, blue: 1.0))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                }
+                DynamicIslandExpandedRegion(.center) {
+                    VStack(spacing: 2) {
+                        Text(state.title)
+                            .font(.subheadline.bold())
+                            .lineLimit(1)
+                        Text(state.artist)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(spacing: 8) {
+                        ProgressView(value: state.progress)
+                            .tint(Color(red: 0.56, green: 0.54, blue: 1.0))
+                        HStack(spacing: 28) {
+                            Link(destination: WidgetDeepLink.url(for: .previous)) {
+                                Image(systemName: "backward.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                            }
+                            Link(destination: WidgetDeepLink.url(for: .togglePlayPause)) {
+                                Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 18, weight: .bold))
+                            }
+                            Link(destination: WidgetDeepLink.url(for: .next)) {
+                                Image(systemName: "forward.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                            }
+                        }
+                        .foregroundStyle(.white)
+                    }
+                    .padding(.top, 2)
+                }
+            } compactLeading: {
+                Image(systemName: "music.note")
+                    .foregroundStyle(Color(red: 0.56, green: 0.54, blue: 1.0))
+            } compactTrailing: {
+                Image(systemName: state.isPlaying ? "waveform" : "pause.fill")
+                    .foregroundStyle(state.isPlaying ? Color(red: 0.56, green: 0.54, blue: 1.0) : .secondary)
+            } minimal: {
+                Image(systemName: state.isPlaying ? "waveform" : "music.note")
+                    .foregroundStyle(Color(red: 0.56, green: 0.54, blue: 1.0))
+            }
+            .widgetURL(WidgetDeepLink.url(for: .open))
+        }
+    }
+}

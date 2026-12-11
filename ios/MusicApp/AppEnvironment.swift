@@ -1,5 +1,6 @@
 import Foundation
 import MusicCore
+import MusicWidgetShared
 import Observation
 import SwiftData
 
@@ -17,6 +18,7 @@ final class AppEnvironment {
     let playlistCoverStore: PlaylistCoverStore
     let networkMonitor: NetworkMonitor
     let playerService: AudioPlayerService
+    let liveActivityCoordinator = LiveActivityCoordinator()
 
     static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
     static let appearanceModeKey = "com.hjz101.music.appearanceMode"
@@ -235,10 +237,36 @@ final class AppEnvironment {
         self.playerService.equalizerSettings = self.equalizerSettings
         self.playerService.playbackRate = self.playbackRate
         self.playerService.crossfadeDuration = self.crossfadeDuration
+        self.playerService.onNowPlayingPresentationChanged = { [weak self] in
+            guard let self else { return }
+            self.liveActivityCoordinator.sync(from: self.playerService)
+        }
         netMonitor.onNetworkChanged = { [weak self] _, _ in
             self?.applyDownloadNetworkPolicy()
         }
         AppCommandCenter.shared.environment = self
+    }
+
+    func handleDeepLink(_ url: URL) async {
+        guard let action = WidgetDeepLink.parse(url) else { return }
+        await bootstrapIfNeeded()
+        switch action {
+        case .open:
+            break
+        case .togglePlayPause:
+            if playerService.currentTrack == nil {
+                let favs = libraryStore.favorites
+                if !favs.isEmpty {
+                    playerService.play(tracks: favs, startIndex: 0)
+                }
+            } else {
+                playerService.togglePlayPause()
+            }
+        case .next:
+            playerService.next()
+        case .previous:
+            playerService.previous()
+        }
     }
 
     func handleDeviceShake() {

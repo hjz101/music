@@ -130,6 +130,8 @@ public final class AudioPlayerService {
     public private(set) var sleepTimerRemaining: TimeInterval?
     public private(set) var abLoop: ABLoopRange?
 
+    public var onNowPlayingPresentationChanged: (@MainActor () -> Void)?
+
     public var currentTrack: Track? {
         guard let idx = currentIndex, queue.indices.contains(idx) else { return nil }
         return queue[idx]
@@ -278,6 +280,7 @@ public final class AudioPlayerService {
         lyrics = nil
         lastLoadedTrackKey = nil
         persistSnapshot()
+        onNowPlayingPresentationChanged?()
     }
 
     public func togglePlayPause() {
@@ -458,6 +461,7 @@ public final class AudioPlayerService {
         duration = currentTrack?.duration ?? 0
         status = currentTrack == nil ? .idle : .paused
         lastLoadedTrackKey = nil
+        onNowPlayingPresentationChanged?()
     }
 
     public func makeSnapshot() -> PlaybackSnapshot {
@@ -747,13 +751,15 @@ public final class AudioPlayerService {
     }
 
     private func syncNowPlaying() {
-        guard let track = currentTrack else { return }
-        backend.updateNowPlaying(
-            track: track,
-            elapsed: currentTime,
-            duration: duration,
-            rate: status == .playing ? playbackRate : 0.0
-        )
+        if let track = currentTrack {
+            backend.updateNowPlaying(
+                track: track,
+                elapsed: currentTime,
+                duration: duration,
+                rate: status == .playing ? playbackRate : 0.0
+            )
+        }
+        onNowPlayingPresentationChanged?()
     }
 
     private func beginFadeInIfEnabled(startPosition: TimeInterval) {

@@ -16,6 +16,11 @@ struct MusicApp: App {
                 .task {
                     await env.bootstrapIfNeeded()
                 }
+                .onOpenURL { url in
+                    Task {
+                        await env.handleDeepLink(url)
+                    }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
