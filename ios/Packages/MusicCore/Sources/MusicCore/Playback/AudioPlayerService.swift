@@ -129,6 +129,7 @@ public final class AudioPlayerService {
     private let resolversProvider: @MainActor () -> [any MediaURLResolver]
     private let localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)?
     private let localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)?
+    private let customLyricsLookup: (@MainActor (Track) -> LyricDocument?)?
     private let cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)?
     private let onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)?
     private let onTrackStarted: (@MainActor (Track) -> Void)?
@@ -151,6 +152,7 @@ public final class AudioPlayerService {
         resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
         localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)? = nil,
         localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)? = nil,
+        customLyricsLookup: (@MainActor (Track) -> LyricDocument?)? = nil,
         cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)? = nil,
         onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)? = nil,
         onTrackStarted: (@MainActor (Track) -> Void)? = nil,
@@ -162,6 +164,7 @@ public final class AudioPlayerService {
         self.resolversProvider = resolversProvider
         self.localMediaLookup = localMediaLookup
         self.localLyricsLookup = localLyricsLookup
+        self.customLyricsLookup = customLyricsLookup
         self.cacheKeyProvider = cacheKeyProvider
         self.onSnapshotChanged = onSnapshotChanged
         self.onTrackStarted = onTrackStarted
@@ -322,6 +325,15 @@ public final class AudioPlayerService {
         preferredQuality = quality
         guard let idx = currentIndex, queue.indices.contains(idx) else { return }
         loadAndPlay(index: idx, seekTo: currentTime)
+    }
+
+    public func reloadCurrentLyrics() {
+        guard let track = currentTrack else { return }
+        activeLyricTask?.cancel()
+        lyrics = nil
+        let localSource = try? localMediaLookup?(track, activeQuality ?? preferredQuality)
+        let localFileURL = localSource?.isLocalFile == true ? localSource?.url : nil
+        loadLyrics(for: track, origin: originProviderLookup(track.sourceId), localFileURL: localFileURL, generation: playbackGeneration)
     }
 
     public func setSleepTimer(_ mode: SleepTimerMode) {
@@ -486,6 +498,19 @@ public final class AudioPlayerService {
         }
 
         let localFileURL = cachedOrOffline?.isLocalFile == true ? cachedOrOffline?.url : nil
+        loadLyrics(for: track, origin: origin, localFileURL: localFileURL, generation: generation)
+    }
+
+    private func loadLyrics(
+        for track: Track,
+        origin: (any MusicSourceProvider)?,
+        localFileURL: URL?,
+        generation: UInt64
+    ) {
+        if let customDoc = customLyricsLookup?(track), !customDoc.lines.isEmpty {
+            self.lyrics = customDoc
+            return
+        }
         if let origin, origin.capabilities.contains(.lyric) {
             activeLyricTask = Task { [weak self] in
                 if let payload = try? await origin.fetchLyric(track: track),

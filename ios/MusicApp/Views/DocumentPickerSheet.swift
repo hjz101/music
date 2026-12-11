@@ -7,6 +7,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
     case folder
     case pluginScripts
     case backupJSON
+    case lrcFiles
 
     var id: String { rawValue }
 }
@@ -42,10 +43,16 @@ struct DocumentPickerSheet: UIViewControllerRepresentable {
             contentTypes = types
         case .backupJSON:
             contentTypes = [.json]
+        case .lrcFiles:
+            var types: [UTType] = [.plainText]
+            if let lrc = UTType(filenameExtension: "lrc"), !types.contains(lrc) {
+                types.insert(lrc, at: 0)
+            }
+            contentTypes = types
         }
 
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
-        picker.allowsMultipleSelection = (mode != .folder && mode != .backupJSON)
+        picker.allowsMultipleSelection = (mode != .folder && mode != .backupJSON && mode != .lrcFiles)
         picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator
         return picker

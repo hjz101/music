@@ -222,6 +222,40 @@ public final class LibraryStore {
         reload()
     }
 
+    @discardableResult
+    public func deduplicatePlaylist(id playlistId: String) -> Int {
+        guard let record = findPlaylist(id: playlistId) else { return 0 }
+        let list = record.decodedTracks()
+        guard list.count > 1 else { return 0 }
+        var seenKeys: Set<String> = []
+        var seenSignatures: Set<String> = []
+        var unique: [Track] = []
+        unique.reserveCapacity(list.count)
+
+        for track in list {
+            let key = Self.trackKey(track)
+            let normTitle = track.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let normArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let sig = normTitle.isEmpty ? nil : "\(normTitle)::\(normArtist)"
+
+            if !seenKeys.insert(key).inserted {
+                continue
+            }
+            if let sig, !seenSignatures.insert(sig).inserted {
+                continue
+            }
+            unique.append(track)
+        }
+
+        let removed = list.count - unique.count
+        guard removed > 0, let data = try? JSONEncoder().encode(unique) else { return 0 }
+        record.tracksJSON = data
+        record.updatedAt = Date()
+        try? modelContext.save()
+        reload()
+        return removed
+    }
+
     public func savePlaybackSnapshot(_ snapshot: PlaybackSnapshot) {
         let sanitizedSnapshot = PlaybackSnapshot(
             queue: snapshot.queue.map { $0.sanitizedForPersistence() },

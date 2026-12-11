@@ -312,14 +312,16 @@ struct LibraryView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 10) {
                                 ZStack(alignment: .bottomTrailing) {
+                                    let customCover = env.playlistCoverStore.coverURL(for: playlist.playlistId)
                                     ArtworkView(
-                                        url: tracks.first?.artworkURL,
+                                        url: customCover ?? tracks.first?.artworkURL,
                                         seed: playlist.name,
                                         cornerRadius: 20,
                                         icon: "music.note.list",
                                         iconSize: 34,
                                         ambientShadow: true
                                     )
+                                    .id("\(playlist.playlistId)-\(env.playlistCoverStore.revision)")
                                     .frame(width: 144, height: 144)
 
                                     Text("\(tracks.count) 首")
@@ -348,6 +350,7 @@ struct LibraryView: View {
                                 }
                             }
                             Button(role: .destructive) {
+                                env.playlistCoverStore.removeCover(for: playlist.playlistId)
                                 env.libraryStore.deletePlaylist(id: playlist.playlistId)
                             } label: {
                                 Label("删除歌单", systemImage: "trash")

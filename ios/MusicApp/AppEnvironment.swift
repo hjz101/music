@@ -13,6 +13,8 @@ final class AppEnvironment {
     let remoteLibraryManager: RemoteLibraryManager
     let streamCacheManager: StreamCacheManager
     let downloadManager: DownloadManager
+    let lyricOverrideStore: LyricOverrideStore
+    let playlistCoverStore: PlaylistCoverStore
     let playerService: AudioPlayerService
 
     static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
@@ -75,6 +77,8 @@ final class AppEnvironment {
         let pluginsDir = supportDir.appendingPathComponent("Plugins", isDirectory: true)
         let downloadsDir = supportDir.appendingPathComponent("Downloads", isDirectory: true)
         let localArtworkDir = supportDir.appendingPathComponent("LocalArtwork", isDirectory: true)
+        let customLyricsDir = supportDir.appendingPathComponent("CustomLyrics", isDirectory: true)
+        let playlistCoversDir = supportDir.appendingPathComponent("PlaylistCovers", isDirectory: true)
         let streamCacheDir = cachesDir.appendingPathComponent("StreamCache", isDirectory: true)
 
         let secretStore = KeychainSecretStore()
@@ -134,8 +138,12 @@ final class AppEnvironment {
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
         self.remoteLibraryManager = remoteManager
+        let lrcStore = LyricOverrideStore(directory: customLyricsDir)
+        let coverStore = PlaylistCoverStore(directory: playlistCoversDir)
         self.streamCacheManager = cacheManager
         self.downloadManager = dlManager
+        self.lyricOverrideStore = lrcStore
+        self.playlistCoverStore = coverStore
         self.playerService = AudioPlayerService(
             backend: AVAudioPlayerBackend(streamCacheManager: cacheManager),
             playbackResolver: PlaybackResolver(preferExternalResolvers: true),
@@ -154,6 +162,9 @@ final class AppEnvironment {
             localLyricsLookup: { _, fileURL in
                 guard let fileURL else { return nil }
                 return await LocalLibraryManager.readEmbeddedOrSiblingLyrics(from: fileURL)
+            },
+            customLyricsLookup: { track in
+                lrcStore.loadLyric(for: track)
             },
             cacheKeyProvider: { track, quality in
                 cacheManager.cacheKey(for: track, quality: quality)

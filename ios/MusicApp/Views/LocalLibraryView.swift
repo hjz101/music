@@ -277,7 +277,7 @@ struct LocalLibraryView: View {
                             await handleAudioImport(urls)
                         case .folder:
                             await handleFolderImport(urls)
-                        case .pluginScripts, .backupJSON:
+                        case .pluginScripts, .backupJSON, .lrcFiles:
                             break
                         }
                     }

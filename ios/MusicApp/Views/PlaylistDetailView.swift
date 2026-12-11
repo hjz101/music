@@ -1,4 +1,5 @@
 import MusicCore
+import PhotosUI
 import SwiftUI
 
 struct PlaylistDetailView: View {
@@ -12,6 +13,9 @@ struct PlaylistDetailView: View {
     @State private var isSelecting = false
     @State private var selectedKeys: Set<String> = []
     @State private var showBatchPlaylistSheet = false
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var showPhotoPicker = false
+    @State private var noticeMessage: String?
 
     private var playlist: UserPlaylistRecord? {
         env.libraryStore.playlists.first { $0.playlistId == playlistId }
@@ -27,26 +31,66 @@ struct PlaylistDetailView: View {
         let visibleKeys = Set(tracks.map(trackKey))
         let allVisibleSelected = !visibleKeys.isEmpty && visibleKeys.isSubset(of: selectedKeys)
         let selectedTracks = tracks.filter { selectedKeys.contains(trackKey($0)) }
+        let customCoverURL = env.playlistCoverStore.coverURL(for: playlistId)
+        let coverURL = customCoverURL ?? rawTracks.first?.artworkURL
 
         ZStack {
-            PastelMeshBackground(artworkURL: rawTracks.first?.artworkURL, artworkOpacity: 0.22)
+            PastelMeshBackground(artworkURL: coverURL, artworkOpacity: 0.22)
             List {
-                if !tracks.isEmpty && !isSelecting {
-                    Button {
-                        env.playerService.play(tracks: tracks, startIndex: 0)
-                    } label: {
-                        HStack {
-                            Image(systemName: "play.fill")
-                            Text("播放全部（\(tracks.count) 首）")
-                                .font(.subheadline.weight(.semibold))
+                Section {
+                    HStack(spacing: 14) {
+                        ArtworkView(
+                            url: coverURL,
+                            seed: playlist?.name ?? playlistId,
+                            cornerRadius: 18,
+                            icon: "music.note.list",
+                            iconSize: 30,
+                            ambientShadow: true
+                        )
+                        .id("\(playlistId)-\(env.playlistCoverStore.revision)")
+                        .frame(width: 74, height: 74)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(playlist?.name ?? "歌单")
+                                .font(.headline)
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+                            Text("\(rawTracks.count) 首歌曲")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+
+                            if !tracks.isEmpty && !isSelecting {
+                                Button {
+                                    env.playerService.play(tracks: tracks, startIndex: 0)
+                                } label: {
+                                    Label("播放全部", systemImage: "play.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.accentInkForeground)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(AppTheme.accentInk, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .foregroundStyle(AppTheme.accentInkForeground)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(AppTheme.accentInk, in: Capsule())
+                        Spacer()
                     }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
+                    .padding(.vertical, 4)
+                    .listRowBackground(AppTheme.surfaceRow)
+                }
+
+                if let noticeMessage {
+                    Section {
+                        HStack {
+                            Text(noticeMessage)
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.accentPrimary)
+                            Spacer()
+                            Button("知道了") { self.noticeMessage = nil }
+                                .font(.caption.weight(.semibold))
+                        }
+                        .listRowBackground(AppTheme.surfaceRowActive)
+                    }
                 }
 
                 if isSelecting && !tracks.isEmpty {
@@ -143,6 +187,7 @@ struct PlaylistDetailView: View {
             .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
         .navigationTitle(playlist?.name ?? "歌单")
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filterQuery, prompt: "筛选歌名、歌手或专辑")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -169,10 +214,50 @@ struct PlaylistDetailView: View {
                     }
                 }
 
-                Button("重命名") {
-                    renameText = playlist?.name ?? ""
-                    showRenameAlert = true
+                Menu {
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        Label("自定义封面", systemImage: "photo")
+                    }
+                    if customCoverURL != nil {
+                        Button("恢复默认封面", role: .destructive) {
+                            env.playlistCoverStore.removeCover(for: playlistId)
+                            noticeMessage = "已恢复默认封面"
+                        }
+                    }
+                    if rawTracks.count > 1 {
+                        Button {
+                            let removed = env.libraryStore.deduplicatePlaylist(id: playlistId)
+                            noticeMessage = removed > 0 ? "已一键去重，移除 \(removed) 首重复曲目" : "未发现重复曲目"
+                        } label: {
+                            Label("一键去重", systemImage: "sparkles")
+                        }
+                    }
+                    Button {
+                        renameText = playlist?.name ?? ""
+                        showRenameAlert = true
+                    } label: {
+                        Label("重命名歌单", systemImage: "pencil")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
                 }
+            }
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+        .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    do {
+                        _ = try env.playlistCoverStore.saveCover(imageData: data, for: playlistId)
+                        noticeMessage = "已更新歌单封面"
+                    } catch {
+                        noticeMessage = "保存封面失败"
+                    }
+                }
+                selectedPhotoItem = nil
             }
         }
         .alert("重命名歌单", isPresented: $showRenameAlert) {

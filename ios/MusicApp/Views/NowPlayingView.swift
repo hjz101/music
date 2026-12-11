@@ -9,6 +9,8 @@ struct NowPlayingView: View {
     @State private var showQueue = false
     @State private var showSleepTimer = false
     @State private var showEqualizer = false
+    @State private var showInspector = false
+    @State private var showLrcImporter = false
     @State private var lyricOffsetSeconds: Double = 0
     @State private var isScrubbing = false
     @State private var scrubValue: TimeInterval = 0
@@ -88,6 +90,21 @@ struct NowPlayingView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("均衡器")
 
+                        if track != nil {
+                            Button {
+                                showInspector = true
+                            } label: {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .frame(width: 36, height: 36)
+                                    .background(AppTheme.surfacePill, in: Circle())
+                                    .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("歌曲详情")
+                        }
+
                         AirPlayRoutePickerView(tintColor: UIColor(AppTheme.textSecondary))
                             .frame(width: 36, height: 36)
                             .background(AppTheme.surfacePill, in: Circle())
@@ -104,10 +121,18 @@ struct NowPlayingView: View {
                         document: player.lyrics,
                         currentTime: player.currentTime,
                         lyricOffsetSeconds: $lyricOffsetSeconds,
+                        hasCustomLyric: track.map { env.lyricOverrideStore.hasCustomLyric(for: $0) } ?? false,
                         onSeek: { player.seek(to: $0) },
                         onTapBackground: {
                             withAnimation(.easeInOut(duration: 0.25)) {
                                 showLyrics = false
+                            }
+                        },
+                        onImportLRC: track == nil ? nil : { showLrcImporter = true },
+                        onRemoveCustomLRC: track.map { current in
+                            {
+                                try? env.lyricOverrideStore.removeLyric(for: current)
+                                player.reloadCurrentLyrics()
                             }
                         }
                     )
@@ -374,6 +399,36 @@ struct NowPlayingView: View {
             EqualizerSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showInspector) {
+            if let track {
+                TrackInspectorSheet(
+                    track: track,
+                    activeQuality: player.activeQuality,
+                    activeResolverId: player.activeResolverId
+                )
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+        }
+        .sheet(isPresented: $showLrcImporter) {
+            DocumentPickerSheet(
+                mode: .lrcFiles,
+                onPicked: { urls in
+                    showLrcImporter = false
+                    guard let url = urls.first, let current = env.playerService.currentTrack else { return }
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    if let text = try? String(contentsOf: url, encoding: .utf8) {
+                        _ = try? env.lyricOverrideStore.saveLyric(text, for: current)
+                        env.playerService.reloadCurrentLyrics()
+                    }
+                },
+                onCancelled: {
+                    showLrcImporter = false
+                }
+            )
+            .ignoresSafeArea()
         }
     }
 
