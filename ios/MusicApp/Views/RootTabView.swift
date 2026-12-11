@@ -8,6 +8,10 @@ struct RootTabView: View {
         @Bindable var bindableEnv = env
 
         ZStack(alignment: .bottom) {
+            LyricsPiPHostView(controller: env.lyricsPiPController)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+
             TabView(selection: $bindableEnv.selectedTab) {
                 LibraryView()
                     .tabItem {

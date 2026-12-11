@@ -344,8 +344,17 @@ struct NowPlayingView: View {
                         try? env.lyricOverrideStore.removeLyric(for: current)
                         player.reloadCurrentLyrics()
                     }
+                },
+                isPiPSupported: env.lyricsPiPController.isSupported,
+                isPiPActive: env.lyricsPiPController.isActive,
+                onTogglePiP: {
+                    env.lyricsPiPController.updateLyricOffset(lyricOffsetSeconds)
+                    env.lyricsPiPController.toggle()
                 }
             )
+            .onChange(of: lyricOffsetSeconds) { _, newOffset in
+                env.lyricsPiPController.updateLyricOffset(newOffset)
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .transition(.opacity)
         } else {

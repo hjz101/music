@@ -35,6 +35,7 @@ final class AppEnvironment {
     let spotlightIndexer = SpotlightIndexer()
     let artworkPaletteStore = ArtworkPaletteStore()
     let wifiTransferServer = WiFiTransferServer()
+    let lyricsPiPController = LyricsPiPController()
 
     var selectedTab: Int = 0
     var activeCover: ActiveFullScreenCover?
@@ -372,7 +373,9 @@ final class AppEnvironment {
                 enabled: self.dynamicArtworkThemeEnabled
             )
             self.refreshHomeQuickActions()
+            self.lyricsPiPController.notifyPlaybackStateChanged()
         }
+        self.lyricsPiPController.configure(playerService: self.playerService)
         self.playerService.isTrackFavoriteProvider = { [weak libStore] track in
             libStore?.isFavorite(track) ?? false
         }
