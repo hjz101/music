@@ -119,6 +119,7 @@ struct NowPlayingView: View {
                 // Center stage: large floating cover art with ambient colored shadow or full-screen lyrics
                 if showLyrics {
                     LyricsView(
+                        track: track,
                         document: player.lyrics,
                         currentTime: player.currentTime,
                         lyricOffsetSeconds: $lyricOffsetSeconds,
@@ -280,6 +281,34 @@ struct NowPlayingView: View {
                     )
                     HStack {
                         Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
+                        Spacer()
+                        if track != nil {
+                            Button {
+                                player.cycleABLoop()
+                            } label: {
+                                Text(abLoopLabel(player.abLoop))
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(player.abLoop != nil ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(AppTheme.surfacePill, in: Capsule())
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            player.abLoop != nil ? AppTheme.accentPrimary.opacity(0.45) : AppTheme.borderHairline,
+                                            lineWidth: 0.7
+                                        )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                if player.abLoop != nil {
+                                    Button("清除 A-B 复读", role: .destructive) {
+                                        player.clearABLoop()
+                                    }
+                                }
+                            }
+                            .accessibilityLabel("A-B 区间复读")
+                        }
                         Spacer()
                         Text(formatTime(player.duration))
                     }
@@ -444,6 +473,14 @@ struct NowPlayingView: View {
         } message: {
             Text(lrcImportError ?? "")
         }
+    }
+
+    private func abLoopLabel(_ loop: ABLoopRange?) -> String {
+        guard let loop else { return "A-B" }
+        if let end = loop.end {
+            return "A-B \(formatTime(loop.start))-\(formatTime(end))"
+        }
+        return "A \(formatTime(loop.start)) → B"
     }
 
     private func formatPlaybackRate(_ rate: Float) -> String {

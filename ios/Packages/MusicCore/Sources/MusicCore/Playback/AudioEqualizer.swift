@@ -47,19 +47,24 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     public static let bandLabels: [String] = ["60Hz", "230Hz", "910Hz", "3.6k", "14k"]
     public static let minGainDB: Double = -12.0
     public static let maxGainDB: Double = 12.0
+    public static let minPreampDB: Double = -6.0
+    public static let maxPreampDB: Double = 6.0
 
     public var isEnabled: Bool
     public var preset: EqualizerPreset
     public var bandGainsDB: [Double]
+    public var preampGainDB: Double
 
     public init(
         isEnabled: Bool = false,
         preset: EqualizerPreset = .flat,
-        bandGainsDB: [Double] = [0, 0, 0, 0, 0]
+        bandGainsDB: [Double] = [0, 0, 0, 0, 0],
+        preampGainDB: Double = 0
     ) {
         self.isEnabled = isEnabled
         self.preset = preset
         self.bandGainsDB = Self.normalizedGains(bandGainsDB)
+        self.preampGainDB = Self.normalizedPreamp(preampGainDB)
     }
 
     public init(from decoder: Decoder) throws {
@@ -68,18 +73,26 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.preset = try container.decodeIfPresent(EqualizerPreset.self, forKey: .preset) ?? .flat
         let rawGains = try container.decodeIfPresent([Double].self, forKey: .bandGainsDB) ?? []
         self.bandGainsDB = Self.normalizedGains(rawGains)
+        let rawPreamp = try container.decodeIfPresent(Double.self, forKey: .preampGainDB) ?? 0
+        self.preampGainDB = Self.normalizedPreamp(rawPreamp)
     }
 
     public var isEffectivelyActive: Bool {
-        isEnabled && bandGainsDB.contains { abs($0) >= 0.05 }
+        isEnabled && (abs(preampGainDB) >= 0.05 || bandGainsDB.contains { abs($0) >= 0.05 })
     }
 
-    public static func preset(_ preset: EqualizerPreset, enabled: Bool = true) -> EqualizerSettings {
+    public static func preset(_ preset: EqualizerPreset, enabled: Bool = true, preampGainDB: Double = 0) -> EqualizerSettings {
         EqualizerSettings(
-            isEnabled: enabled && preset != .flat,
+            isEnabled: enabled && (preset != .flat || abs(preampGainDB) >= 0.05),
             preset: preset,
-            bandGainsDB: preset.defaultGainsDB
+            bandGainsDB: preset.defaultGainsDB,
+            preampGainDB: preampGainDB
         )
+    }
+
+    public static func normalizedPreamp(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(maxPreampDB, max(minPreampDB, value))
     }
 
     public static func normalizedGains(_ gains: [Double]) -> [Double] {
@@ -96,10 +109,13 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
 final class EqualizerBiquadPlan: @unchecked Sendable {
     let sampleRate: Double
     let setup: vDSP_biquad_Setup?
+    let linearPreamp: Float
     let isBypass: Bool
 
     init(sampleRate: Double, settings: EqualizerSettings) {
         self.sampleRate = max(8000, sampleRate)
+        let clampedPreamp = EqualizerSettings.normalizedPreamp(settings.preampGainDB)
+        self.linearPreamp = abs(clampedPreamp) >= 0.05 ? Float(pow(10.0, clampedPreamp / 20.0)) : 1.0
         guard settings.isEffectivelyActive else {
             self.setup = nil
             self.isBypass = true
@@ -120,7 +136,7 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
         }
         let created = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(sectionCount))
         self.setup = created
-        self.isBypass = (created == nil)
+        self.isBypass = (created == nil && abs(self.linearPreamp - 1.0) < 0.001)
     }
 
     deinit {
@@ -173,18 +189,24 @@ public final class EqualizerDSP: @unchecked Sendable {
 
     /// Processes a single non-interleaved Float32 channel buffer in place with zero heap allocations.
     public func process(channel: Int, samples: UnsafeMutablePointer<Float>, count: Int) {
-        guard !plan.isBypass, let setup = plan.setup, count > 0, channel >= 0, channel < channelDelays.count else {
+        guard !plan.isBypass, count > 0, channel >= 0, channel < channelDelays.count else {
             return
         }
-        vDSP_biquad(
-            setup,
-            &channelDelays[channel],
-            samples,
-            1,
-            samples,
-            1,
-            vDSP_Length(count)
-        )
+        if let setup = plan.setup {
+            vDSP_biquad(
+                setup,
+                &channelDelays[channel],
+                samples,
+                1,
+                samples,
+                1,
+                vDSP_Length(count)
+            )
+        }
+        if abs(plan.linearPreamp - 1.0) >= 0.001 {
+            var gain = plan.linearPreamp
+            vDSP_vsmul(samples, 1, &gain, samples, 1, vDSP_Length(count))
+        }
         var low: Float = -1.0
         var high: Float = 1.0
         vDSP_vclip(samples, 1, &low, &high, samples, 1, vDSP_Length(count))

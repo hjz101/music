@@ -45,6 +45,21 @@ public enum SleepTimerMode: Equatable, Sendable {
     }
 }
 
+public struct ABLoopRange: Equatable, Sendable {
+    public let start: TimeInterval
+    public let end: TimeInterval?
+
+    public init(start: TimeInterval, end: TimeInterval? = nil) {
+        self.start = max(0, start)
+        self.end = end
+    }
+
+    public var isComplete: Bool {
+        if let end { return end > start }
+        return false
+    }
+}
+
 public struct PlaybackSnapshot: Codable, Equatable, Sendable {
     public let queue: [Track]
     public let currentIndex: Int?
@@ -113,6 +128,7 @@ public final class AudioPlayerService {
     public private(set) var lyrics: LyricDocument?
     public private(set) var sleepTimerMode: SleepTimerMode = .off
     public private(set) var sleepTimerRemaining: TimeInterval?
+    public private(set) var abLoop: ABLoopRange?
 
     public var currentTrack: Track? {
         guard let idx = currentIndex, queue.indices.contains(idx) else { return nil }
@@ -252,6 +268,7 @@ public final class AudioPlayerService {
         playbackGeneration &+= 1
         queue = []
         queueEntryIds = []
+        abLoop = nil
         currentIndex = nil
         currentTime = 0
         duration = 0
@@ -402,6 +419,31 @@ public final class AudioPlayerService {
         setSleepTimer(.off)
     }
 
+    public func cycleABLoop() {
+        guard currentTrack != nil else {
+            abLoop = nil
+            return
+        }
+        if let existing = abLoop {
+            if existing.end == nil {
+                if currentTime > existing.start + 0.5 {
+                    abLoop = ABLoopRange(start: existing.start, end: currentTime)
+                    seek(to: existing.start)
+                } else {
+                    abLoop = nil
+                }
+            } else {
+                abLoop = nil
+            }
+        } else {
+            abLoop = ABLoopRange(start: max(0, currentTime), end: nil)
+        }
+    }
+
+    public func clearABLoop() {
+        abLoop = nil
+    }
+
     public func restore(snapshot: PlaybackSnapshot) {
         queue = snapshot.queue
         queueEntryIds = snapshot.queue.map { _ in UUID() }
@@ -450,6 +492,7 @@ public final class AudioPlayerService {
         duration = track.duration ?? 0
         activeQuality = nil
         activeResolverId = nil
+        abLoop = nil
         lyrics = nil
         status = .loading
         persistSnapshot()
@@ -641,6 +684,13 @@ public final class AudioPlayerService {
             }
             self.lastObservedTime = seconds
             self.currentTime = seconds
+            if self.status == .playing,
+               let loop = self.abLoop,
+               let end = loop.end,
+               seconds >= end {
+                self.seek(to: loop.start)
+                return
+            }
             if self.status == .playing && self.crossfadeDuration > 0 && self.duration > self.crossfadeDuration * 2 {
                 let remaining = self.duration - seconds
                 if remaining >= 0 && remaining <= self.crossfadeDuration {

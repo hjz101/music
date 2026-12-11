@@ -24,6 +24,7 @@ final class AppEnvironment {
     static let playbackRateKey = "com.hjz101.music.playbackRate"
     static let crossfadeDurationKey = "com.hjz101.music.crossfadeDuration"
     static let dataSaverSettingsKey = "com.hjz101.music.dataSaverSettings"
+    static let shakeToSkipKey = "com.hjz101.music.shakeToSkipEnabled"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
@@ -58,6 +59,12 @@ final class AppEnvironment {
             applyDownloadNetworkPolicy()
         }
     }
+    var shakeToSkipEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(shakeToSkipEnabled, forKey: Self.shakeToSkipKey)
+        }
+    }
+    private var lastShakeSkipAt: Date = .distantPast
     private var bootstrapTask: Task<Void, Never>?
     private let dataSaverBox: DataSaverBox
     var isSceneActive: Bool = false
@@ -167,6 +174,7 @@ final class AppEnvironment {
         let savedCrossfade = UserDefaults.standard.double(forKey: Self.crossfadeDurationKey)
         self.crossfadeDuration = (savedCrossfade >= 0 && savedCrossfade <= 8.0) ? savedCrossfade : 0.0
         self.dataSaverSettings = savedDataSaver
+        self.shakeToSkipEnabled = UserDefaults.standard.bool(forKey: Self.shakeToSkipKey)
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -231,6 +239,14 @@ final class AppEnvironment {
             self?.applyDownloadNetworkPolicy()
         }
         AppCommandCenter.shared.environment = self
+    }
+
+    func handleDeviceShake() {
+        guard shakeToSkipEnabled, playerService.status == .playing else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastShakeSkipAt) >= 1.5 else { return }
+        lastShakeSkipAt = now
+        playerService.next()
     }
 
     func handleSceneActiveChanged(_ active: Bool) {

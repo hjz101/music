@@ -27,7 +27,11 @@ struct EqualizerSheet: View {
                                 Text("启用 5 段均衡器")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.textPrimary)
-                                Text(settings.isEffectivelyActive ? "当前预设：\(settings.preset.displayName)" : "当前为直通模式（零额外开销）")
+                                Text(
+                                    settings.isEffectivelyActive
+                                        ? "当前预设：\(settings.preset.displayName)\(abs(settings.preampGainDB) >= 0.05 ? String(format: " · 前级 %+.1f dB", settings.preampGainDB) : "")"
+                                        : "当前为直通模式（零额外开销）"
+                                )
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.textSecondary)
                             }
@@ -47,10 +51,12 @@ struct EqualizerSheet: View {
                                         let selected = settings.preset == preset
                                         Button {
                                             if preset == .flat {
+                                                let keepPreamp = env.equalizerSettings.preampGainDB
                                                 env.equalizerSettings = EqualizerSettings(
-                                                    isEnabled: false,
+                                                    isEnabled: abs(keepPreamp) >= 0.05,
                                                     preset: .flat,
-                                                    bandGainsDB: EqualizerPreset.flat.defaultGainsDB
+                                                    bandGainsDB: EqualizerPreset.flat.defaultGainsDB,
+                                                    preampGainDB: keepPreamp
                                                 )
                                             } else if preset == .custom {
                                                 var next = env.equalizerSettings
@@ -58,7 +64,9 @@ struct EqualizerSheet: View {
                                                 next.preset = .custom
                                                 env.equalizerSettings = next
                                             } else {
-                                                env.equalizerSettings = EqualizerSettings.preset(preset, enabled: true)
+                                                var next = EqualizerSettings.preset(preset, enabled: true)
+                                                next.preampGainDB = env.equalizerSettings.preampGainDB
+                                                env.equalizerSettings = next
                                             }
                                         } label: {
                                             Text(preset.displayName)
@@ -119,6 +127,42 @@ struct EqualizerSheet: View {
                                         .frame(width: 56, alignment: .trailing)
                                 }
                             }
+                        }
+                        .padding(16)
+                        .glassCard(cornerRadius: 22)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("前级播放增益（Preamp）")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("统一调节播放响度（-6 ~ +6 dB），正增益请注意避免削波")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                Spacer()
+                                Text(String(format: "%+.1f dB", settings.preampGainDB))
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(abs(settings.preampGainDB) < 0.05 ? AppTheme.textTertiary : AppTheme.accentPrimary)
+                            }
+
+                            Slider(
+                                value: Binding(
+                                    get: { env.equalizerSettings.preampGainDB },
+                                    set: { newVal in
+                                        var next = env.equalizerSettings
+                                        let snapped = (newVal * 2).rounded() / 2
+                                        next.preampGainDB = snapped
+                                        if abs(snapped) >= 0.05 {
+                                            next.isEnabled = true
+                                        }
+                                        env.equalizerSettings = next
+                                    }
+                                ),
+                                in: EqualizerSettings.minPreampDB...EqualizerSettings.maxPreampDB
+                            )
+                            .tint(AppTheme.accentPrimary)
                         }
                         .padding(16)
                         .glassCard(cornerRadius: 22)

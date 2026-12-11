@@ -50,5 +50,8 @@ struct RootTabView: View {
                 .preferredColorScheme(env.appearanceMode.colorScheme)
                 .tint(AppTheme.accentInk)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .musicDeviceDidShake)) { _ in
+            env.handleDeviceShake()
+        }
     }
 }

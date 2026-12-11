@@ -441,6 +441,25 @@ struct SourcesView: View {
             .padding(14)
             .glassCard(cornerRadius: 20)
 
+            Toggle(
+                isOn: Binding(
+                    get: { env.shakeToSkipEnabled },
+                    set: { env.shakeToSkipEnabled = $0 }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("摇一摇切歌")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("正在播放时晃动设备自动切换下一首（1.5 秒防抖）")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+            .padding(14)
+            .glassCard(cornerRadius: 20)
+
             VStack(spacing: 12) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
