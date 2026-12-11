@@ -6,6 +6,7 @@ struct DrivingModeView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
 
     @State private var swipeOffsetX: CGFloat = 0
     @State private var keepAwakeInDriving = true
@@ -303,7 +304,12 @@ struct DrivingModeView: View {
     private func currentLyricLine(player: AudioPlayerService) -> String? {
         guard let doc = player.lyrics, !doc.lines.isEmpty else { return nil }
         let idx = doc.activeLineIndex(at: player.currentTime) ?? 0
-        return doc.lines[idx].text
+        let mode = LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
+        let formatted = mode.formattedLines(for: doc.lines[idx])
+        if let secondary = formatted.secondary, !secondary.isEmpty {
+            return "\(formatted.primary)\n\(secondary)"
+        }
+        return formatted.primary
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {

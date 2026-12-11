@@ -6,6 +6,7 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
+    @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showSleepTimer = false
@@ -550,15 +551,19 @@ struct NowPlayingView: View {
     @ViewBuilder
     private func inlineLyricsPeek(document: LyricDocument?, currentTime: TimeInterval) -> some View {
         if let document, !document.lines.isEmpty {
+            let mode = LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
             let idx = document.activeLineIndex(at: currentTime, extraOffsetSeconds: lyricOffsetSeconds) ?? 0
             let currentLine = document.lines[idx]
-            let nextLine = document.lines.indices.contains(idx + 1) ? document.lines[idx + 1] : nil
+            let formatted = mode.formattedLines(for: currentLine)
+            let nextFormatted = document.lines.indices.contains(idx + 1)
+                ? mode.formattedLines(for: document.lines[idx + 1]).primary
+                : nil
             VStack(spacing: 4) {
-                Text(currentLine.text)
+                Text(formatted.primary)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
-                if let second = currentLine.translation ?? nextLine?.text, !second.isEmpty {
+                if let second = formatted.secondary ?? nextFormatted, !second.isEmpty {
                     Text(second)
                         .font(.caption)
                         .foregroundStyle(AppTheme.textSecondary)

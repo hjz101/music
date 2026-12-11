@@ -13,9 +13,14 @@ struct LyricsView: View {
     var onRemoveCustomLRC: (() -> Void)? = nil
 
     @AppStorage("com.hjz101.music.lyricFontScale") private var fontScale: Double = 1.0
+    @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
     @State private var showSearchBar = false
     @State private var searchQuery = ""
     @State private var showShareCard = false
+
+    private var lyricDisplayMode: LyricDisplayMode {
+        LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
+    }
 
     private func filteredLines(in document: LyricDocument) -> [(index: Int, line: LyricLine)] {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -145,7 +150,11 @@ struct LyricsView: View {
                     }
                 }
 
-                lyricControlsBar(showOffset: document.isSynced, canShare: track != nil)
+                lyricControlsBar(
+                    showOffset: document.isSynced,
+                    canShare: track != nil,
+                    hasTranslation: document.hasTranslation
+                )
                     .onChange(of: track.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
                         searchQuery = ""
                         showSearchBar = false
@@ -197,12 +206,13 @@ struct LyricsView: View {
         let clampedScale = min(1.35, max(0.8, fontScale))
         let baseMainSize: CGFloat = (isSynced && isActive) ? 21 : 16
         let baseSubSize: CGFloat = (isSynced && isActive) ? 14 : 12
+        let formatted = lyricDisplayMode.formattedLines(for: line)
         return VStack(spacing: 5) {
-            Text(line.text)
+            Text(formatted.primary)
                 .font(.system(size: baseMainSize * clampedScale, weight: (isSynced && isActive) ? .bold : .medium))
                 .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary.opacity(0.32))
                 .multilineTextAlignment(.center)
-            if let trans = line.translation, !trans.isEmpty {
+            if let trans = formatted.secondary, !trans.isEmpty {
                 Text(trans)
                     .font(.system(size: baseSubSize * clampedScale, weight: isActive ? .medium : .regular))
                     .foregroundStyle(isActive ? AppTheme.textSecondary : AppTheme.textTertiary.opacity(0.65))
@@ -215,9 +225,23 @@ struct LyricsView: View {
         .animation(.easeInOut(duration: 0.22), value: isActive)
     }
 
-    private func lyricControlsBar(showOffset: Bool, canShare: Bool) -> some View {
+    private func lyricControlsBar(showOffset: Bool, canShare: Bool, hasTranslation: Bool) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                if hasTranslation {
+                    Button {
+                        lyricDisplayModeRaw = lyricDisplayMode.next.rawValue
+                    } label: {
+                        Label("译 · \(lyricDisplayMode.displayName)", systemImage: "character.book.closed")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(lyricDisplayMode == .originalOnly ? AppTheme.textSecondary : AppTheme.accentPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.surfacePill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                    }
+                }
+
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         showSearchBar.toggle()

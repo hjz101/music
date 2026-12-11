@@ -14,10 +14,54 @@ public struct LyricLine: Equatable, Hashable, Identifiable, Sendable {
     }
 }
 
+public enum LyricDisplayMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case bilingual
+    case originalOnly
+    case translationOnly
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .bilingual: return "双语"
+        case .originalOnly: return "原文"
+        case .translationOnly: return "仅译"
+        }
+    }
+
+    public var next: LyricDisplayMode {
+        switch self {
+        case .bilingual: return .originalOnly
+        case .originalOnly: return .translationOnly
+        case .translationOnly: return .bilingual
+        }
+    }
+
+    public func formattedLines(for line: LyricLine) -> (primary: String, secondary: String?) {
+        let trimmedTrans = line.translation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validTrans = (trimmedTrans?.isEmpty == false) ? trimmedTrans : nil
+        switch self {
+        case .bilingual:
+            return (line.text, validTrans)
+        case .originalOnly:
+            return (line.text, nil)
+        case .translationOnly:
+            if let validTrans {
+                return (validTrans, nil)
+            }
+            return (line.text, nil)
+        }
+    }
+}
+
 public struct LyricDocument: Equatable, Sendable {
     public let lines: [LyricLine]
     public let offsetMilliseconds: Int
     public let isSynced: Bool
+
+    public var hasTranslation: Bool {
+        lines.contains { ($0.translation?.isEmpty == false) }
+    }
 
     public init(lines: [LyricLine], offsetMilliseconds: Int = 0, isSynced: Bool = true) {
         self.lines = lines
@@ -52,6 +96,10 @@ public enum LRCParser {
         pattern: #"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]"#,
         options: []
     )
+    private static let inlineWordTimestampRegex = try! NSRegularExpression(
+        pattern: #"<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>"#,
+        options: []
+    )
     private static let offsetRegex = try! NSRegularExpression(
         pattern: #"\[offset:\s*([+-]?\d+)\s*\]"#,
         options: [.caseInsensitive]
@@ -74,18 +122,58 @@ public enum LRCParser {
         var resultLines: [LyricLine] = []
         resultLines.reserveCapacity(sortedMain.count)
 
-        for index in sortedMain.indices {
-            let entry = sortedMain[index]
-            let matchedTranslation = findNearestTranslation(for: entry.rawTime, in: sortedTrans)
-            let adjustedTime = max(0, entry.rawTime - offsetSeconds)
-            resultLines.append(
-                LyricLine(
-                    id: index,
-                    time: adjustedTime,
-                    text: entry.text,
-                    translation: matchedTranslation
+        if sortedTrans.isEmpty {
+            // Auto-merge inline dual-timestamp bilingual lines (e.g., [00:12.34]Hello\n[00:12.34]你好)
+            // when exactly 2 distinct entries share the same timestamp (avoiding 3+ header credit blocks).
+            var idx = 0
+            while idx < sortedMain.count {
+                let entry = sortedMain[idx]
+                var groupEnd = idx + 1
+                while groupEnd < sortedMain.count && abs(sortedMain[groupEnd].rawTime - entry.rawTime) <= 0.02 {
+                    groupEnd += 1
+                }
+                let groupCount = groupEnd - idx
+                let adjustedTime = max(0, entry.rawTime - offsetSeconds)
+                if groupCount == 2,
+                   sortedMain[idx + 1].text != entry.text {
+                    resultLines.append(
+                        LyricLine(
+                            id: resultLines.count,
+                            time: adjustedTime,
+                            text: entry.text,
+                            translation: sortedMain[idx + 1].text
+                        )
+                    )
+                    idx += 2
+                } else {
+                    for g in idx..<groupEnd {
+                        let item = sortedMain[g]
+                        resultLines.append(
+                            LyricLine(
+                                id: resultLines.count,
+                                time: max(0, item.rawTime - offsetSeconds),
+                                text: item.text,
+                                translation: nil
+                            )
+                        )
+                    }
+                    idx = groupEnd
+                }
+            }
+        } else {
+            for index in sortedMain.indices {
+                let entry = sortedMain[index]
+                let matchedTranslation = findNearestTranslation(for: entry.rawTime, in: sortedTrans)
+                let adjustedTime = max(0, entry.rawTime - offsetSeconds)
+                resultLines.append(
+                    LyricLine(
+                        id: index,
+                        time: adjustedTime,
+                        text: entry.text,
+                        translation: matchedTranslation
+                    )
                 )
-            )
+            }
         }
 
         if resultLines.isEmpty {
@@ -162,8 +250,16 @@ public enum LRCParser {
                 times.append(minutes * 60.0 + seconds + fraction)
             }
 
-            let text = timestampRegex
+            let withoutLineTags = timestampRegex
                 .stringByReplacingMatches(in: line, options: [], range: fullRange, withTemplate: "")
+            let nsWithoutLineTags = withoutLineTags as NSString
+            let text = inlineWordTimestampRegex
+                .stringByReplacingMatches(
+                    in: withoutLineTags,
+                    options: [],
+                    range: NSRange(location: 0, length: nsWithoutLineTags.length),
+                    withTemplate: ""
+                )
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
             guard !text.isEmpty else { continue }
