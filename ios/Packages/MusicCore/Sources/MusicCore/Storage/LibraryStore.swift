@@ -164,6 +164,58 @@ public final class LibraryStore {
         favoriteKeys.contains(Self.trackKey(track))
     }
 
+    /// Updates persisted favorites, playlists, and play history entries matching `(sourceId, id)` with fresh metadata.
+    public func updateTrackMetadata(_ updated: Track) {
+        let key = Self.trackKey(updated)
+        let sanitized = updated.sanitizedForPersistence()
+        guard let encodedSingle = try? JSONEncoder().encode(sanitized) else { return }
+        var changed = false
+
+        let favDesc = FetchDescriptor<FavoriteTrackRecord>(
+            predicate: #Predicate { $0.trackKey == key }
+        )
+        if let favRecords = try? modelContext.fetch(favDesc), !favRecords.isEmpty {
+            for rec in favRecords {
+                rec.trackJSON = encodedSingle
+            }
+            changed = true
+        }
+
+        if hasPlayHistoryEntity {
+            let histDesc = FetchDescriptor<PlayHistoryRecord>(
+                predicate: #Predicate { $0.trackKey == key }
+            )
+            if let histRecords = try? modelContext.fetch(histDesc), !histRecords.isEmpty {
+                for rec in histRecords {
+                    rec.trackJSON = encodedSingle
+                }
+                changed = true
+            }
+        }
+
+        let plDesc = FetchDescriptor<UserPlaylistRecord>()
+        if let plRecords = try? modelContext.fetch(plDesc) {
+            for pl in plRecords {
+                var tracks = pl.decodedTracks()
+                var plChanged = false
+                for idx in tracks.indices where Self.trackKey(tracks[idx]) == key {
+                    tracks[idx] = sanitized
+                    plChanged = true
+                }
+                if plChanged, let encodedList = try? JSONEncoder().encode(tracks) {
+                    pl.tracksJSON = encodedList
+                    pl.updatedAt = Date()
+                    changed = true
+                }
+            }
+        }
+
+        if changed {
+            try? modelContext.save()
+            reload()
+        }
+    }
+
     public func toggleFavorite(_ track: Track) {
         let key = Self.trackKey(track)
         let descriptor = FetchDescriptor<FavoriteTrackRecord>(

@@ -188,22 +188,53 @@ public final class LocalLibraryManager {
     private let artworkDirectory: URL
     private let metadataReader: AudioMetadataReader
     private let ubiquitousChecker: UbiquitousFileChecker
+    private let metadataOverrideStore: LocalMetadataOverrideStore?
     private let scopeHolder = SecurityScopeHolder()
     private var trackRecordsById: [String: LocalTrackRecord] = [:]
+    private var baseFolderTracksById: [String: [Track]] = [:]
 
     public init(
         modelContext: ModelContext,
         artworkDirectory: URL,
         metadataReader: AudioMetadataReader = AVFoundationMetadataReader(),
-        ubiquitousChecker: UbiquitousFileChecker = FileManagerUbiquitousChecker()
+        ubiquitousChecker: UbiquitousFileChecker = FileManagerUbiquitousChecker(),
+        metadataOverrideStore: LocalMetadataOverrideStore? = nil
     ) {
         self.modelContext = modelContext
         self.artworkDirectory = artworkDirectory
         self.metadataReader = metadataReader
         self.ubiquitousChecker = ubiquitousChecker
+        self.metadataOverrideStore = metadataOverrideStore
 
         try? FileManager.default.createDirectory(at: artworkDirectory, withIntermediateDirectories: true)
         reloadRecords()
+    }
+
+    /// Re-applies local metadata/cover overrides to all in-memory single & folder tracks without re-scanning disk.
+    public func reapplyMetadataOverrides() {
+        let singleDesc = FetchDescriptor<LocalTrackRecord>(
+            sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
+        )
+        let fetchedTracks = (try? modelContext.fetch(singleDesc)) ?? []
+        trackRecordsById = Dictionary(uniqueKeysWithValues: fetchedTracks.map { ($0.trackId, $0) })
+        singleTracks = fetchedTracks.map { makeTrack(from: $0) }
+
+        for (folderId, baseTracks) in baseFolderTracksById {
+            folderTracksById[folderId] = baseTracks.map { applyMetadataOverride($0) }
+        }
+        onTracksChanged?()
+    }
+
+    /// Returns the unmodified base track metadata before any custom override is applied.
+    public func baseTrack(for track: Track) -> Track {
+        if track.sourceId == "local.single", let record = trackRecordsById[track.id] {
+            return makeBaseSingleTrack(from: record)
+        }
+        if let folderId = track.rawPayload?["folderId"]?.stringValue,
+           let base = baseFolderTracksById[folderId]?.first(where: { $0.id == track.id }) {
+            return base
+        }
+        return track
     }
 
     public func importFile(url: URL) async throws -> Track {
@@ -278,7 +309,8 @@ public final class LocalLibraryManager {
 
         reloadRecords()
         let scanned = await scanFolderRecursive(folderId: record.folderId, rootURL: accessibleURL)
-        folderTracksById[record.folderId] = scanned
+        baseFolderTracksById[record.folderId] = scanned
+        folderTracksById[record.folderId] = scanned.map { applyMetadataOverride($0) }
         onTracksChanged?()
         return record
     }
@@ -308,7 +340,8 @@ public final class LocalLibraryManager {
                 folder.bookmarkData = refreshed
             }
             folder.lastScannedAt = Date()
-            folderTracksById[folder.folderId] = scanned
+            baseFolderTracksById[folder.folderId] = scanned
+            folderTracksById[folder.folderId] = scanned.map { applyMetadataOverride($0) }
         }
         try? modelContext.save()
         onTracksChanged?()
@@ -357,10 +390,12 @@ public final class LocalLibraryManager {
                 directories.append(.directory(id: "\(folderId)::\(relPath)", name: child.lastPathComponent, path: relPath))
             } else if Self.supportedExtensions.contains(child.pathExtension.lowercased()) {
                 let metadata = await readMetadataSafely(from: child)
-                let track = makeFolderTrack(
-                    folderId: folderId,
-                    relativePath: relPath,
-                    metadata: metadata
+                let track = applyMetadataOverride(
+                    makeFolderTrack(
+                        folderId: folderId,
+                        relativePath: relPath,
+                        metadata: metadata
+                    )
                 )
                 tracks.append(.track(track))
             }
@@ -469,18 +504,25 @@ public final class LocalLibraryManager {
 
     public func removeTrack(id: String) throws {
         guard let record = trackRecordsById[id] else { return }
+        let base = makeBaseSingleTrack(from: record)
         if let fileName = record.artworkFileName {
             try? FileManager.default.removeItem(at: artworkDirectory.appendingPathComponent(fileName))
         }
         modelContext.delete(record)
         try modelContext.save()
+        metadataOverrideStore?.removeOverride(for: base)
         reloadRecords()
     }
 
     public func removeFolder(id: String) throws {
         guard let folder = folders.first(where: { $0.folderId == id }) else { return }
+        let existingFolderTracks = baseFolderTracksById[id] ?? folderTracksById[id] ?? []
         modelContext.delete(folder)
         try modelContext.save()
+        for track in existingFolderTracks {
+            metadataOverrideStore?.removeOverride(for: track)
+        }
+        baseFolderTracksById.removeValue(forKey: id)
         folderTracksById.removeValue(forKey: id)
         reloadRecords()
     }
@@ -662,7 +704,11 @@ public final class LocalLibraryManager {
         onTracksChanged?()
     }
 
-    private func makeTrack(from record: LocalTrackRecord) -> Track {
+    private func applyMetadataOverride(_ track: Track) -> Track {
+        metadataOverrideStore?.applyOverride(to: track) ?? track
+    }
+
+    private func makeBaseSingleTrack(from record: LocalTrackRecord) -> Track {
         let artURL: URL? = record.artworkFileName.map { artworkDirectory.appendingPathComponent($0) }
         var payload: [String: JSONValue] = ["localKind": .string("single")]
         if let fileName = URL.resourceValues(forKeys: [.nameKey], fromBookmarkData: record.bookmarkData)?.name,
@@ -685,6 +731,10 @@ public final class LocalLibraryManager {
             duration: record.duration,
             rawPayload: payload
         )
+    }
+
+    private func makeTrack(from record: LocalTrackRecord) -> Track {
+        applyMetadataOverride(makeBaseSingleTrack(from: record))
     }
 
     private func makeFolderTrack(

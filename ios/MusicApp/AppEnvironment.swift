@@ -19,6 +19,7 @@ final class AppEnvironment {
     let streamCacheManager: StreamCacheManager
     let downloadManager: DownloadManager
     let lyricOverrideStore: LyricOverrideStore
+    let localMetadataOverrideStore: LocalMetadataOverrideStore
     let playlistCoverStore: PlaylistCoverStore
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
@@ -168,12 +169,14 @@ final class AppEnvironment {
         let pluginsDir = supportDir.appendingPathComponent("Plugins", isDirectory: true)
         let downloadsDir = supportDir.appendingPathComponent("Downloads", isDirectory: true)
         let localArtworkDir = supportDir.appendingPathComponent("LocalArtwork", isDirectory: true)
+        let localMetadataOverridesDir = supportDir.appendingPathComponent("LocalMetadataOverrides", isDirectory: true)
         let customLyricsDir = supportDir.appendingPathComponent("CustomLyrics", isDirectory: true)
         let playlistCoversDir = supportDir.appendingPathComponent("PlaylistCovers", isDirectory: true)
         let streamCacheDir = cachesDir.appendingPathComponent("StreamCache", isDirectory: true)
 
         let secretStore = KeychainSecretStore()
         let httpClient = URLSessionHTTPBridgeClient()
+        let metadataOverrideStore = LocalMetadataOverrideStore(directory: localMetadataOverridesDir)
 
         let libStore = LibraryStore(modelContext: modelContainer.mainContext)
         let plugManager = PluginManager(
@@ -184,7 +187,8 @@ final class AppEnvironment {
         )
         let localManager = LocalLibraryManager(
             modelContext: modelContainer.mainContext,
-            artworkDirectory: localArtworkDir
+            artworkDirectory: localArtworkDir,
+            metadataOverrideStore: metadataOverrideStore
         )
         let remoteManager = RemoteLibraryManager(
             modelContext: modelContainer.mainContext,
@@ -275,6 +279,7 @@ final class AppEnvironment {
         self.streamCacheManager = cacheManager
         self.downloadManager = dlManager
         self.lyricOverrideStore = lrcStore
+        self.localMetadataOverrideStore = metadataOverrideStore
         self.playlistCoverStore = coverStore
         self.networkMonitor = netMonitor
         self.playerService = AudioPlayerService(

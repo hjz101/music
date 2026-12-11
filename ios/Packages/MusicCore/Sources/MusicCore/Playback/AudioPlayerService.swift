@@ -189,6 +189,25 @@ public final class AudioPlayerService {
         return Array(repeating: 0, count: count)
     }
 
+    /// Updates metadata (title, artist, album, artwork) for matching tracks in the active queue without interrupting playback.
+    public func updateTrackMetadata(_ updated: Track) {
+        let key = trackKey(updated)
+        var didChange = false
+        var affectedCurrent = false
+        for idx in queue.indices where trackKey(queue[idx]) == key {
+            queue[idx] = updated
+            didChange = true
+            if idx == currentIndex {
+                affectedCurrent = true
+            }
+        }
+        guard didChange else { return }
+        if affectedCurrent {
+            syncNowPlaying()
+        }
+        persistSnapshot()
+    }
+
     public func refreshFavoriteCommandState() {
         if let track = currentTrack, status != .loading {
             backend.setLikeCommandState(isEnabled: true, isActive: isTrackFavoriteProvider?(track) ?? false)
