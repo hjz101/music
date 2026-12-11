@@ -45,6 +45,9 @@ final class AppEnvironment {
     var pendingSearchQuery: String?
     private var pendingCover: ActiveFullScreenCover?
     private var isRootViewMounted: Bool = false
+    private var starSyncTasksByTrackKey: [String: Task<Void, Never>] = [:]
+    private var shareDrainTask: Task<Void, Never>?
+    private var pendingDirectShareURLs: [URL] = []
 
     static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
     static let appearanceModeKey = "com.hjz101.music.appearanceMode"
@@ -469,7 +472,11 @@ final class AppEnvironment {
               let provider = remoteLibraryManager.openSubsonicProvider(forSourceId: track.sourceId) else {
             return
         }
-        Task {
+        // Serialize per-track star/unstar mutations so rapid taps never finish out of order on the server.
+        let key = "\(track.sourceId)::\(track.id)"
+        let previous = starSyncTasksByTrackKey[key]
+        starSyncTasksByTrackKey[key] = Task {
+            await previous?.value
             do {
                 if isNowFav {
                     try await provider.star(songId: track.id)
@@ -482,37 +489,42 @@ final class AppEnvironment {
         }
     }
 
-    func syncOpenSubsonicStarred(sourceId: String) async throws -> (pulled: Int, pushed: Int) {
+    func syncOpenSubsonicStarred(sourceId: String) async throws -> (pulled: Int, pushed: Int, failed: Int) {
         guard let provider = remoteLibraryManager.openSubsonicProvider(forSourceId: sourceId) else {
             throw OpenSubsonicError.invalidResponse("未找到 OpenSubsonic 源")
         }
         let remoteStarred = try await provider.fetchStarredTracks()
         let remoteIds = Set(remoteStarred.map(\.id))
 
-        var pulled = 0
-        for track in remoteStarred where !libraryStore.isFavorite(track) {
-            libraryStore.toggleFavorite(track)
-            pulled += 1
-        }
+        let pulled = libraryStore.addFavoritesBatch(remoteStarred)
 
         let localOpenSubsonicFavs = libraryStore.favorites.filter {
             $0.sourceKind == .opensubsonic && $0.sourceId == sourceId && !remoteIds.contains($0.id)
         }
         var pushed = 0
+        var failed = 0
         for track in localOpenSubsonicFavs {
-            try await provider.star(songId: track.id)
-            pushed += 1
+            do {
+                try await provider.star(songId: track.id)
+                pushed += 1
+            } catch {
+                failed += 1
+            }
         }
-        return (pulled, pushed)
+        return (pulled, pushed, failed)
     }
 
     func pushPlaylistToOpenSubsonic(_ playlist: UserPlaylistRecord, sourceId: String) async throws -> Int {
         guard let provider = remoteLibraryManager.openSubsonicProvider(forSourceId: sourceId) else {
             throw OpenSubsonicError.invalidResponse("未找到 OpenSubsonic 源")
         }
-        let matchingIds = playlist.decodedTracks()
-            .filter { $0.sourceKind == .opensubsonic && $0.sourceId == sourceId }
-            .map(\.id)
+        var seen = Set<String>()
+        var matchingIds: [String] = []
+        for track in playlist.decodedTracks() where track.sourceKind == .opensubsonic && track.sourceId == sourceId {
+            if seen.insert(track.id).inserted {
+                matchingIds.append(track.id)
+            }
+        }
         guard !matchingIds.isEmpty else { return 0 }
 
         let existingPage = try await provider.searchSheets(query: "", page: 1)
@@ -533,9 +545,8 @@ final class AppEnvironment {
     func handleDeepLink(_ url: URL) async {
         guard let action = WidgetDeepLink.parse(url) else { return }
         if action == .shareImport {
-            await bootstrapIfNeeded()
             let directURL = WidgetDeepLink.extractSharedURL(from: url)
-            await drainSharedImportInbox(directURL: directURL)
+            await enqueueAndDrainSharedImportInbox(directURL: directURL)
             return
         }
         await handleWidgetAction(action)
@@ -593,7 +604,7 @@ final class AppEnvironment {
         case .openDrivingMode:
             break
         case .shareImport:
-            await drainSharedImportInbox(directURL: nil)
+            await enqueueAndDrainSharedImportInbox(directURL: nil)
         }
         liveActivityCoordinator.sync(from: playerService, force: true)
         refreshHomeQuickActions()
@@ -630,7 +641,7 @@ final class AppEnvironment {
             applyDownloadNetworkPolicy()
             pomodoroManager.tick()
             Task { @MainActor [weak self] in
-                await self?.drainSharedImportInbox(directURL: nil)
+                await self?.enqueueAndDrainSharedImportInbox(directURL: nil)
             }
         } else if isBackground {
             downloadManager.pauseAll()
@@ -863,14 +874,35 @@ final class AppEnvironment {
         await task.value
     }
 
-    /// Drains files and URLs staged by MusicShareExtension via App Group container or direct deep-link fallback.
-    func drainSharedImportInbox(directURL: URL?) async {
-        var items = SharedImportInbox.drainPendingItems()
+    /// Serializes inbox draining across foreground transitions and deep links, always awaiting bootstrap first.
+    func enqueueAndDrainSharedImportInbox(directURL: URL?) async {
         if let directURL {
-            items.append(SharedImportItem(kind: .url, urlString: directURL.absoluteString))
+            pendingDirectShareURLs.append(directURL)
         }
-        guard !items.isEmpty else { return }
+        if let existing = shareDrainTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.bootstrapIfNeeded()
+            while true {
+                let directBatch = self.pendingDirectShareURLs
+                self.pendingDirectShareURLs.removeAll()
+                var items = SharedImportInbox.drainPendingItems()
+                for url in directBatch {
+                    items.append(SharedImportItem(kind: .url, urlString: url.absoluteString))
+                }
+                if items.isEmpty { break }
+                await self.processSharedImportItems(items)
+            }
+            self.shareDrainTask = nil
+        }
+        shareDrainTask = task
+        await task.value
+    }
 
+    private func processSharedImportItems(_ items: [SharedImportItem]) async {
         var importedPlugins = 0
         var importedAudio = 0
         var importedLyrics = 0
@@ -893,11 +925,20 @@ final class AppEnvironment {
 
             case .audioFile:
                 if let fileURL = SharedImportInbox.resolveFileURL(for: item) {
+                    var copiedURL: URL?
                     do {
-                        let copiedURL = try copySharedAudioToManagedDirectory(from: fileURL, fileName: item.originalFileName ?? fileURL.lastPathComponent)
-                        _ = try await localLibraryManager.importFile(url: copiedURL)
+                        let dest = try copySharedAudioToManagedDirectory(from: fileURL, fileName: item.originalFileName ?? fileURL.lastPathComponent)
+                        copiedURL = dest
+                        _ = try await localLibraryManager.importFile(url: dest)
                         importedAudio += 1
                     } catch {
+                        if let dest = copiedURL {
+                            try? FileManager.default.removeItem(at: dest)
+                            let parent = dest.deletingLastPathComponent()
+                            if parent.lastPathComponent != "ShareImports" {
+                                try? FileManager.default.removeItem(at: parent)
+                            }
+                        }
                         lastError = LogRedactor.redact(error.localizedDescription)
                     }
                     SharedImportInbox.cleanupStagedFile(for: item)

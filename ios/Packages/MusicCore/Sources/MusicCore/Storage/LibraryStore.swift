@@ -434,6 +434,29 @@ public final class LibraryStore {
         reload()
     }
 
+    /// Inserts multiple missing favorites in a single SwiftData transaction (avoids N saves/reloads during sync).
+    @discardableResult
+    public func addFavoritesBatch(_ tracks: [Track]) -> Int {
+        guard !tracks.isEmpty else { return 0 }
+        let existingKeys = Set(favorites.map(Self.trackKey))
+        var insertedKeys = existingKeys
+        var added = 0
+        for track in tracks {
+            let key = Self.trackKey(track)
+            guard insertedKeys.insert(key).inserted,
+                  let data = try? JSONEncoder().encode(track.sanitizedForPersistence()) else {
+                continue
+            }
+            modelContext.insert(FavoriteTrackRecord(trackKey: key, trackJSON: data))
+            added += 1
+        }
+        if added > 0 {
+            try? modelContext.save()
+            reload()
+        }
+        return added
+    }
+
     @discardableResult
     public func createPlaylist(name: String) -> UserPlaylistRecord {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)

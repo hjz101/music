@@ -152,7 +152,13 @@ struct DownloadManagerTests {
         let t2 = Track(id: "ctype", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "HLS2", artist: "A")
         manager.enqueue(track: t1, preferredQuality: .q320k)
         manager.enqueue(track: t2, preferredQuality: .q320k)
-        try await Task.sleep(nanoseconds: 150_000_000)
+        let deadline = Date().addingTimeInterval(2.0)
+        while manager.activeTasks.filter({
+            if case .failed = $0.status { return true }
+            return false
+        }).count < 2 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
 
         #expect(manager.isDownloaded(t1) == false)
         #expect(manager.isDownloaded(t2) == false)
@@ -233,7 +239,13 @@ struct DownloadManagerTests {
         #expect(manager.activeTasks.first(where: { $0.id == key })?.status == .paused)
 
         manager.resume(trackKey: key)
-        try await Task.sleep(nanoseconds: 150_000_000)
+        let deadline = Date().addingTimeInterval(2.0)
+        while manager.activeTasks.filter({
+            if case .failed = $0.status { return true }
+            return false
+        }).count < 2 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
 
         #expect(resolveCounter.totalCalls >= 2)
         #expect(manager.isDownloaded(track) == true)

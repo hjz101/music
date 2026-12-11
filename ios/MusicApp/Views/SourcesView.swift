@@ -28,6 +28,7 @@ struct SourcesView: View {
     @State private var pendingWebDAVRestorePreview: WebDAVBackupPreview?
     @State private var lastWebDAVSync: WebDAVBackupSyncRecord?
     @State private var activeAppIconName: String? = UIApplication.shared.alternateIconName
+    @State private var isUpdatingAppIcon = false
 
     private struct AlternateIconChoice: Identifiable {
         let id: String
@@ -211,6 +212,9 @@ struct SourcesView: View {
                 Button("导入") {
                     Task { await runURLImport() }
                 }
+            }
+            .onAppear {
+                activeAppIconName = UIApplication.shared.alternateIconName
             }
             .sheet(isPresented: $showFileImporter) {
                 DocumentPickerSheet(
@@ -1560,6 +1564,7 @@ struct SourcesView: View {
     }
 
     private func applyAlternateIcon(_ iconName: String?) {
+        guard !isUpdatingAppIcon else { return }
         guard UIApplication.shared.supportsAlternateIcons else {
             importFeedback = "当前系统不支持切换替代桌面图标"
             return
@@ -1568,8 +1573,10 @@ struct SourcesView: View {
             activeAppIconName = iconName
             return
         }
+        isUpdatingAppIcon = true
         UIApplication.shared.setAlternateIconName(iconName) { error in
             Task { @MainActor in
+                isUpdatingAppIcon = false
                 if let error {
                     importFeedback = "切换桌面图标失败：\(LogRedactor.redact(error.localizedDescription))"
                 } else {

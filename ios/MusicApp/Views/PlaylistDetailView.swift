@@ -19,6 +19,7 @@ struct PlaylistDetailView: View {
     @State private var noticeMessage: String?
     @State private var exportedM3UURL: URL?
     @State private var showHealthMigration = false
+    @State private var isSyncingOpenSubsonic = false
 
     private var playlist: UserPlaylistRecord? {
         env.libraryStore.playlists.first { $0.playlistId == playlistId }
@@ -332,27 +333,36 @@ struct PlaylistDetailView: View {
                         let openSubsonicSourceIds = Array(Set(rawTracks.filter { $0.sourceKind == .opensubsonic }.map(\.sourceId)))
                         if let playlist, !openSubsonicSourceIds.isEmpty {
                             Button {
+                                guard !isSyncingOpenSubsonic else { return }
+                                isSyncingOpenSubsonic = true
                                 Task {
+                                    defer { isSyncingOpenSubsonic = false }
                                     var totalSynced = 0
-                                    var failedMsg: String?
+                                    var errors: [String] = []
                                     for sid in openSubsonicSourceIds {
                                         do {
                                             totalSynced += try await env.pushPlaylistToOpenSubsonic(playlist, sourceId: sid)
                                         } catch {
-                                            failedMsg = LogRedactor.redact(error.localizedDescription)
+                                            errors.append(LogRedactor.redact(error.localizedDescription))
                                         }
                                     }
-                                    if let failedMsg {
-                                        noticeMessage = "同步到 OpenSubsonic 失败：\(failedMsg)"
-                                    } else {
+                                    if errors.isEmpty {
                                         noticeMessage = totalSynced > 0
                                             ? "已同步 \(totalSynced) 首曲目到 OpenSubsonic 歌单「\(playlist.name)」"
                                             : "OpenSubsonic 歌单「\(playlist.name)」已是最新"
+                                    } else if totalSynced > 0 {
+                                        noticeMessage = "已同步 \(totalSynced) 首，部分服务器失败：\(errors.joined(separator: "；"))"
+                                    } else {
+                                        noticeMessage = "同步到 OpenSubsonic 失败：\(errors.joined(separator: "；"))"
                                     }
                                 }
                             } label: {
-                                Label("同步到 OpenSubsonic 歌单", systemImage: "icloud.and.arrow.up")
+                                Label(
+                                    isSyncingOpenSubsonic ? "正在同步 OpenSubsonic..." : "同步到 OpenSubsonic 歌单",
+                                    systemImage: "icloud.and.arrow.up"
+                                )
                             }
+                            .disabled(isSyncingOpenSubsonic)
                         }
                         Button {
                             showHealthMigration = true

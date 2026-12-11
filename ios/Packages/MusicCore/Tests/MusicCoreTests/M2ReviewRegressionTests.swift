@@ -140,7 +140,10 @@ struct M2ReviewRegressionTests {
 
         let track = Track(id: "p1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "P", artist: "A")
         manager.enqueue(track: track, preferredQuality: .q320k)
-        try await Task.sleep(nanoseconds: 120_000_000)
+        let deadline = Date().addingTimeInterval(2.0)
+        while tracker.urls.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
         #expect(tracker.urls.first == "https://origin.test/song.mp3")
     }
 

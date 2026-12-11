@@ -132,6 +132,9 @@ struct SearchView: View {
             .onChange(of: env.pendingSearchQuery) { _, _ in
                 consumePendingSearchQuery()
             }
+            .onChange(of: providers.count) { _, _ in
+                consumePendingSearchQuery()
+            }
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistSheet(track: track)
                     .environment(env)
@@ -685,11 +688,10 @@ struct SearchView: View {
     private func consumePendingSearchQuery() {
         guard let pending = env.pendingSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
               !pending.isEmpty else { return }
-        env.pendingSearchQuery = nil
         query = pending
-        if !providers.isEmpty {
-            startSearch(reset: true)
-        }
+        guard !providers.isEmpty else { return }
+        env.pendingSearchQuery = nil
+        startSearch(reset: true)
     }
 }
 

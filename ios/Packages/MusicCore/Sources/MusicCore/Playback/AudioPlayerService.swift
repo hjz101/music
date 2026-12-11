@@ -627,12 +627,8 @@ public final class AudioPlayerService {
         flushPendingListenSeconds()
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
-        activeReplayGainTask?.cancel()
-        backend.setTrackReplayGainDB(0)
-        silenceDetectedSince = nil
-        lastSilenceCheckTime = nil
-        trackLoadGeneration &+= 1
         playbackGeneration &+= 1
+        pruneExpiredPreloadIfNeeded()
         // Pause AVPlayer BEFORE restoring volume to 1.0 to avoid an audible volume burst during sleep fade-out.
         backend.pause()
         cancelFadeAndRestoreVolume(restoreSleepFade: true)
@@ -670,6 +666,7 @@ public final class AudioPlayerService {
     private func performSeek(to time: TimeInterval, isLoopJump: Bool) {
         let clamped = max(0, duration > 0 ? min(time, duration) : time)
         cancelFadeAndRestoreVolume(restoreSleepFade: false)
+        pruneExpiredPreloadIfNeeded()
         if !isLoopJump {
             didApplyAutoResumeForCurrentGeneration = true
             pendingInitialSeekTarget = nil
@@ -888,9 +885,6 @@ public final class AudioPlayerService {
         playbackGeneration &+= 1
         let generation = playbackGeneration
 
-        // Immediately stop prior track playback while resolving next track
-        backend.pause()
-        currentIndex = index
         let track = queue[index]
         let effectiveStartPosition: TimeInterval
         if autoResumeBookmark, startPosition <= 0, let savedPos = longAudioBookmarkStore?.savedResumePosition(for: track) {
@@ -909,6 +903,12 @@ public final class AudioPlayerService {
         let targetKey = trackKey(track)
         let quality = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
         let reusablePreload = consumePreloadedIfValid(for: targetKey, requestedQuality: quality)
+        let canGaplessReuse = (reusablePreload != nil && effectiveStartPosition == 0 && crossfadeDuration <= 0)
+        // Only pause prior playback when we are not promoting an already-queued gapless item.
+        if !canGaplessReuse {
+            backend.pause()
+        }
+        currentIndex = index
         invalidatePreload(clearBackend: reusablePreload == nil)
 
         currentTime = effectiveStartPosition
@@ -949,7 +949,9 @@ public final class AudioPlayerService {
                 backend.seek(to: effectiveStartPosition)
             }
             backend.setPlaybackRate(effectivePlaybackRate)
-            beginFadeInIfEnabled(startPosition: effectiveStartPosition)
+            if !canGaplessReuse {
+                beginFadeInIfEnabled(startPosition: effectiveStartPosition)
+            }
             backend.play()
             status = .playing
             onTrackStarted?(track)
@@ -1179,6 +1181,9 @@ public final class AudioPlayerService {
         let generation = playbackGeneration
         let cacheKey = cacheKeyProvider?(candidate, quality)
 
+        let allowGaplessQueueEnqueue = (crossfadeDuration <= 0)
+            && (longAudioBookmarkStore?.savedResumePosition(for: candidate) == nil)
+
         if let cachedOrOffline = cachedMediaLookup?(candidate, quality) {
             preloadedNextTrack = PreloadedNextTrack(
                 trackKey: candidateKey,
@@ -1189,7 +1194,7 @@ public final class AudioPlayerService {
                 preloadedAt: Date()
             )
             preloadInFlightKey = nil
-            backend.preload(source: cachedOrOffline, cacheKey: cacheKey)
+            backend.preload(source: cachedOrOffline, cacheKey: cacheKey, enqueueInQueue: allowGaplessQueueEnqueue)
             return
         }
 
@@ -1220,7 +1225,9 @@ public final class AudioPlayerService {
                         preloadedAt: Date()
                     )
                     self.preloadInFlightKey = nil
-                    self.backend.preload(source: resolved, cacheKey: resolvedCacheKey)
+                    let canEnqueue = (self.crossfadeDuration <= 0)
+                        && (self.longAudioBookmarkStore?.savedResumePosition(for: candidate) == nil)
+                    self.backend.preload(source: resolved, cacheKey: resolvedCacheKey, enqueueInQueue: canEnqueue)
                 }
             } catch {
                 await MainActor.run { [weak self] in
@@ -1243,6 +1250,13 @@ public final class AudioPlayerService {
         }
         preloadedNextTrack = nil
         return existing
+    }
+
+    private func pruneExpiredPreloadIfNeeded() {
+        if let existing = preloadedNextTrack,
+           Date().timeIntervalSince(existing.preloadedAt) > Self.preloadValidityTTL {
+            invalidatePreload(clearBackend: true)
+        }
     }
 
     public func invalidatePreload(clearBackend: Bool = true) {
@@ -1357,7 +1371,7 @@ public final class AudioPlayerService {
             self.preloadNextTrackIfNeeded(currentSeconds: seconds)
         }
         backend.onDurationUpdate = { [weak self] secs in
-            guard let self, self.status == .playing || self.status == .paused else { return }
+            guard let self, self.status == .playing || self.status == .paused || self.status == .loading else { return }
             self.duration = secs
             if !self.didApplyAutoResumeForCurrentGeneration,
                self.currentTime < 3.0,
@@ -1385,6 +1399,8 @@ public final class AudioPlayerService {
             guard let self, self.status != .loading, self.status != .idle else { return }
             self.flushPendingListenSeconds()
             self.cancelFadeAndRestoreVolume()
+            self.invalidatePreload(clearBackend: true)
+            self.backend.pause()
             self.status = .failed(message)
             self.onNowPlayingPresentationChanged?()
         }

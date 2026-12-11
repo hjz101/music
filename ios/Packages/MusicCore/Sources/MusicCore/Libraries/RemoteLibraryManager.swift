@@ -90,7 +90,7 @@ public final class RemoteLibraryManager {
             name: baseURL.host ?? kind.displayName,
             kind: kind,
             baseURL: baseURL,
-            basePath: basePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : basePath,
+            basePath: effectivePath,
             username: username
         )
         switch kind {

@@ -51,26 +51,50 @@ final class ShareViewController: UIViewController {
         var importedCount = 0
         var fallbackURL: URL?
 
+        let fileRepresentationTypes: [(UTType, Int64)] = [
+            (.audio, SharedImportInbox.maxAudioBytes),
+            (.javaScript, SharedImportInbox.maxScriptBytes),
+            (.sourceCode, SharedImportInbox.maxScriptBytes),
+            (.data, SharedImportInbox.maxAudioBytes)
+        ]
+
         for extItem in inputItems {
             let providers = extItem.attachments ?? []
             for provider in providers {
                 if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
                    let fileURL = await loadURL(from: provider, typeIdentifier: UTType.fileURL.identifier),
                    fileURL.isFileURL {
-                    if SharedImportInbox.enqueueSharedFile(from: fileURL) != nil {
+                    let name = provider.suggestedName.flatMap { suggested in
+                        suggested.contains(".") ? suggested : "\(suggested).\(fileURL.pathExtension)"
+                    } ?? fileURL.lastPathComponent
+                    if SharedImportInbox.enqueueSharedFile(from: fileURL, suggestedFileName: name) != nil {
                         importedCount += 1
                     }
                     continue
                 }
 
-                if provider.hasItemConformingToTypeIdentifier(UTType.audio.identifier),
-                   let fileURL = await loadFileRepresentationCopy(from: provider, typeIdentifier: UTType.audio.identifier) {
-                    if SharedImportInbox.enqueueSharedFile(from: fileURL) != nil {
-                        importedCount += 1
+                var handledFileRep = false
+                for (utType, maxBytes) in fileRepresentationTypes {
+                    if provider.hasItemConformingToTypeIdentifier(utType.identifier) {
+                        if let copied = await loadFileRepresentationCopy(
+                            from: provider,
+                            typeIdentifier: utType.identifier,
+                            maxBytes: maxBytes
+                        ) {
+                            let preferredName = resolveSuggestedFileName(
+                                suggestedName: provider.suggestedName,
+                                originalFileName: copied.originalName
+                            )
+                            if SharedImportInbox.enqueueSharedFile(from: copied.tempURL, suggestedFileName: preferredName) != nil {
+                                importedCount += 1
+                                handledFileRep = true
+                            }
+                            try? FileManager.default.removeItem(at: copied.tempURL)
+                        }
+                        if handledFileRep { break }
                     }
-                    try? FileManager.default.removeItem(at: fileURL)
-                    continue
                 }
+                if handledFileRep { continue }
 
                 if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
                    let url = await loadURL(from: provider, typeIdentifier: UTType.url.identifier),
@@ -98,18 +122,39 @@ final class ShareViewController: UIViewController {
 
         if importedCount > 0 || fallbackURL != nil {
             let targetDeepLink = WidgetDeepLink.shareImportURL(sharedURL: importedCount > 0 ? nil : fallbackURL)
-            updateUI(
-                message: importedCount > 0 ? "已导入 \(importedCount) 项，正在打开 Music..." : "已识别链接，正在打开 Music...",
-                isDone: true
-            )
-            openContainingApp(url: targetDeepLink)
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            finishExtension()
+            let opened = await openContainingApp(url: targetDeepLink)
+            if opened {
+                updateUI(
+                    message: importedCount > 0 ? "已导入 \(importedCount) 项，正在打开 Music..." : "已识别链接，正在打开 Music...",
+                    isDone: true
+                )
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                finishExtension()
+            } else {
+                updateUI(
+                    message: importedCount > 0
+                        ? "已加入导入队列（\(importedCount) 项），打开 Music 后将自动完成导入"
+                        : "请打开 Music 继续导入该链接",
+                    isDone: true
+                )
+            }
         } else {
             updateUI(message: "未识别到支持的音频、.js 音源、.lrc 歌词或音乐链接", isDone: true)
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             finishExtension()
         }
+    }
+
+    private func resolveSuggestedFileName(suggestedName: String?, originalFileName: String) -> String {
+        let origExt = URL(fileURLWithPath: originalFileName).pathExtension
+        guard let suggested = suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !suggested.isEmpty else {
+            return originalFileName
+        }
+        if !URL(fileURLWithPath: suggested).pathExtension.isEmpty {
+            return suggested
+        }
+        return origExt.isEmpty ? suggested : "\(suggested).\(origExt)"
     }
 
     private func loadURL(from provider: NSItemProvider, typeIdentifier: String) async -> URL? {
@@ -142,18 +187,32 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func loadFileRepresentationCopy(from provider: NSItemProvider, typeIdentifier: String) async -> URL? {
+    private func loadFileRepresentationCopy(
+        from provider: NSItemProvider,
+        typeIdentifier: String,
+        maxBytes: Int64
+    ) async -> (tempURL: URL, originalName: String)? {
         await withCheckedContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
                 guard let url else {
                     continuation.resume(returning: nil)
                     return
                 }
+                let ext = url.pathExtension.lowercased()
+                guard SharedImportInbox.classifyFileExtension(ext) != nil else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                   size <= 0 || Int64(size) > maxBytes {
+                    continuation.resume(returning: nil)
+                    return
+                }
                 let tempCopy = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("share-\(UUID().uuidString)-\(url.lastPathComponent)")
+                    .appendingPathComponent("share-\(UUID().uuidString).\(ext)")
                 do {
                     try FileManager.default.copyItem(at: url, to: tempCopy)
-                    continuation.resume(returning: tempCopy)
+                    continuation.resume(returning: (tempCopy, url.lastPathComponent))
                 } catch {
                     continuation.resume(returning: nil)
                 }
@@ -161,16 +220,13 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func openContainingApp(url: URL) {
-        var responder: UIResponder? = self
-        while let current = responder {
-            if let app = current as? UIApplication {
-                app.open(url, options: [:], completionHandler: nil)
-                return
+    private func openContainingApp(url: URL) async -> Bool {
+        guard let context = extensionContext else { return false }
+        return await withCheckedContinuation { continuation in
+            context.open(url) { success in
+                continuation.resume(returning: success)
             }
-            responder = current.next
         }
-        extensionContext?.open(url, completionHandler: nil)
     }
 
     private func finishExtension() {

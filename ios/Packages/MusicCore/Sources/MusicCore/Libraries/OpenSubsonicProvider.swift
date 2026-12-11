@@ -221,18 +221,34 @@ public final class OpenSubsonicProvider: MusicSourceProvider, @unchecked Sendabl
     public func createRemotePlaylist(name: String, songIds: [String]) async throws -> RemotePlaylist? {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { throw OpenSubsonicError.invalidResponse("歌单名称不能为空") }
+        let cleanIds = songIds
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let batchSize = 40
         var query = [URLQueryItem(name: "name", value: trimmedName)]
-        for id in songIds {
-            let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanId.isEmpty {
-                query.append(URLQueryItem(name: "songId", value: cleanId))
-            }
+        for id in cleanIds.prefix(batchSize) {
+            query.append(URLQueryItem(name: "songId", value: id))
         }
         let response = try await requestJSON(endpoint: "createPlaylist.view", query: query)
-        if let playlistDict = response["playlist"] as? [String: Any] {
-            return parsePlaylist(from: playlistDict)
+        let created = (response["playlist"] as? [String: Any]).flatMap { parsePlaylist(from: $0) }
+        if cleanIds.count > batchSize, let created {
+            try await updateRemotePlaylist(
+                playlistId: created.id,
+                songIdsToAdd: Array(cleanIds.dropFirst(batchSize))
+            )
         }
-        return nil
+        return created
+    }
+
+    /// Re-signs a fresh coverArt URL from persisted `rawPayload["coverArt"]` (survives persistence token stripping).
+    public func coverArtURL(for track: Track) -> URL? {
+        guard let coverArt = track.rawPayload?["coverArt"]?.stringValue, !coverArt.isEmpty else {
+            return track.artworkURL
+        }
+        return try? buildEndpointURL(
+            "getCoverArt.view",
+            extraQuery: [URLQueryItem(name: "id", value: coverArt)]
+        )
     }
 
     public func updateRemotePlaylist(
@@ -243,23 +259,41 @@ public final class OpenSubsonicProvider: MusicSourceProvider, @unchecked Sendabl
     ) async throws {
         let trimmedId = playlistId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedId.isEmpty else { throw OpenSubsonicError.invalidResponse("歌单 ID 不能为空") }
-        var query = [URLQueryItem(name: "playlistId", value: trimmedId)]
+
+        let cleanAddIds = songIdsToAdd
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let sortedRemoveIdx = songIndexesToRemove.filter { $0 >= 0 }.sorted(by: >)
+        let batchSize = 40
+
+        // First request handles rename + removals + first chunk of additions so URLs stay well under 414 URI limits.
+        let firstAddChunk = Array(cleanAddIds.prefix(batchSize))
+        var firstQuery = [URLQueryItem(name: "playlistId", value: trimmedId)]
         if let name {
             let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedName.isEmpty {
-                query.append(URLQueryItem(name: "name", value: trimmedName))
+                firstQuery.append(URLQueryItem(name: "name", value: trimmedName))
             }
         }
-        for id in songIdsToAdd {
-            let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanId.isEmpty {
-                query.append(URLQueryItem(name: "songIdToAdd", value: cleanId))
+        for id in firstAddChunk {
+            firstQuery.append(URLQueryItem(name: "songIdToAdd", value: id))
+        }
+        for idx in sortedRemoveIdx {
+            firstQuery.append(URLQueryItem(name: "songIndexToRemove", value: "\(idx)"))
+        }
+        _ = try await requestJSON(endpoint: "updatePlaylist.view", query: firstQuery)
+
+        // Subsequent chunks for large playlists (>40 added tracks)
+        var offset = batchSize
+        while offset < cleanAddIds.count {
+            let chunk = cleanAddIds[offset..<min(offset + batchSize, cleanAddIds.count)]
+            var q = [URLQueryItem(name: "playlistId", value: trimmedId)]
+            for id in chunk {
+                q.append(URLQueryItem(name: "songIdToAdd", value: id))
             }
+            _ = try await requestJSON(endpoint: "updatePlaylist.view", query: q)
+            offset += batchSize
         }
-        for idx in songIndexesToRemove.sorted(by: >) where idx >= 0 {
-            query.append(URLQueryItem(name: "songIndexToRemove", value: "\(idx)"))
-        }
-        _ = try await requestJSON(endpoint: "updatePlaylist.view", query: query)
     }
 
     public func deleteRemotePlaylist(playlistId: String) async throws {

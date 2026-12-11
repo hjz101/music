@@ -42,7 +42,7 @@ public enum SharedImportInbox {
     public static let maxAudioBytes: Int64 = 512 * 1024 * 1024
 
     public static let supportedAudioExtensions: Set<String> = [
-        "mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "alac", "ogg", "opus", "caf"
+        "mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "alac"
     ]
 
     public static func inboxDirectory(baseDirectory: URL? = nil, suiteName: String? = nil) -> URL? {
@@ -54,7 +54,7 @@ public enum SharedImportInbox {
               let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: resolvedSuite) else {
             return nil
         }
-        return container.appendingPathComponent("Library/Caches/ShareInbox", isDirectory: true)
+        return container.appendingPathComponent("Library/Application Support/ShareInbox", isDirectory: true)
     }
 
     public static func classifyFileExtension(_ ext: String) -> ShareImportKind? {
@@ -75,7 +75,13 @@ public enum SharedImportInbox {
         if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
             return "shared.\(fallbackExt)"
         }
-        return String(cleaned.prefix(120))
+        guard cleaned.count > 120 else { return cleaned }
+        let url = URL(fileURLWithPath: cleaned)
+        let ext = url.pathExtension.isEmpty ? fallbackExt : url.pathExtension
+        let stem = url.deletingPathExtension().lastPathComponent
+        let maxStemLen = max(1, 120 - ext.count - 1)
+        let truncatedStem = String(stem.prefix(maxStemLen))
+        return ext.isEmpty ? truncatedStem : "\(truncatedStem).\(ext)"
     }
 
     /// Extracts the first safe http/https URL from arbitrary shared text (e.g., QQ Music / NetEase share copy).
@@ -211,7 +217,7 @@ public enum SharedImportInbox {
         return candidate
     }
 
-    /// Reads and atomically clears the queued manifest items (caller cleans up staged files after importing).
+    /// Reads and atomically clears the queued manifest items using NSFileCoordinator for cross-process safety.
     public static func drainPendingItems(
         baseDirectory: URL? = nil,
         suiteName: String? = nil
@@ -220,12 +226,14 @@ public enum SharedImportInbox {
             return []
         }
         let manifestURL = dir.appendingPathComponent("pending-share-imports.json")
-        guard let data = try? Data(contentsOf: manifestURL),
-              let items = try? JSONDecoder().decode([SharedImportItem].self, from: data) else {
-            return []
-        }
-        try? FileManager.default.removeItem(at: manifestURL)
-        return items
+        return coordinateWrite(at: manifestURL) { coordURL in
+            guard let data = try? Data(contentsOf: coordURL),
+                  let items = try? JSONDecoder().decode([SharedImportItem].self, from: data) else {
+                return []
+            }
+            try? FileManager.default.removeItem(at: coordURL)
+            return items
+        } ?? []
     }
 
     public static func cleanupStagedFile(
@@ -249,24 +257,41 @@ public enum SharedImportInbox {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let manifestURL = dir.appendingPathComponent("pending-share-imports.json")
-            var existing: [SharedImportItem] = []
-            if let data = try? Data(contentsOf: manifestURL),
-               let decoded = try? JSONDecoder().decode([SharedImportItem].self, from: data) {
-                existing = decoded
-            }
-            existing.append(item)
-            if existing.count > maxQueueItems {
-                let overflow = existing.prefix(existing.count - maxQueueItems)
-                for dropped in overflow {
-                    cleanupStagedFile(for: dropped, baseDirectory: dir)
+            return coordinateWrite(at: manifestURL) { coordURL in
+                var existing: [SharedImportItem] = []
+                if let data = try? Data(contentsOf: coordURL),
+                   let decoded = try? JSONDecoder().decode([SharedImportItem].self, from: data) {
+                    existing = decoded
                 }
-                existing = Array(existing.suffix(maxQueueItems))
-            }
-            let encoded = try JSONEncoder().encode(existing)
-            try encoded.write(to: manifestURL, options: .atomic)
-            return true
+                existing.append(item)
+                if existing.count > maxQueueItems {
+                    let overflow = existing.prefix(existing.count - maxQueueItems)
+                    for dropped in overflow {
+                        cleanupStagedFile(for: dropped, baseDirectory: dir)
+                    }
+                    existing = Array(existing.suffix(maxQueueItems))
+                }
+                guard let encoded = try? JSONEncoder().encode(existing) else { return false }
+                do {
+                    try encoded.write(to: coordURL, options: .atomic)
+                    return true
+                } catch {
+                    return false
+                }
+            } ?? false
         } catch {
             return false
         }
+    }
+
+    private static func coordinateWrite<T>(at url: URL, _ body: (URL) -> T) -> T? {
+        var coordError: NSError?
+        var result: T?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordError) { coordURL in
+            result = body(coordURL)
+        }
+        if result != nil { return result }
+        return body(url)
     }
 }

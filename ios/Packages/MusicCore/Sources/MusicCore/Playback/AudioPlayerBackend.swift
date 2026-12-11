@@ -41,6 +41,7 @@ public protocol AudioPlayerBackend: AnyObject {
     func load(source: ResolvedMediaSource)
     func load(source: ResolvedMediaSource, cacheKey: String?)
     func preload(source: ResolvedMediaSource, cacheKey: String?)
+    func preload(source: ResolvedMediaSource, cacheKey: String?, enqueueInQueue: Bool)
     func clearPreload()
     func play()
     func pause()
@@ -63,6 +64,9 @@ public extension AudioPlayerBackend {
     }
 
     func preload(source: ResolvedMediaSource, cacheKey: String?) {}
+    func preload(source: ResolvedMediaSource, cacheKey: String?, enqueueInQueue: Bool) {
+        preload(source: source, cacheKey: cacheKey)
+    }
     func clearPreload() {}
     func applyEqualizer(_ settings: EqualizerSettings) {}
     func setTrackReplayGainDB(_ db: Double) {}
@@ -133,6 +137,9 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     }
 
     deinit {
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+        }
         activeLoaderDelegate?.invalidate()
         preloadedEntry?.warmupTask?.cancel()
         preloadedEntry?.loaderDelegate?.invalidate()
@@ -152,17 +159,31 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     }
 
     public func preload(source: ResolvedMediaSource, cacheKey: String?) {
+        preload(source: source, cacheKey: cacheKey, enqueueInQueue: true)
+    }
+
+    public func preload(source: ResolvedMediaSource, cacheKey: String?, enqueueInQueue: Bool) {
         if let existing = preloadedEntry,
            existing.url == source.url,
            existing.headers == source.headers,
            existing.cacheKey == cacheKey,
            existing.item.status != .failed {
+            if enqueueInQueue,
+               let current = activeItem,
+               !player.items().contains(where: { $0 === existing.item }),
+               player.canInsert(existing.item, after: current) {
+                player.insert(existing.item, after: current)
+            } else if !enqueueInQueue,
+                      existing.item !== activeItem,
+                      player.items().contains(where: { $0 === existing.item }) {
+                player.remove(existing.item)
+            }
             return
         }
         clearPreload()
         let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: false)
         built.item.preferredForwardBufferDuration = 10
-        if let current = activeItem, player.canInsert(built.item, after: current) {
+        if enqueueInQueue, let current = activeItem, player.canInsert(built.item, after: current) {
             player.insert(built.item, after: current)
         }
         let asset = built.item.asset
@@ -282,7 +303,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             player.insert(item, after: nil)
         }
 
-        if item.status == .readyToPlay {
+        if item.status == .readyToPlay || item.status == .failed {
             handleObservedStatus(for: item)
         }
     }
@@ -357,8 +378,10 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
         player.defaultRate = desiredPlaybackRate
-        player.play()
-        if abs(desiredPlaybackRate - 1.0) > 0.01 {
+        if player.timeControlStatus != .playing {
+            player.play()
+        }
+        if abs(player.rate - desiredPlaybackRate) > 0.01 && (player.timeControlStatus == .playing || abs(desiredPlaybackRate - 1.0) > 0.01) {
             player.rate = desiredPlaybackRate
         }
     }
@@ -511,7 +534,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
             let secs = cmTime.seconds
             guard secs.isFinite else { return }
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self,
                       self.isCurrentItemReady,
                       self.pendingSeekTime == nil,

@@ -200,7 +200,11 @@ struct RemoteLibraryBrowserView: View {
         defer { isSyncingStars = false }
         do {
             let result = try await env.syncOpenSubsonicStarred(sourceId: sourceId)
-            syncBanner = "红心双向同步完成：拉取 \(result.pulled) 首，推送 \(result.pushed) 首"
+            if result.failed > 0 {
+                syncBanner = "红心同步：拉取 \(result.pulled) 首，推送 \(result.pushed) 首，失败 \(result.failed) 首"
+            } else {
+                syncBanner = "红心双向同步完成：拉取 \(result.pulled) 首，推送 \(result.pushed) 首"
+            }
         } catch {
             errorMessage = "红心同步失败：\(LogRedactor.redact(error.localizedDescription))"
         }
