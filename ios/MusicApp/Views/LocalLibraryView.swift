@@ -9,6 +9,11 @@ struct LocalLibraryView: View {
     @State private var isRefreshing = false
     @State private var feedbackMessage: String?
     @State private var trackForPlaylist: Track?
+    @State private var sortOption: TrackSortOption = .defaultOrder
+    @State private var filterQuery = ""
+    @State private var isSelecting = false
+    @State private var selectedIds: Set<String> = []
+    @State private var showBatchPlaylistSheet = false
 
     var body: some View {
         ZStack {
@@ -21,7 +26,7 @@ struct LocalLibraryView: View {
                         } label: {
                             Label("关联文件夹", systemImage: "folder.badge.plus")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(AppTheme.accentInkForeground)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 11)
                                 .background(AppTheme.accentInk, in: Capsule())
@@ -36,8 +41,8 @@ struct LocalLibraryView: View {
                                 .foregroundStyle(AppTheme.textPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 11)
-                                .background(Color.white.opacity(0.78), in: Capsule())
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.95), lineWidth: 0.8))
+                                .background(AppTheme.surfacePill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
                         }
                         .buttonStyle(TactileScaleButtonStyle())
                     }
@@ -94,32 +99,81 @@ struct LocalLibraryView: View {
                 }
 
                 Section("已导入单曲") {
+                    let displayedSingles = sortOption.apply(to: env.localLibraryManager.singleTracks, query: filterQuery)
+                    let selectedSingles = displayedSingles.filter { selectedIds.contains($0.id) }
                     if env.localLibraryManager.singleTracks.isEmpty {
                         Text("支持 MP3 / M4A / AAC / FLAC / ALAC / WAV / AIFF")
                             .font(.footnote)
                             .foregroundStyle(AppTheme.textSecondary)
                             .listRowBackground(AppTheme.surfaceRow)
+                    } else if displayedSingles.isEmpty {
+                        Text("无匹配单曲")
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .listRowBackground(AppTheme.surfaceRow)
                     } else {
-                        Button {
-                            env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: 0)
-                        } label: {
-                            Label("播放全部单曲（\(env.localLibraryManager.singleTracks.count) 首）", systemImage: "play.fill")
-                                .foregroundStyle(AppTheme.accentSecondary)
-                        }
-                        .listRowBackground(AppTheme.surfaceRow)
-                        ForEach(env.localLibraryManager.singleTracks, id: \.id) { track in
+                        if isSelecting {
+                            HStack(spacing: 10) {
+                                Button(selectedIds.count == displayedSingles.count ? "取消全选" : "全选") {
+                                    if selectedIds.count == displayedSingles.count {
+                                        selectedIds.removeAll()
+                                    } else {
+                                        selectedIds = Set(displayedSingles.map(\.id))
+                                    }
+                                }
+                                .font(.caption.weight(.semibold))
+                                Spacer()
+                                Button("加入歌单") {
+                                    showBatchPlaylistSheet = true
+                                }
+                                .font(.caption.weight(.semibold))
+                                .disabled(selectedSingles.isEmpty)
+                                Button("移除", role: .destructive) {
+                                    for id in selectedIds {
+                                        try? env.localLibraryManager.removeTrack(id: id)
+                                    }
+                                    selectedIds.removeAll()
+                                    isSelecting = false
+                                }
+                                .font(.caption.weight(.semibold))
+                                .disabled(selectedIds.isEmpty)
+                            }
+                            .listRowBackground(AppTheme.surfaceRowActive)
+                        } else {
                             Button {
-                                if let idx = env.localLibraryManager.singleTracks.firstIndex(where: { $0.id == track.id }) {
-                                    env.playerService.play(tracks: env.localLibraryManager.singleTracks, startIndex: idx)
+                                env.playerService.play(tracks: displayedSingles, startIndex: 0)
+                            } label: {
+                                Label("播放全部单曲（\(displayedSingles.count) 首）", systemImage: "play.fill")
+                                    .foregroundStyle(AppTheme.accentSecondary)
+                            }
+                            .listRowBackground(AppTheme.surfaceRow)
+                        }
+
+                        ForEach(displayedSingles, id: \.id) { track in
+                            Button {
+                                if isSelecting {
+                                    if selectedIds.contains(track.id) {
+                                        selectedIds.remove(track.id)
+                                    } else {
+                                        selectedIds.insert(track.id)
+                                    }
+                                } else if let idx = displayedSingles.firstIndex(where: { $0.id == track.id }) {
+                                    env.playerService.play(tracks: displayedSingles, startIndex: idx)
                                 } else {
                                     env.playerService.play(tracks: [track], startIndex: 0)
                                 }
                             } label: {
-                                TrackRowContent(
-                                    track: track,
-                                    isPlaying: env.playerService.currentTrack?.id == track.id
-                                        && env.playerService.currentTrack?.sourceId == track.sourceId
-                                )
+                                HStack(spacing: 10) {
+                                    if isSelecting {
+                                        Image(systemName: selectedIds.contains(track.id) ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(selectedIds.contains(track.id) ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                                    }
+                                    TrackRowContent(
+                                        track: track,
+                                        isPlaying: env.playerService.currentTrack?.id == track.id
+                                            && env.playerService.currentTrack?.sourceId == track.sourceId
+                                    )
+                                }
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(AppTheme.surfaceRow)
@@ -153,8 +207,32 @@ struct LocalLibraryView: View {
             .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
         .navigationTitle("本地音乐")
+        .searchable(text: $filterQuery, prompt: "筛选本地单曲")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    ForEach(TrackSortOption.allCases) { option in
+                        Button {
+                            sortOption = option
+                        } label: {
+                            if sortOption == option {
+                                Label(option.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(option.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                }
+
+                if !env.localLibraryManager.singleTracks.isEmpty {
+                    Button(isSelecting ? "完成" : "管理") {
+                        isSelecting.toggle()
+                        if !isSelecting { selectedIds.removeAll() }
+                    }
+                }
+
                 Button {
                     Task {
                         isRefreshing = true
@@ -214,6 +292,13 @@ struct LocalLibraryView: View {
         }
         .sheet(item: $trackForPlaylist) { track in
             AddToPlaylistSheet(track: track)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showBatchPlaylistSheet) {
+            let batch = sortOption.apply(to: env.localLibraryManager.singleTracks, query: filterQuery)
+                .filter { selectedIds.contains($0.id) }
+            BatchAddToPlaylistSheet(tracks: batch)
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }

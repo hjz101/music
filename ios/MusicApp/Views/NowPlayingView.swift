@@ -8,6 +8,7 @@ struct NowPlayingView: View {
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showSleepTimer = false
+    @State private var showEqualizer = false
     @State private var lyricOffsetSeconds: Double = 0
     @State private var isScrubbing = false
     @State private var scrubValue: TimeInterval = 0
@@ -73,6 +74,19 @@ struct NowPlayingView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("定时关闭")
+
+                        Button {
+                            showEqualizer = true
+                        } label: {
+                            Image(systemName: "slider.vertical.3")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(env.equalizerSettings.isEffectivelyActive ? AppTheme.accentPrimary : AppTheme.textSecondary)
+                                .frame(width: 36, height: 36)
+                                .background(AppTheme.surfacePill, in: Circle())
+                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("均衡器")
 
                         AirPlayRoutePickerView(tintColor: UIColor(AppTheme.textSecondary))
                             .frame(width: 36, height: 36)
@@ -333,6 +347,11 @@ struct NowPlayingView: View {
         }
         .sheet(isPresented: $showSleepTimer) {
             SleepTimerSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showEqualizer) {
+            EqualizerSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }

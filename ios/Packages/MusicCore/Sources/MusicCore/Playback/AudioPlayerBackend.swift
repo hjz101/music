@@ -28,12 +28,15 @@ public protocol AudioPlayerBackend: AnyObject {
     func pause()
     func seek(to time: TimeInterval)
     func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float)
+    func applyEqualizer(_ settings: EqualizerSettings)
 }
 
 public extension AudioPlayerBackend {
     func load(source: ResolvedMediaSource, cacheKey: String?) {
         load(source: source)
     }
+
+    func applyEqualizer(_ settings: EqualizerSettings) {}
 }
 
 @MainActor
@@ -46,6 +49,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     private let player = AVPlayer()
     private let streamCacheManager: StreamCacheManager?
+    private let equalizerController = EqualizerTapController()
+    private var equalizerAttachTask: Task<Void, Never>?
     private let resourceLoaderQueue = DispatchQueue(label: "com.hjz101.music.streamcache.loader")
     private var activeLoaderDelegate: CachingResourceLoaderDelegate?
     private var timeObserver: Any?
@@ -75,6 +80,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     public func load(source: ResolvedMediaSource, cacheKey: String?) {
         cleanupItemObservers()
+        equalizerAttachTask?.cancel()
+        equalizerAttachTask = nil
         activeLoaderDelegate = nil
         isCurrentItemReady = false
         pendingSeekTime = nil
@@ -124,6 +131,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
                         let cmTime = CMTime(seconds: max(0, target), preferredTimescale: 600)
                         self.player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
                     }
+                    self.syncEqualizerMixIfNeeded(for: observedItem)
                 case .failed:
                     let msg = observedItem.error?.localizedDescription ?? "音频加载失败"
                     self.onPlaybackFailed?(LogRedactor.redact(msg))
@@ -178,6 +186,39 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         }
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    public func applyEqualizer(_ settings: EqualizerSettings) {
+        equalizerController.update(settings: settings)
+        guard let item = player.currentItem else { return }
+        if !settings.isEffectivelyActive {
+            equalizerAttachTask?.cancel()
+            equalizerAttachTask = nil
+            item.audioMix = nil
+        } else if isCurrentItemReady {
+            syncEqualizerMixIfNeeded(for: item)
+        }
+    }
+
+    private func syncEqualizerMixIfNeeded(for item: AVPlayerItem) {
+        let current = equalizerController.currentSettings()
+        guard current.isEffectivelyActive else {
+            item.audioMix = nil
+            return
+        }
+        guard item.audioMix == nil else { return }
+        equalizerAttachTask?.cancel()
+        let controller = equalizerController
+        equalizerAttachTask = Task { @MainActor [weak self, weak item] in
+            guard let item else { return }
+            let mix = await controller.makeAudioMix(for: item.asset)
+            guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
+            if self.equalizerController.currentSettings().isEffectivelyActive {
+                item.audioMix = mix
+            } else {
+                item.audioMix = nil
+            }
+        }
     }
 
     public func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float) {

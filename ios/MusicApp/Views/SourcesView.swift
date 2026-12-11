@@ -14,6 +14,7 @@ struct SourcesView: View {
     @State private var importFeedback: String?
     @State private var selectedPluginForConfig: InstalledPluginRecord?
     @State private var showAddRemoteSource = false
+    @State private var showEqualizer = false
     @State private var cacheUsageBytes: Int64 = 0
     @State private var cacheCapMB: Int = 1024
     @State private var healthById: [String: SourceHealthResult] = [:]
@@ -253,6 +254,11 @@ struct SourcesView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+            .sheet(isPresented: $showEqualizer) {
+                EqualizerSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
             .onAppear {
                 cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
                 cacheCapMB = max(500, Int(env.streamCacheManager.maxBytes / (1024 * 1024)))
@@ -379,6 +385,33 @@ struct SourcesView: View {
             }
             .padding(14)
             .glassCard(cornerRadius: 20)
+
+            Button {
+                showEqualizer = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "slider.vertical.3")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.primaryGradient)
+                        .frame(width: 34, height: 34)
+                        .background(AppTheme.surfaceSubtle, in: Circle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("均衡器（5 段 EQ）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text(env.equalizerSettings.isEffectivelyActive ? "已启用 · \(env.equalizerSettings.preset.displayName)" : "直通（已关闭）")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .padding(14)
+                .glassCard(cornerRadius: 20)
+            }
+            .buttonStyle(.plain)
         }
     }
 

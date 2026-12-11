@@ -81,6 +81,9 @@ public final class AudioPlayerService {
     public var preferredQuality: AudioQuality = .flac {
         didSet { persistSnapshot() }
     }
+    public var equalizerSettings: EqualizerSettings = EqualizerSettings() {
+        didSet { backend.applyEqualizer(equalizerSettings) }
+    }
     public private(set) var activeQuality: AudioQuality?
     public private(set) var activeResolverId: String?
     public private(set) var lyrics: LyricDocument?

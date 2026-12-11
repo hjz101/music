@@ -137,6 +137,38 @@ public final class LibraryStore {
         }
     }
 
+    public func addTracks(_ tracks: [Track], toPlaylist playlistId: String) {
+        guard !tracks.isEmpty, let record = findPlaylist(id: playlistId) else { return }
+        var list = record.decodedTracks()
+        var existing = Set(list.map(Self.trackKey))
+        var mutated = false
+        for track in tracks {
+            let key = Self.trackKey(track)
+            if existing.insert(key).inserted {
+                list.append(track.sanitizedForPersistence())
+                mutated = true
+            }
+        }
+        if mutated, let data = try? JSONEncoder().encode(list) {
+            record.tracksJSON = data
+            record.updatedAt = Date()
+            try? modelContext.save()
+            reload()
+        }
+    }
+
+    public func removeTracks(keys: Set<String>, fromPlaylist playlistId: String) {
+        guard !keys.isEmpty, let record = findPlaylist(id: playlistId) else { return }
+        var list = record.decodedTracks()
+        let before = list.count
+        list.removeAll { keys.contains(Self.trackKey($0)) }
+        guard list.count != before, let data = try? JSONEncoder().encode(list) else { return }
+        record.tracksJSON = data
+        record.updatedAt = Date()
+        try? modelContext.save()
+        reload()
+    }
+
     public func savePlaybackSnapshot(_ snapshot: PlaybackSnapshot) {
         let sanitizedSnapshot = PlaybackSnapshot(
             queue: snapshot.queue.map { $0.sanitizedForPersistence() },

@@ -697,19 +697,32 @@ private struct CollectionTracksView: View {
     let tracks: [Track]
     let kind: CollectionKind
 
+    @State private var sortOption: TrackSortOption = .defaultOrder
+    @State private var filterQuery = ""
+    @State private var isSelecting = false
+    @State private var selectedKeys: Set<String> = []
+    @State private var showBatchPlaylistSheet = false
+
+    private func trackKey(_ track: Track) -> String {
+        "\(track.sourceId)::\(track.id)"
+    }
+
     var body: some View {
+        let displayedTracks = sortOption.apply(to: tracks, query: filterQuery)
+        let selectedTracks = displayedTracks.filter { selectedKeys.contains(trackKey($0)) }
+
         ZStack {
             PastelMeshBackground(artworkURL: tracks.first?.artworkURL, artworkOpacity: 0.22)
 
             List {
-                if !tracks.isEmpty {
+                if !displayedTracks.isEmpty && !isSelecting {
                     Section {
                         Button {
-                            env.playerService.play(tracks: tracks, startIndex: 0)
+                            env.playerService.play(tracks: displayedTracks, startIndex: 0)
                         } label: {
                             HStack {
                                 Image(systemName: "play.fill")
-                                Text("播放全部（\(tracks.count) 首）")
+                                Text("播放全部（\(displayedTracks.count) 首）")
                                     .font(.subheadline.weight(.semibold))
                             }
                             .foregroundStyle(AppTheme.accentInkForeground)
@@ -723,38 +736,95 @@ private struct CollectionTracksView: View {
                     }
                 }
 
-                if tracks.isEmpty {
+                if isSelecting && !displayedTracks.isEmpty {
+                    Section {
+                        HStack(spacing: 10) {
+                            Button(selectedKeys.count == displayedTracks.count ? "取消全选" : "全选") {
+                                if selectedKeys.count == displayedTracks.count {
+                                    selectedKeys.removeAll()
+                                } else {
+                                    selectedKeys = Set(displayedTracks.map(trackKey))
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+
+                            Spacer()
+
+                            Button("加入歌单") {
+                                showBatchPlaylistSheet = true
+                            }
+                            .font(.caption.weight(.semibold))
+                            .disabled(selectedTracks.isEmpty)
+
+                            if kind != .downloads {
+                                Button("下载") {
+                                    for track in selectedTracks where track.sourceKind != .local {
+                                        env.downloadManager.enqueue(
+                                            track: track,
+                                            preferredQuality: env.playerService.preferredQuality
+                                        )
+                                    }
+                                    isSelecting = false
+                                    selectedKeys.removeAll()
+                                }
+                                .font(.caption.weight(.semibold))
+                                .disabled(selectedTracks.allSatisfy { $0.sourceKind == .local })
+                            }
+
+                            Button(swipeActionTitle, role: .destructive) {
+                                for track in selectedTracks {
+                                    removeSingle(track)
+                                }
+                                selectedKeys.removeAll()
+                                isSelecting = false
+                            }
+                            .font(.caption.weight(.semibold))
+                            .disabled(selectedTracks.isEmpty)
+                        }
+                        .listRowBackground(AppTheme.surfaceRowActive)
+                    }
+                }
+
+                if displayedTracks.isEmpty {
                     ContentUnavailableView(
-                        emptyTitle,
+                        tracks.isEmpty ? emptyTitle : "无匹配歌曲",
                         systemImage: emptyIcon,
-                        description: Text(emptyDescription)
+                        description: Text(tracks.isEmpty ? emptyDescription : "请尝试调整筛选关键词")
                     )
                     .listRowBackground(Color.clear)
                 } else {
                     Section {
-                        ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                        ForEach(Array(displayedTracks.enumerated()), id: \.offset) { idx, track in
+                            let key = trackKey(track)
                             Button {
-                                env.playerService.play(tracks: tracks, startIndex: idx)
+                                if isSelecting {
+                                    if selectedKeys.contains(key) {
+                                        selectedKeys.remove(key)
+                                    } else {
+                                        selectedKeys.insert(key)
+                                    }
+                                } else {
+                                    env.playerService.play(tracks: displayedTracks, startIndex: idx)
+                                }
                             } label: {
-                                TrackRowContent(
-                                    track: track,
-                                    isPlaying: env.playerService.currentTrack?.id == track.id
-                                        && env.playerService.currentTrack?.sourceId == track.sourceId,
-                                    isDownloaded: env.downloadManager.isDownloaded(track)
-                                )
+                                HStack(spacing: 10) {
+                                    if isSelecting {
+                                        Image(systemName: selectedKeys.contains(key) ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(selectedKeys.contains(key) ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                                    }
+                                    TrackRowContent(
+                                        track: track,
+                                        isPlaying: env.playerService.currentTrack?.id == track.id
+                                            && env.playerService.currentTrack?.sourceId == track.sourceId,
+                                        isDownloaded: env.downloadManager.isDownloaded(track)
+                                    )
+                                }
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(AppTheme.surfaceRow)
                             .swipeActions {
                                 Button(swipeActionTitle, role: .destructive) {
-                                    switch kind {
-                                    case .favorites:
-                                        env.libraryStore.toggleFavorite(track)
-                                    case .downloads:
-                                        try? env.downloadManager.deleteDownload(trackKey: DownloadManager.trackKey(track))
-                                    case .history:
-                                        env.libraryStore.removeFromPlayHistory(track)
-                                    }
+                                    removeSingle(track)
                                 }
                             }
                         }
@@ -766,14 +836,56 @@ private struct CollectionTracksView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
+        .searchable(text: $filterQuery, prompt: "筛选歌名、歌手或专辑")
         .toolbar {
-            if kind == .history && !tracks.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    ForEach(TrackSortOption.allCases) { option in
+                        Button {
+                            sortOption = option
+                        } label: {
+                            if sortOption == option {
+                                Label(option.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(option.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                }
+
+                if !tracks.isEmpty {
+                    Button(isSelecting ? "完成" : "管理") {
+                        isSelecting.toggle()
+                        if !isSelecting { selectedKeys.removeAll() }
+                    }
+                }
+
+                if kind == .history && !tracks.isEmpty && !isSelecting {
                     Button("清空", role: .destructive) {
                         env.libraryStore.clearPlayHistory()
                     }
                 }
             }
+        }
+        .sheet(isPresented: $showBatchPlaylistSheet) {
+            BatchAddToPlaylistSheet(tracks: selectedTracks)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+    }
+
+    private func removeSingle(_ track: Track) {
+        switch kind {
+        case .favorites:
+            if env.libraryStore.isFavorite(track) {
+                env.libraryStore.toggleFavorite(track)
+            }
+        case .downloads:
+            try? env.downloadManager.deleteDownload(trackKey: DownloadManager.trackKey(track))
+        case .history:
+            env.libraryStore.removeFromPlayHistory(track)
         }
     }
 

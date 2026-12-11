@@ -17,9 +17,18 @@ final class AppEnvironment {
 
     static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
     static let appearanceModeKey = "com.hjz101.music.appearanceMode"
+    static let equalizerSettingsKey = "com.hjz101.music.equalizerSettings"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
+        }
+    }
+    var equalizerSettings: EqualizerSettings {
+        didSet {
+            if let data = try? JSONEncoder().encode(equalizerSettings) {
+                UserDefaults.standard.set(data, forKey: Self.equalizerSettingsKey)
+            }
+            playerService.equalizerSettings = equalizerSettings
         }
     }
     private var hasBootstrapped = false
@@ -97,6 +106,12 @@ final class AppEnvironment {
 
         let savedModeRaw = UserDefaults.standard.string(forKey: Self.appearanceModeKey) ?? AppAppearanceMode.light.rawValue
         self.appearanceMode = AppAppearanceMode(rawValue: savedModeRaw) ?? .light
+        if let eqData = UserDefaults.standard.data(forKey: Self.equalizerSettingsKey),
+           let decodedEQ = try? JSONDecoder().decode(EqualizerSettings.self, from: eqData) {
+            self.equalizerSettings = decodedEQ
+        } else {
+            self.equalizerSettings = EqualizerSettings()
+        }
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -132,6 +147,7 @@ final class AppEnvironment {
                 libStore.recordPlay(track)
             }
         )
+        self.playerService.equalizerSettings = self.equalizerSettings
     }
 
     func bootstrapIfNeeded() async {
