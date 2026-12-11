@@ -54,6 +54,29 @@
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.hjz101.music.shortcut.search</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>搜索音乐</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>全网聚合与本地曲库</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>magnifyingglass</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.hjz101.music.shortcut.driving</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>驾驶模式</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>高对比大触控防息屏</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>car.fill</string>
+		</dict>
+	</array>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

@@ -5,6 +5,7 @@ import SwiftUI
 
 @main
 struct MusicApp: App {
+    @UIApplicationDelegateAdaptor(MusicAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var env = AppEnvironment.shared
 
@@ -41,10 +42,12 @@ struct MusicApp: App {
                         env.handleScenePhaseChanged(isForegroundActive: false, isBackground: false)
                         env.libraryStore.savePlaybackSnapshot(env.playerService.makeSnapshot())
                         env.liveActivityCoordinator.sync(from: env.playerService, force: true)
+                        env.refreshHomeQuickActions()
                     case .background:
                         env.handleScenePhaseChanged(isForegroundActive: false, isBackground: true)
                         env.libraryStore.savePlaybackSnapshot(env.playerService.makeSnapshot())
                         env.liveActivityCoordinator.sync(from: env.playerService, force: true)
+                        env.refreshHomeQuickActions()
                     @unknown default:
                         break
                     }

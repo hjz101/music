@@ -1,0 +1,74 @@
+import MusicCore
+import UIKit
+
+@MainActor
+final class QuickActionRouter {
+    static let shared = QuickActionRouter()
+
+    private var pendingAction: HomeQuickAction?
+    private var isBootstrapped = false
+
+    private init() {}
+
+    func enqueue(_ shortcutItem: UIApplicationShortcutItem) -> Bool {
+        guard let action = HomeQuickAction(rawValue: shortcutItem.type) else {
+            return false
+        }
+        if isBootstrapped {
+            Task { @MainActor in
+                await AppEnvironment.shared.handleQuickAction(action)
+            }
+        } else {
+            pendingAction = action
+        }
+        return true
+    }
+
+    func markReadyAndDrain() {
+        isBootstrapped = true
+        guard let action = pendingAction else { return }
+        pendingAction = nil
+        Task { @MainActor in
+            await AppEnvironment.shared.handleQuickAction(action)
+        }
+    }
+}
+
+final class MusicAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        if let shortcutItem = options.shortcutItem {
+            _ = QuickActionRouter.shared.enqueue(shortcutItem)
+        }
+        let config = UISceneConfiguration(
+            name: connectingSceneSession.configuration.name,
+            sessionRole: connectingSceneSession.role
+        )
+        config.delegateClass = MusicSceneDelegate.self
+        return config
+    }
+}
+
+final class MusicSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        if let shortcutItem = connectionOptions.shortcutItem {
+            _ = QuickActionRouter.shared.enqueue(shortcutItem)
+        }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let handled = QuickActionRouter.shared.enqueue(shortcutItem)
+        completionHandler(handled)
+    }
+}

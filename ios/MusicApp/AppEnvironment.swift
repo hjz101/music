@@ -94,6 +94,7 @@ final class AppEnvironment {
     }
     private var screenAwakePolicy: ScreenAwakePolicy
     private var lastShakeSkipAt: Date = .distantPast
+    private var lastQuickActionsFingerprint: String?
     private var bootstrapTask: Task<Void, Never>?
     private let dataSaverBox: DataSaverBox
     var isSceneActive: Bool = false
@@ -277,6 +278,7 @@ final class AppEnvironment {
         self.playerService.onNowPlayingPresentationChanged = { [weak self] in
             guard let self else { return }
             self.liveActivityCoordinator.sync(from: self.playerService)
+            self.refreshHomeQuickActions()
         }
         self.playerService.isTrackFavoriteProvider = { [weak libStore] track in
             libStore?.isFavorite(track) ?? false
@@ -286,6 +288,7 @@ final class AppEnvironment {
         }
         libStore.onFavoritesChanged = { [weak self] in
             self?.playerService.refreshFavoriteCommandState()
+            self?.refreshHomeQuickActions()
         }
         libStore.onLibraryChanged = { [weak self] in
             self?.scheduleSpotlightReindex()
@@ -466,6 +469,68 @@ final class AppEnvironment {
         }
     }
 
+    func refreshHomeQuickActions(force: Bool = false) {
+        let track = playerService.currentTrack
+        let isPlaying = playerService.status == .playing
+        let favCount = libraryStore.favorites.count
+        let fingerprint = "\(track?.id ?? "")|\(track?.title ?? "")|\(track?.artist ?? "")|\(isPlaying)|\(favCount)"
+        guard force || fingerprint != lastQuickActionsFingerprint else { return }
+        lastQuickActionsFingerprint = fingerprint
+
+        let descriptors = HomeQuickActionBuilder.buildDynamicDescriptors(
+            currentTrackTitle: track?.title,
+            currentTrackArtist: track?.artist,
+            isPlaying: isPlaying,
+            favoritesCount: favCount
+        )
+        UIApplication.shared.shortcutItems = descriptors.map { item in
+            UIApplicationShortcutItem(
+                type: item.action.rawValue,
+                localizedTitle: item.title,
+                localizedSubtitle: item.subtitle,
+                icon: UIApplicationShortcutIcon(systemImageName: item.systemImageName)
+            )
+        }
+    }
+
+    func handleQuickAction(_ action: HomeQuickAction) async {
+        await bootstrapIfNeeded()
+        switch action {
+        case .resumePlayback:
+            if playerService.currentTrack == nil {
+                let pool = !libraryStore.favorites.isEmpty ? libraryStore.favorites : localLibraryManager.allTracks
+                if !pool.isEmpty {
+                    playerService.play(tracks: pool, startIndex: 0)
+                    showDrivingMode = false
+                    showNowPlaying = true
+                } else {
+                    selectedTab = 0
+                }
+            } else {
+                playerService.togglePlayPause()
+                showDrivingMode = false
+                showNowPlaying = true
+            }
+        case .search:
+            openSearchTab()
+        case .drivingMode:
+            openDrivingMode()
+        case .shuffleFavorites:
+            let pool = !libraryStore.favorites.isEmpty ? libraryStore.favorites : localLibraryManager.allTracks
+            if !pool.isEmpty {
+                playerService.playMode = .shuffle
+                let startIndex = Int.random(in: 0..<pool.count)
+                playerService.play(tracks: pool, startIndex: startIndex)
+                showDrivingMode = false
+                showNowPlaying = true
+            } else {
+                selectedTab = 0
+            }
+        }
+        liveActivityCoordinator.sync(from: playerService, force: true)
+        refreshHomeQuickActions()
+    }
+
     func bootstrapIfNeeded() async {
         if let existing = bootstrapTask {
             await existing.value
@@ -478,8 +543,10 @@ final class AppEnvironment {
                 playerService.restore(snapshot: snapshot)
             }
             scheduleSpotlightReindex()
+            refreshHomeQuickActions(force: true)
         }
         bootstrapTask = task
         await task.value
+        QuickActionRouter.shared.markReadyAndDrain()
     }
 }
