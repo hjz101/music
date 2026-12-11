@@ -57,7 +57,9 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
             if capNames.contains("getLyric") { caps.insert(.lyric) }
             if capNames.contains("importMusicSheet") { caps.insert(.importSheet) }
             if capNames.contains("getMusicSheetInfo") { caps.insert(.sheetDetail) }
-            if capNames.contains("getTopLists") { caps.insert(.topList) }
+            if capNames.contains("getTopLists") && capNames.contains("getTopListDetail") {
+                caps.insert(.topList)
+            }
             if capNames.contains("getRecommendSheetsByTag") { caps.insert(.recommendSheets) }
         }
 
@@ -208,13 +210,22 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
         return str
     }
 
+    private func validatedHTTPURL(from raw: String?) -> URL? {
+        guard let raw, let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            return nil
+        }
+        return url
+    }
+
     private func parseTrack(from value: JSONValue) -> Track? {
         guard case .object(let raw) = value else { return nil }
         let id = nonEmpty(raw["id"]) ?? nonEmpty(raw["songmid"]) ?? nonEmpty(raw["hash"]) ?? UUID().uuidString
         let title = nonEmpty(raw["title"]) ?? nonEmpty(raw["name"]) ?? "未知曲目"
         let artist = nonEmpty(raw["artist"]) ?? nonEmpty(raw["singer"]) ?? "未知歌手"
         let album = nonEmpty(raw["album"])
-        let artwork = nonEmpty(raw["artwork"]).flatMap(URL.init(string:))
+        let artwork = validatedHTTPURL(from: nonEmpty(raw["artwork"]))
         let duration = raw["duration"]?.doubleValue
         let rawPlatform = nonEmpty(raw["platform"]) ?? metadata.platformName ?? metadata.name
         return Track(
@@ -236,7 +247,7 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
         guard let id = nonEmpty(raw["id"]) else { return nil }
         let title = nonEmpty(raw["title"]) ?? nonEmpty(raw["name"]) ?? "未知歌单"
         let artist = nonEmpty(raw["artist"]) ?? nonEmpty(raw["author"])
-        let artwork = (nonEmpty(raw["artwork"]) ?? nonEmpty(raw["coverImg"])).flatMap(URL.init(string:))
+        let artwork = validatedHTTPURL(from: nonEmpty(raw["artwork"]) ?? nonEmpty(raw["coverImg"]))
         let playCount = raw["playCount"]?.doubleValue.map(Int.init)
         let worksNum = raw["worksNum"]?.doubleValue.map(Int.init)
         let desc = nonEmpty(raw["description"])
@@ -402,7 +413,7 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
             isEnd = true
         }
         var tracks: [Track] = []
-        if case .array(let listItems) = dict["musicList"] ?? dict["data"] {
+        if case .array(let listItems) = dict["musicList"] ?? dict["tracks"] ?? dict["data"] {
             tracks = listItems.compactMap { parseTrack(from: $0) }
         }
         return PlaylistDetailPage(playlist: nil, tracks: tracks, isEnd: isEnd)
@@ -444,7 +455,7 @@ public final class MusicFreePluginAdapter: MusicSourceProvider, @unchecked Senda
         guard !rawId.isEmpty, !title.isEmpty else { return nil }
         let desc = dict["description"]?.stringValue
         let artStr = dict["coverImg"]?.stringValue ?? dict["artwork"]?.stringValue ?? dict["pic"]?.stringValue
-        let artURL = artStr.flatMap(URL.init(string:))
+        let artURL = validatedHTTPURL(from: artStr)
         return TopListSummary(
             id: rawId,
             sourceId: sourceId,

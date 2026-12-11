@@ -136,10 +136,20 @@ struct LyricsView: View {
                                 proxy.scrollTo(document.lines[newIndex].id, anchor: .center)
                             }
                         }
+                        .onChange(of: isFiltering) { _, filteringNow in
+                            guard !filteringNow, document.isSynced, let activeIndex, document.lines.indices.contains(activeIndex) else { return }
+                            DispatchQueue.main.async {
+                                proxy.scrollTo(document.lines[activeIndex].id, anchor: .center)
+                            }
+                        }
                     }
                 }
 
                 lyricControlsBar(showOffset: document.isSynced, canShare: track != nil)
+                    .onChange(of: track.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
+                        searchQuery = ""
+                        showSearchBar = false
+                    }
                     .sheet(isPresented: $showShareCard) {
                         if let track {
                             LyricShareCardView(

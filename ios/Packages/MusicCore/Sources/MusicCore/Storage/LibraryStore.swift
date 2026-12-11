@@ -109,6 +109,7 @@ public final class LibraryStore {
     public private(set) var favorites: [Track] = []
     public private(set) var playlists: [UserPlaylistRecord] = []
     public private(set) var playHistory: [Track] = []
+    public private(set) var historyRevision: UInt64 = 0
 
     private let modelContext: ModelContext
     private var favoriteKeys: Set<String> = []
@@ -372,6 +373,7 @@ public final class LibraryStore {
             }
         }
         try? modelContext.save()
+        historyRevision &+= 1
         reload()
     }
 
@@ -384,6 +386,7 @@ public final class LibraryStore {
         if let existing = (try? modelContext.fetch(descriptor))?.first {
             modelContext.delete(existing)
             try? modelContext.save()
+            historyRevision &+= 1
             reload()
         }
     }
@@ -396,6 +399,7 @@ public final class LibraryStore {
                 modelContext.delete(item)
             }
             try? modelContext.save()
+            historyRevision &+= 1
             reload()
         }
     }
@@ -507,7 +511,7 @@ public final class LibraryStore {
             .prefix(30)
             .compactMap { $0.decodedTrack() }
 
-        let losslessExts: Set<String> = ["flac", "alac", "wav", "aiff", "aif"]
+        let losslessExts: Set<String> = ["flac", "alac", "wav", "aiff", "aif", "ape", "dsf", "dff"]
         var seenLossless: Set<String> = []
         var losslessTracks: [Track] = []
         for rec in downloadedRecords where rec.quality >= .flac {
@@ -516,8 +520,15 @@ public final class LibraryStore {
             }
         }
         for track in localTracks {
-            let relPath = (track.rawPayload?["relativePath"]?.stringValue ?? track.title).lowercased()
-            let ext = URL(fileURLWithPath: relPath).pathExtension.lowercased()
+            let ext: String
+            if let rawExt = track.rawPayload?["fileExtension"]?.stringValue, !rawExt.isEmpty {
+                ext = rawExt.lowercased()
+            } else {
+                let pathCandidate = track.rawPayload?["relativePath"]?.stringValue
+                    ?? track.rawPayload?["fileName"]?.stringValue
+                    ?? track.title
+                ext = URL(fileURLWithPath: pathCandidate).pathExtension.lowercased()
+            }
             let isLosslessFile = losslessExts.contains(ext)
             if isLosslessFile && seenLossless.insert(Self.trackKey(track)).inserted {
                 losslessTracks.append(track)

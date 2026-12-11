@@ -67,6 +67,13 @@ private struct MusicNowPlayingWidgetView: View {
 
     private var snap: SharedNowPlayingSnapshot { entry.snapshot }
 
+    private var subtitleText: String {
+        if !snap.hasTrack && !SharedWidgetStore.isAppGroupAvailable {
+            return "需 App Group 签名同步状态"
+        }
+        return snap.artist
+    }
+
     private var primaryText: Color {
         colorScheme == .dark ? .white : Color(red: 0.11, green: 0.13, blue: 0.22)
     }
@@ -137,7 +144,7 @@ private struct MusicNowPlayingWidgetView: View {
                     .font(.subheadline.bold())
                     .foregroundStyle(primaryText)
                     .lineLimit(2)
-                Text(snap.artist)
+                Text(subtitleText)
                     .font(.caption2)
                     .foregroundStyle(secondaryText)
                     .lineLimit(1)
@@ -174,7 +181,7 @@ private struct MusicNowPlayingWidgetView: View {
                         .font(.headline.bold())
                         .foregroundStyle(primaryText)
                         .lineLimit(1)
-                    Text(snap.artist)
+                    Text(subtitleText)
                         .font(.subheadline)
                         .foregroundStyle(secondaryText)
                         .lineLimit(1)
@@ -289,6 +296,7 @@ struct MusicLiveActivityWidget: Widget {
             }
             .padding(14)
             .activityBackgroundTint(Color(.systemBackground).opacity(0.86))
+            .widgetURL(WidgetDeepLink.url(for: .open))
         } dynamicIsland: { context in
             let state = context.state
             return DynamicIsland {

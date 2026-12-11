@@ -502,10 +502,11 @@ public final class LocalLibraryManager {
         var seenPaths: Set<String> = []
         var removedMissing = 0
         var removedDuplicates = 0
+        var refreshedBookmarks = false
         var artworkToClean: [String] = []
 
         for record in records {
-            guard let resolved = try? Self.resolveBookmark(record.bookmarkData) else {
+            guard var resolved = try? Self.resolveBookmark(record.bookmarkData) else {
                 modelContext.delete(record)
                 if let art = record.artworkFileName { artworkToClean.append(art) }
                 removedMissing += 1
@@ -514,12 +515,20 @@ public final class LocalLibraryManager {
             let didStart = resolved.url.startAccessingSecurityScopedResource()
             defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
 
+            resolved.url.removeAllCachedResourceValues()
+            let promisedReachable = (try? resolved.url.checkPromisedItemIsReachable()) ?? false
             let isEvictedICloud = ubiquitousChecker.isEvictedICloudItem(url: resolved.url)
-            if !isEvictedICloud && !FileManager.default.fileExists(atPath: resolved.url.path) {
+            let existsLocally = FileManager.default.fileExists(atPath: resolved.url.path)
+            if !promisedReachable && !isEvictedICloud && !existsLocally {
                 modelContext.delete(record)
                 if let art = record.artworkFileName { artworkToClean.append(art) }
                 removedMissing += 1
                 continue
+            }
+
+            if resolved.isStale, let fresh = try? Self.makeBookmark(for: resolved.url) {
+                record.bookmarkData = fresh
+                refreshedBookmarks = true
             }
 
             let canonicalPath = resolved.url.standardizedFileURL.resolvingSymlinksInPath().path
@@ -530,13 +539,14 @@ public final class LocalLibraryManager {
             }
         }
 
-        if removedMissing > 0 || removedDuplicates > 0 {
+        if removedMissing > 0 || removedDuplicates > 0 || refreshedBookmarks {
             if (try? modelContext.save()) != nil {
                 for art in artworkToClean {
                     try? FileManager.default.removeItem(at: artworkDirectory.appendingPathComponent(art))
                 }
                 reloadRecords()
             } else {
+                modelContext.rollback()
                 return LocalAuditResult(removedMissing: 0, removedDuplicates: 0)
             }
         }
@@ -646,6 +656,15 @@ public final class LocalLibraryManager {
 
     private func makeTrack(from record: LocalTrackRecord) -> Track {
         let artURL: URL? = record.artworkFileName.map { artworkDirectory.appendingPathComponent($0) }
+        var payload: [String: JSONValue] = ["localKind": .string("single")]
+        if let fileName = URL.resourceValues(forKeys: [.nameKey], fromBookmarkData: record.bookmarkData)?.name,
+           !fileName.isEmpty {
+            payload["fileName"] = .string(fileName)
+            let ext = URL(fileURLWithPath: fileName).pathExtension.lowercased()
+            if !ext.isEmpty {
+                payload["fileExtension"] = .string(ext)
+            }
+        }
         return Track(
             id: record.trackId,
             sourceId: "local.single",
@@ -656,7 +675,7 @@ public final class LocalLibraryManager {
             album: record.album,
             artworkURL: artURL,
             duration: record.duration,
-            rawPayload: ["localKind": .string("single")]
+            rawPayload: payload
         )
     }
 

@@ -165,7 +165,16 @@ struct LibraryView: View {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         do {
+            if let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+               fileSize > 5 * 1024 * 1024 {
+                importNotice = "M3U 文件过大（上限 5 MB）"
+                return
+            }
             let data = try Data(contentsOf: url)
+            guard data.count <= 5 * 1024 * 1024 else {
+                importNotice = "M3U 文件过大（上限 5 MB）"
+                return
+            }
             guard let text = LyricOverrideStore.decodeText(from: data) else {
                 importNotice = "无法识别 M3U 文件编码"
                 return

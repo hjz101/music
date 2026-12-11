@@ -17,6 +17,9 @@ struct SearchView: View {
     @State private var trackForPlaylist: Track?
     @State private var searchTask: Task<Void, Never>?
     @State private var searchGeneration: UInt64 = 0
+    @State private var submittedQuery: String = ""
+    @State private var submittedAggregated: Bool = false
+    @State private var submittedSourceId: String?
     @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "com.hjz101.music.searchHistory") ?? []
     private static let searchHistoryKey = "com.hjz101.music.searchHistory"
 
@@ -442,22 +445,49 @@ struct SearchView: View {
     }
 
     private func startSearch(reset: Bool) {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if reset && !trimmed.isEmpty {
-            recordSearchHistory(trimmed)
+        let effectiveQuery: String
+        let effectiveAggregated: Bool
+        let effectiveSourceId: String?
+        if reset {
+            effectiveQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !effectiveQuery.isEmpty else { return }
+            recordSearchHistory(effectiveQuery)
+            submittedQuery = effectiveQuery
+            submittedAggregated = isAggregatedSearch
+            submittedSourceId = activeProvider?.sourceId
+            effectiveAggregated = submittedAggregated
+            effectiveSourceId = submittedSourceId
+        } else {
+            effectiveQuery = submittedQuery.isEmpty ? query.trimmingCharacters(in: .whitespacesAndNewlines) : submittedQuery
+            guard !effectiveQuery.isEmpty else { return }
+            effectiveAggregated = submittedAggregated
+            effectiveSourceId = submittedSourceId ?? activeProvider?.sourceId
         }
         searchTask?.cancel()
         searchGeneration &+= 1
         let gen = searchGeneration
         let mode = searchMode
         searchTask = Task {
-            await performSearch(reset: reset, mode: mode, generation: gen)
+            await performSearch(
+                queryText: effectiveQuery,
+                aggregated: effectiveAggregated,
+                sourceId: effectiveSourceId,
+                reset: reset,
+                mode: mode,
+                generation: gen
+            )
         }
     }
 
-    private func performSearch(reset: Bool, mode: SearchType, generation: UInt64) async {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+    private func performSearch(
+        queryText: String,
+        aggregated: Bool,
+        sourceId: String?,
+        reset: Bool,
+        mode: SearchType,
+        generation: UInt64
+    ) async {
+        guard !queryText.isEmpty else { return }
 
         let targetPage = reset ? 1 : page + 1
         if reset {
@@ -473,9 +503,9 @@ struct SearchView: View {
             }
         }
 
-        if isAggregatedSearch {
+        if aggregated {
             await performAggregatedSearch(
-                query: trimmed,
+                query: queryText,
                 targetPage: targetPage,
                 reset: reset,
                 mode: mode,
@@ -484,20 +514,23 @@ struct SearchView: View {
             return
         }
 
-        guard let provider = activeProvider else { return }
+        guard let provider = (sourceId.flatMap { id in providers.first { $0.sourceId == id } } ?? activeProvider) else {
+            isEnd = true
+            return
+        }
         do {
             if mode == .music {
-                let searchPage = try await provider.search(query: trimmed, page: targetPage, type: .music)
+                let searchPage = try await provider.search(query: queryText, page: targetPage, type: .music)
                 guard !Task.isCancelled, searchGeneration == generation else { return }
                 page = targetPage
                 if reset { trackResults = searchPage.tracks } else { trackResults.append(contentsOf: searchPage.tracks) }
-                isEnd = searchPage.isEnd
+                isEnd = searchPage.isEnd || searchPage.tracks.isEmpty
             } else {
-                let sheets = try await provider.searchSheets(query: trimmed, page: targetPage)
+                let sheets = try await provider.searchSheets(query: queryText, page: targetPage)
                 guard !Task.isCancelled, searchGeneration == generation else { return }
                 page = targetPage
                 if reset { sheetResults = sheets.playlists } else { sheetResults.append(contentsOf: sheets.playlists) }
-                isEnd = sheets.isEnd
+                isEnd = sheets.isEnd || sheets.playlists.isEmpty
             }
         } catch is CancellationError {
             return

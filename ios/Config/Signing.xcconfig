@@ -1,5 +1,7 @@
 // Safe default signing config for public repo.
-// Create ios/Config/LocalSigning.xcconfig (gitignored) to override DEVELOPMENT_TEAM / PRODUCT_BUNDLE_IDENTIFIER for device sideloading.
+// Create ios/Config/LocalSigning.xcconfig (gitignored) to override DEVELOPMENT_TEAM / PRODUCT_BUNDLE_IDENTIFIER / APP_GROUP_IDENTIFIER for device sideloading.
+// For free 7-day Personal Team builds without App Group capability, set `CODE_SIGN_ENTITLEMENTS =` in LocalSigning.xcconfig.
 PRODUCT_BUNDLE_IDENTIFIER = com.hjz101.music
+APP_GROUP_IDENTIFIER = group.com.hjz101.music
 CODE_SIGN_STYLE = Automatic
 #include? "LocalSigning.xcconfig"

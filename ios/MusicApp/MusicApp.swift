@@ -25,8 +25,10 @@ struct MusicApp: App {
                     switch phase {
                     case .active:
                         env.handleSceneActiveChanged(true)
+                        env.liveActivityCoordinator.sync(from: env.playerService, force: false)
                     case .background, .inactive:
                         env.libraryStore.savePlaybackSnapshot(env.playerService.makeSnapshot())
+                        env.liveActivityCoordinator.sync(from: env.playerService, force: true)
                         if phase == .background {
                             env.handleSceneActiveChanged(false)
                         }

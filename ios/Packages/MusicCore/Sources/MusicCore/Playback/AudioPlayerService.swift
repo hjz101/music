@@ -163,8 +163,11 @@ public final class AudioPlayerService {
     private var isFadingOut: Bool = false
     private var lastLoadedTrackKey: String?
     private var lastPersistedProgressTime: TimeInterval = -10
+    private var lastPresentationNotifyTime: TimeInterval = -20
     private var lastObservedTime: TimeInterval?
     private var pendingListenSeconds: TimeInterval = 0
+    private var abLoopAwaitingReset: Bool = false
+    private var abLoopSeekInitiatedAt: Date = .distantPast
 
     public init(
         backend: any AudioPlayerBackend,
@@ -271,6 +274,7 @@ public final class AudioPlayerService {
         queue = []
         queueEntryIds = []
         abLoop = nil
+        abLoopAwaitingReset = false
         currentIndex = nil
         currentTime = 0
         duration = 0
@@ -339,11 +343,25 @@ public final class AudioPlayerService {
     }
 
     public func seek(to time: TimeInterval) {
+        performSeek(to: time, isLoopJump: false)
+    }
+
+    private func performSeek(to time: TimeInterval, isLoopJump: Bool) {
         let clamped = max(0, duration > 0 ? min(time, duration) : time)
         cancelFadeAndRestoreVolume()
+        if !isLoopJump {
+            abLoopAwaitingReset = false
+            if let loop = abLoop, let end = loop.end, clamped >= end {
+                abLoop = nil
+            }
+        } else {
+            abLoopAwaitingReset = true
+            abLoopSeekInitiatedAt = Date()
+        }
         currentTime = clamped
         lastObservedTime = clamped
         lastPersistedProgressTime = clamped
+        lastPresentationNotifyTime = clamped
         backend.seek(to: clamped)
         syncNowPlaying()
         persistSnapshot()
@@ -425,26 +443,31 @@ public final class AudioPlayerService {
     public func cycleABLoop() {
         guard currentTrack != nil else {
             abLoop = nil
+            abLoopAwaitingReset = false
             return
         }
         if let existing = abLoop {
             if existing.end == nil {
                 if currentTime > existing.start + 0.5 {
                     abLoop = ABLoopRange(start: existing.start, end: currentTime)
-                    seek(to: existing.start)
+                    performSeek(to: existing.start, isLoopJump: true)
                 } else {
                     abLoop = nil
+                    abLoopAwaitingReset = false
                 }
             } else {
                 abLoop = nil
+                abLoopAwaitingReset = false
             }
         } else {
+            abLoopAwaitingReset = false
             abLoop = ABLoopRange(start: max(0, currentTime), end: nil)
         }
     }
 
     public func clearABLoop() {
         abLoop = nil
+        abLoopAwaitingReset = false
     }
 
     public func restore(snapshot: PlaybackSnapshot) {
@@ -497,6 +520,8 @@ public final class AudioPlayerService {
         activeQuality = nil
         activeResolverId = nil
         abLoop = nil
+        abLoopAwaitingReset = false
+        lastPresentationNotifyTime = startPosition
         lyrics = nil
         status = .loading
         persistSnapshot()
@@ -510,6 +535,7 @@ public final class AudioPlayerService {
             cachedOrOffline = try localMediaLookup?(track, quality)
         } catch {
             status = .failed(LogRedactor.redact(error.localizedDescription))
+            onNowPlayingPresentationChanged?()
             return
         }
         let cacheKey = cacheKeyProvider?(track, quality)
@@ -563,6 +589,7 @@ public final class AudioPlayerService {
                     await MainActor.run { [weak self] in
                         guard let self, self.playbackGeneration == generation else { return }
                         self.status = .failed(LogRedactor.redact(error.localizedDescription))
+                        self.onNowPlayingPresentationChanged?()
                     }
                 }
             }
@@ -676,6 +703,14 @@ public final class AudioPlayerService {
     private func wireBackendCallbacks() {
         backend.onTimeUpdate = { [weak self] seconds in
             guard let self, self.status == .playing || self.status == .paused else { return }
+            if let loop = self.abLoop, let end = loop.end, self.abLoopAwaitingReset {
+                if seconds < end - 0.1 || Date().timeIntervalSince(self.abLoopSeekInitiatedAt) >= 1.0 {
+                    self.abLoopAwaitingReset = false
+                } else {
+                    self.lastObservedTime = seconds
+                    return
+                }
+            }
             if self.status == .playing, let prev = self.lastObservedTime {
                 let delta = seconds - prev
                 if delta > 0 && delta <= 5.0 {
@@ -692,10 +727,11 @@ public final class AudioPlayerService {
                let loop = self.abLoop,
                let end = loop.end,
                seconds >= end {
-                self.seek(to: loop.start)
+                self.performSeek(to: loop.start, isLoopJump: true)
                 return
             }
-            if self.status == .playing && self.crossfadeDuration > 0 && self.duration > self.crossfadeDuration * 2 {
+            let isABLooping = self.abLoop?.isComplete == true
+            if !isABLooping && self.status == .playing && self.crossfadeDuration > 0 && self.duration > self.crossfadeDuration * 2 {
                 let remaining = self.duration - seconds
                 if remaining >= 0 && remaining <= self.crossfadeDuration {
                     self.fadeTask?.cancel()
@@ -715,6 +751,10 @@ public final class AudioPlayerService {
                 self.lastPersistedProgressTime = seconds
                 self.persistSnapshot()
             }
+            if abs(seconds - self.lastPresentationNotifyTime) >= 15.0 {
+                self.lastPresentationNotifyTime = seconds
+                self.onNowPlayingPresentationChanged?()
+            }
         }
         backend.onDurationUpdate = { [weak self] secs in
             guard let self, self.status == .playing || self.status == .paused else { return }
@@ -723,6 +763,11 @@ public final class AudioPlayerService {
         }
         backend.onDidPlayToEnd = { [weak self] in
             guard let self, self.status == .playing else { return }
+            if let loop = self.abLoop, loop.isComplete, self.sleepTimerMode != .endOfTrack {
+                self.performSeek(to: loop.start, isLoopJump: true)
+                self.backend.play()
+                return
+            }
             self.advance(manual: false)
         }
         backend.onPlaybackFailed = { [weak self] message in
@@ -730,6 +775,7 @@ public final class AudioPlayerService {
             self.flushPendingListenSeconds()
             self.cancelFadeAndRestoreVolume()
             self.status = .failed(message)
+            self.onNowPlayingPresentationChanged?()
         }
         backend.onRemoteCommand = { [weak self] cmd in
             guard let self else { return }

@@ -4,12 +4,12 @@ import UniformTypeIdentifiers
 import UIKit
 
 struct LyricPosterTransferable: Transferable {
-    let pngData: Data
+    let image: UIImage
     let title: String
 
     static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(exportedContentType: .png) { item in
-            item.pngData
+            item.image.pngData() ?? Data()
         }
     }
 }
@@ -25,7 +25,6 @@ struct LyricShareCardView: View {
     @State private var selectedIds: Set<Int> = []
     @State private var coverImage: UIImage?
     @State private var renderedPoster: UIImage?
-    @State private var renderedPNGData: Data?
 
     private let maxSelectedLines = 6
 
@@ -74,9 +73,9 @@ struct LyricShareCardView: View {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    if let pngData = renderedPNGData, let previewImage = renderedPoster {
+                    if let previewImage = renderedPoster {
                         ShareLink(
-                            item: LyricPosterTransferable(pngData: pngData, title: track.title),
+                            item: LyricPosterTransferable(image: previewImage, title: track.title),
                             preview: SharePreview(
                                 "\(track.title) - \(track.artist)",
                                 image: Image(uiImage: previewImage)
@@ -94,8 +93,19 @@ struct LyricShareCardView: View {
                 }
                 rerenderPoster()
             }
-            .task(id: track.artworkURL) {
-                coverImage = await loadCoverImage(from: track.artworkURL)
+            .task(id: "\(track.sourceId)::\(track.id)::\(track.artworkURL?.absoluteString ?? "")") {
+                coverImage = nil
+                let loaded = await loadCoverImage(from: track.artworkURL)
+                guard !Task.isCancelled else { return }
+                coverImage = loaded
+                rerenderPoster()
+            }
+            .onChange(of: "\(track.sourceId)::\(track.id)") { _, _ in
+                seedInitialSelection()
+                rerenderPoster()
+            }
+            .onChange(of: lines.map(\.id)) { _, _ in
+                seedInitialSelection()
                 rerenderPoster()
             }
             .onChange(of: selectedIds) { _, _ in
@@ -204,26 +214,45 @@ struct LyricShareCardView: View {
         renderer.scale = 3.0
         if let image = renderer.uiImage {
             renderedPoster = image
-            renderedPNGData = image.pngData()
         }
     }
 
     private func loadCoverImage(from url: URL?) async -> UIImage? {
         guard let url else { return nil }
         if url.isFileURL {
+            guard Self.isAllowedLocalCoverURL(url) else { return nil }
             return UIImage(contentsOfFile: url.path)
         }
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             return nil
         }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
+            let (data, response) = try await session.data(from: url)
+            guard !Task.isCancelled else { return nil }
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 return nil
             }
+            guard data.count <= 10 * 1024 * 1024 else { return nil }
             return UIImage(data: data)
         } catch {
             return nil
+        }
+    }
+
+    private static func isAllowedLocalCoverURL(_ url: URL) -> Bool {
+        let canonical = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let allowedRoots: [URL] = [
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+            FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        ].compactMap { $0 }
+        return allowedRoots.contains { root in
+            let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
+            return canonical == rootPath || canonical.hasPrefix(rootPath + "/")
         }
     }
 }

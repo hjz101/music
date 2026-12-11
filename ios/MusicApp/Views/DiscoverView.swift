@@ -17,6 +17,7 @@ struct DiscoverView: View {
     @State private var recommendIsEnd = true
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var loadGeneration: UInt64 = 0
 
     private var discoverProviders: [any MusicSourceProvider] {
         env.pluginManager.enabledCatalogProviders().filter {
@@ -289,16 +290,36 @@ struct DiscoverView: View {
 
     private func loadContent(reset: Bool) async {
         guard let provider = activeProvider else { return }
+        if !reset && isLoading { return }
+        loadGeneration &+= 1
+        let gen = loadGeneration
+        let requestedTab = effectiveTab
+        if reset {
+            if requestedTab == .topLists {
+                topListGroups = []
+            } else {
+                recommendSheets = []
+                recommendPage = 1
+                recommendIsEnd = true
+            }
+        }
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if loadGeneration == gen {
+                isLoading = false
+            }
+        }
 
         do {
-            if effectiveTab == .topLists {
-                topListGroups = try await provider.fetchTopLists()
+            if requestedTab == .topLists {
+                let groups = try await provider.fetchTopLists()
+                guard !Task.isCancelled, loadGeneration == gen else { return }
+                topListGroups = groups
             } else {
                 let targetPage = reset ? 1 : recommendPage + 1
                 let pageRes = try await provider.fetchRecommendSheets(tag: nil, page: targetPage)
+                guard !Task.isCancelled, loadGeneration == gen else { return }
                 recommendPage = targetPage
                 if reset {
                     recommendSheets = pageRes.playlists
@@ -308,11 +329,12 @@ struct DiscoverView: View {
                         recommendSheets.append(item)
                     }
                 }
-                recommendIsEnd = pageRes.isEnd
+                recommendIsEnd = pageRes.isEnd || pageRes.playlists.isEmpty
             }
         } catch is CancellationError {
             return
         } catch {
+            guard loadGeneration == gen else { return }
             errorMessage = LogRedactor.redact(error.localizedDescription)
         }
     }
@@ -328,6 +350,7 @@ struct TopListDetailView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var savedBanner = false
+    @State private var loadGeneration: UInt64 = 0
 
     var body: some View {
         ZStack {
@@ -465,12 +488,20 @@ struct TopListDetailView: View {
             errorMessage = "对应插件未启用或已卸载"
             return
         }
+        if !reset && isLoading { return }
+        loadGeneration &+= 1
+        let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if loadGeneration == gen {
+                isLoading = false
+            }
+        }
         let targetPage = reset ? 1 : page + 1
         do {
             let res = try await provider.fetchTopListDetail(list: topList, page: targetPage)
+            guard !Task.isCancelled, loadGeneration == gen else { return }
             page = targetPage
             if reset {
                 tracks = res.tracks
@@ -480,10 +511,11 @@ struct TopListDetailView: View {
                     tracks.append(t)
                 }
             }
-            isEnd = res.isEnd
+            isEnd = res.isEnd || res.tracks.isEmpty
         } catch is CancellationError {
             return
         } catch {
+            guard loadGeneration == gen else { return }
             errorMessage = LogRedactor.redact(error.localizedDescription)
         }
     }
@@ -538,13 +570,14 @@ struct SmartPlaylistsSection: View {
                 }
             }
         }
-        .task {
+        .task(id: refreshFingerprint) {
             recompute()
         }
-        .onChange(of: env.libraryStore.playHistory.count) { _, _ in recompute() }
-        .onChange(of: env.libraryStore.favorites.count) { _, _ in recompute() }
-        .onChange(of: env.downloadManager.downloadedRecords.count) { _, _ in recompute() }
-        .onChange(of: env.localLibraryManager.singleTracks.count) { _, _ in recompute() }
+    }
+
+    private var refreshFingerprint: String {
+        let folderCount = env.localLibraryManager.folderTracksById.values.reduce(0) { $0 + $1.count }
+        return "\(env.libraryStore.historyRevision)-\(env.libraryStore.favorites.count)-\(env.downloadManager.downloadedRecords.count)-\(env.localLibraryManager.singleTracks.count)-\(folderCount)"
     }
 
     private func recompute() {

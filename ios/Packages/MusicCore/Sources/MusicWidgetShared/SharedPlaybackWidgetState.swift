@@ -61,16 +61,33 @@ public struct SharedNowPlayingSnapshot: Codable, Equatable, Sendable {
 }
 
 public enum SharedWidgetStore {
-    public static let appGroupIdentifier = "group.com.hjz101.music"
+    public static let defaultAppGroupIdentifier = "group.com.hjz101.music"
+    public static let appGroupInfoPlistKey = "MusicAppGroupIdentifier"
     public static let snapshotKey = "com.hjz101.music.sharedNowPlayingSnapshot"
+
+    public static var appGroupIdentifier: String {
+        if let configured = Bundle.main.object(forInfoDictionaryKey: appGroupInfoPlistKey) as? String {
+            let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !trimmed.contains("$(") {
+                return trimmed
+            }
+        }
+        return defaultAppGroupIdentifier
+    }
+
+    public static var isAppGroupAvailable: Bool {
+        let suite = appGroupIdentifier
+        return !suite.isEmpty
+            && FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suite) != nil
+    }
 
     /// Resolves App Group UserDefaults only when the container is provisioned; otherwise falls back to `.standard`
     /// so free 7-day personal sideloading without App Group entitlements never fails or logs sandbox errors.
-    public static func resolvedDefaults(suiteName: String? = appGroupIdentifier) -> UserDefaults {
-        if let suiteName,
-           !suiteName.isEmpty,
-           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName) != nil,
-           let groupDefaults = UserDefaults(suiteName: suiteName) {
+    public static func resolvedDefaults(suiteName: String? = nil) -> UserDefaults {
+        let resolvedSuite = suiteName ?? appGroupIdentifier
+        if !resolvedSuite.isEmpty,
+           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: resolvedSuite) != nil,
+           let groupDefaults = UserDefaults(suiteName: resolvedSuite) {
             return groupDefaults
         }
         return .standard

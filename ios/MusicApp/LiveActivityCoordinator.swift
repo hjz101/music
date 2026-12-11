@@ -17,9 +17,9 @@ final class LiveActivityCoordinator {
     private var syncTask: Task<Void, Never>?
     private var activeActivityId: String?
 
-    func sync(from player: AudioPlayerService) {
+    func sync(from player: AudioPlayerService, force: Bool = false) {
         guard let track = player.currentTrack else {
-            if lastWidgetFingerprint != "empty" {
+            if lastWidgetFingerprint != "empty" || force {
                 lastWidgetFingerprint = "empty"
                 SharedWidgetStore.clear()
                 WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
@@ -45,27 +45,53 @@ final class LiveActivityCoordinator {
         SharedWidgetStore.save(snapshot)
 
         let widgetFingerprint = "\(snapshot.trackId ?? "")|\(snapshot.isPlaying)|\(snapshot.qualityLabel)"
-        if widgetFingerprint != lastWidgetFingerprint {
+        if widgetFingerprint != lastWidgetFingerprint || force {
             lastWidgetFingerprint = widgetFingerprint
             WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
         }
 
-        updateLiveActivity(snapshot: snapshot, structuralFingerprint: widgetFingerprint)
+        updateLiveActivity(snapshot: snapshot, structuralFingerprint: widgetFingerprint, force: force)
     }
 
-    private func updateLiveActivity(snapshot: SharedNowPlayingSnapshot, structuralFingerprint: String) {
+    private func enqueueActivityOperation(_ operation: @escaping @Sendable () async -> Void) {
+        let previous = syncTask
+        syncTask = Task {
+            await previous?.value
+            await operation()
+        }
+    }
+
+    private func updateLiveActivity(
+        snapshot: SharedNowPlayingSnapshot,
+        structuralFingerprint: String,
+        force: Bool
+    ) {
         #if canImport(ActivityKit) && os(iOS)
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             return
         }
 
+        let liveActivities = Activity<MusicPlaybackActivityAttributes>.activities.filter {
+            $0.activityState == .active || $0.activityState == .stale
+        }
+        let liveIds = liveActivities.map(\.id)
+        let primaryId: String?
+        if let activeId = activeActivityId, liveIds.contains(activeId) {
+            primaryId = activeId
+        } else {
+            primaryId = liveIds.first
+            activeActivityId = primaryId
+        }
+        let duplicateIds = liveIds.filter { $0 != primaryId }
+
         let now = Date()
         let isStructuralChange = structuralFingerprint != lastActivityFingerprint
-        if !isStructuralChange && now.timeIntervalSince(lastActivityProgressUpdateAt) < 15.0 {
+        if primaryId != nil,
+           !force,
+           !isStructuralChange,
+           now.timeIntervalSince(lastActivityProgressUpdateAt) < 15.0 {
             return
         }
-        lastActivityFingerprint = structuralFingerprint
-        lastActivityProgressUpdateAt = now
 
         let state = MusicPlaybackActivityAttributes.ContentState(
             title: snapshot.title,
@@ -76,12 +102,11 @@ final class LiveActivityCoordinator {
         )
         let content = ActivityContent(state: state, staleDate: nil)
 
-        let existingId = activeActivityId ?? Activity<MusicPlaybackActivityAttributes>.activities.first?.id
-        if let existingId {
-            activeActivityId = existingId
-            syncTask?.cancel()
-            syncTask = Task {
-                await Self.performActivityUpdate(id: existingId, content: content)
+        if let primaryId {
+            lastActivityFingerprint = structuralFingerprint
+            lastActivityProgressUpdateAt = now
+            enqueueActivityOperation {
+                await Self.performActivityUpdate(id: primaryId, content: content, endExtraIds: duplicateIds)
             }
         } else if snapshot.isPlaying {
             let attributes = MusicPlaybackActivityAttributes(sourceLabel: "Music")
@@ -92,8 +117,11 @@ final class LiveActivityCoordinator {
                     pushType: nil
                 )
                 activeActivityId = activity.id
+                lastActivityFingerprint = structuralFingerprint
+                lastActivityProgressUpdateAt = now
             } catch {
-                // Gracefully ignore when Live Activities are unavailable or restricted under free signing.
+                // Gracefully ignore when Live Activities are unavailable (e.g., background start or free signing);
+                // do not commit lastActivityFingerprint so foreground retry succeeds.
             }
         }
         #endif
@@ -102,12 +130,10 @@ final class LiveActivityCoordinator {
     private func endLiveActivityIfNeeded() {
         #if canImport(ActivityKit) && os(iOS)
         lastActivityFingerprint = nil
-        let targetId = activeActivityId ?? Activity<MusicPlaybackActivityAttributes>.activities.first?.id
         activeActivityId = nil
-        guard let targetId else { return }
-        syncTask?.cancel()
-        syncTask = Task {
-            await Self.performActivityEnd(id: targetId)
+        guard !Activity<MusicPlaybackActivityAttributes>.activities.isEmpty else { return }
+        enqueueActivityOperation {
+            await Self.performEndAllActivities()
         }
         #endif
     }
@@ -115,15 +141,21 @@ final class LiveActivityCoordinator {
     #if canImport(ActivityKit) && os(iOS)
     private nonisolated static func performActivityUpdate(
         id: String,
-        content: ActivityContent<MusicPlaybackActivityAttributes.ContentState>
+        content: ActivityContent<MusicPlaybackActivityAttributes.ContentState>,
+        endExtraIds: [String]
     ) async {
-        for activity in Activity<MusicPlaybackActivityAttributes>.activities where activity.id == id {
-            await activity.update(content)
+        let extraSet = Set(endExtraIds)
+        for activity in Activity<MusicPlaybackActivityAttributes>.activities {
+            if activity.id == id {
+                await activity.update(content)
+            } else if extraSet.contains(activity.id) {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
         }
     }
 
-    private nonisolated static func performActivityEnd(id: String) async {
-        for activity in Activity<MusicPlaybackActivityAttributes>.activities where activity.id == id {
+    private nonisolated static func performEndAllActivities() async {
+        for activity in Activity<MusicPlaybackActivityAttributes>.activities {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }

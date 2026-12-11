@@ -179,9 +179,12 @@ public final class EqualizerDSP: @unchecked Sendable {
     func swapPlan(_ nextPlan: EqualizerBiquadPlan) -> EqualizerBiquadPlan {
         let previous = self.plan
         self.plan = nextPlan
-        for i in channelDelays.indices {
-            for j in channelDelays[i].indices {
-                channelDelays[i][j] = 0
+        // Only clear biquad delay state when entering active processing from bypass to avoid audible clicks during live slider drags.
+        if previous.isBypass {
+            for i in channelDelays.indices {
+                for j in channelDelays[i].indices {
+                    channelDelays[i][j] = 0
+                }
             }
         }
         return previous
@@ -214,7 +217,7 @@ public final class EqualizerDSP: @unchecked Sendable {
 
     /// Processes interleaved Float32 samples in place using the pre-allocated scratch buffer (chunked if needed).
     public func processInterleaved(samples: UnsafeMutablePointer<Float>, frames: Int, channels: Int) {
-        guard !plan.isBypass, plan.setup != nil, frames > 0, channels > 0 else { return }
+        guard !plan.isBypass, frames > 0, channels > 0 else { return }
         let processChannels = min(channels, channelDelays.count)
         let chunkCap = scratchBuffer.count
         guard chunkCap > 0 else { return }
