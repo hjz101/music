@@ -57,3 +57,29 @@ public final class NetworkMonitor {
         monitor.cancel()
     }
 }
+
+public struct ScreenAwakePolicy: Equatable, Sendable {
+    public var isSceneActive: Bool
+    public var keepAwakeOnNowPlaying: Bool
+    public var isNowPlayingVisible: Bool
+    public var isDrivingModeActive: Bool
+
+    public init(
+        isSceneActive: Bool = false,
+        keepAwakeOnNowPlaying: Bool = false,
+        isNowPlayingVisible: Bool = false,
+        isDrivingModeActive: Bool = false
+    ) {
+        self.isSceneActive = isSceneActive
+        self.keepAwakeOnNowPlaying = keepAwakeOnNowPlaying
+        self.isNowPlayingVisible = isNowPlayingVisible
+        self.isDrivingModeActive = isDrivingModeActive
+    }
+
+    /// Screen idle timer is disabled only while the app is foreground-active and either Driving Mode is active
+    /// or the user enabled Keep Screen Awake on the Now Playing screen.
+    public var shouldDisableIdleTimer: Bool {
+        guard isSceneActive else { return false }
+        return isDrivingModeActive || (keepAwakeOnNowPlaying && isNowPlayingVisible)
+    }
+}

@@ -460,6 +460,25 @@ struct SourcesView: View {
             .padding(14)
             .glassCard(cornerRadius: 20)
 
+            Toggle(
+                isOn: Binding(
+                    get: { env.keepScreenAwakeOnNowPlaying },
+                    set: { env.keepScreenAwakeOnNowPlaying = $0 }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("播放页 / 歌词页防息屏常亮")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("展开播放页或看歌词时保持屏幕常亮（退出或切后台自动恢复）")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+            .padding(14)
+            .glassCard(cornerRadius: 20)
+
             VStack(spacing: 12) {
                 Toggle(
                     isOn: Binding(

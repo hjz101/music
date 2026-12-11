@@ -4,12 +4,14 @@ import SwiftUI
 struct NowPlayingView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showSleepTimer = false
     @State private var showEqualizer = false
     @State private var showInspector = false
+    @State private var showDrivingMode = false
     @State private var showLrcImporter = false
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
@@ -106,6 +108,19 @@ struct NowPlayingView: View {
                             .accessibilityLabel("歌曲详情")
                         }
 
+                        Button {
+                            showDrivingMode = true
+                        } label: {
+                            Image(systemName: "car.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .frame(width: 36, height: 36)
+                                .background(AppTheme.surfacePill, in: Circle())
+                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("驾驶/摆台模式")
+
                         AirPlayRoutePickerView(tintColor: UIColor(AppTheme.textSecondary))
                             .frame(width: 36, height: 36)
                             .background(AppTheme.surfacePill, in: Circle())
@@ -143,15 +158,16 @@ struct NowPlayingView: View {
                 } else {
                     Spacer(minLength: 4)
 
+                    let artSize: CGFloat = verticalSizeClass == .compact ? 148 : 314
                     ArtworkView(
                         url: track?.artworkURL,
                         seed: "\(track?.title ?? "music")-\(track?.artist ?? "")",
-                        cornerRadius: 26,
+                        cornerRadius: verticalSizeClass == .compact ? 18 : 26,
                         icon: "music.note",
-                        iconSize: 70,
+                        iconSize: verticalSizeClass == .compact ? 40 : 70,
                         ambientShadow: true
                     )
-                    .frame(width: 314, height: 314)
+                    .frame(width: artSize, height: artSize)
                     .scaleEffect(player.status == .playing ? 1.0 : 0.93)
                     .animation(.spring(response: 0.42, dampingFraction: 0.78), value: player.status == .playing)
                     .onTapGesture {
@@ -414,6 +430,16 @@ struct NowPlayingView: View {
         )
         .onChange(of: player.currentTrack.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
             lyricOffsetSeconds = 0
+        }
+        .onAppear {
+            env.setNowPlayingVisible(true)
+        }
+        .onDisappear {
+            env.setNowPlayingVisible(false)
+        }
+        .fullScreenCover(isPresented: $showDrivingMode) {
+            DrivingModeView()
+                .environment(env)
         }
         .sheet(isPresented: $showQueue) {
             QueueSheet()

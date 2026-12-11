@@ -3,6 +3,7 @@ import MusicCore
 import MusicWidgetShared
 import Observation
 import SwiftData
+import UIKit
 
 @Observable
 @MainActor
@@ -28,6 +29,7 @@ final class AppEnvironment {
     static let dataSaverSettingsKey = "com.hjz101.music.dataSaverSettings"
     static let shakeToSkipKey = "com.hjz101.music.shakeToSkipEnabled"
     static let audioRoutePolicyKey = "com.hjz101.music.audioRoutePolicy"
+    static let keepScreenAwakeKey = "com.hjz101.music.keepScreenAwakeOnNowPlaying"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
@@ -75,6 +77,14 @@ final class AppEnvironment {
             playerService.routePolicy = audioRoutePolicy
         }
     }
+    var keepScreenAwakeOnNowPlaying: Bool {
+        didSet {
+            UserDefaults.standard.set(keepScreenAwakeOnNowPlaying, forKey: Self.keepScreenAwakeKey)
+            screenAwakePolicy.keepAwakeOnNowPlaying = keepScreenAwakeOnNowPlaying
+            applyIdleTimerPolicy()
+        }
+    }
+    private var screenAwakePolicy: ScreenAwakePolicy
     private var lastShakeSkipAt: Date = .distantPast
     private var bootstrapTask: Task<Void, Never>?
     private let dataSaverBox: DataSaverBox
@@ -192,6 +202,9 @@ final class AppEnvironment {
         } else {
             self.audioRoutePolicy = AudioRoutePolicy()
         }
+        let savedKeepAwake = UserDefaults.standard.bool(forKey: Self.keepScreenAwakeKey)
+        self.keepScreenAwakeOnNowPlaying = savedKeepAwake
+        self.screenAwakePolicy = ScreenAwakePolicy(keepAwakeOnNowPlaying: savedKeepAwake)
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -314,8 +327,24 @@ final class AppEnvironment {
         playerService.next()
     }
 
+    func setNowPlayingVisible(_ visible: Bool) {
+        screenAwakePolicy.isNowPlayingVisible = visible
+        applyIdleTimerPolicy()
+    }
+
+    func setDrivingModeActive(_ active: Bool) {
+        screenAwakePolicy.isDrivingModeActive = active
+        applyIdleTimerPolicy()
+    }
+
+    private func applyIdleTimerPolicy() {
+        UIApplication.shared.isIdleTimerDisabled = screenAwakePolicy.shouldDisableIdleTimer
+    }
+
     func handleSceneActiveChanged(_ active: Bool) {
         isSceneActive = active
+        screenAwakePolicy.isSceneActive = active
+        applyIdleTimerPolicy()
         if active {
             applyDownloadNetworkPolicy()
         } else {
