@@ -45,6 +45,8 @@ final class AppEnvironment {
     static let shakeToSkipKey = "com.hjz101.music.shakeToSkipEnabled"
     static let audioRoutePolicyKey = "com.hjz101.music.audioRoutePolicy"
     static let keepScreenAwakeKey = "com.hjz101.music.keepScreenAwakeOnNowPlaying"
+    static let sleepTimerFadeOutKey = "com.hjz101.music.sleepTimerFadeOutEnabled"
+    static let sleepTimerFinishTrackKey = "com.hjz101.music.sleepTimerFinishCurrentTrack"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
@@ -97,6 +99,18 @@ final class AppEnvironment {
             UserDefaults.standard.set(keepScreenAwakeOnNowPlaying, forKey: Self.keepScreenAwakeKey)
             screenAwakePolicy.keepAwakeOnNowPlaying = keepScreenAwakeOnNowPlaying
             applyIdleTimerPolicy()
+        }
+    }
+    var sleepTimerFadeOutEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(sleepTimerFadeOutEnabled, forKey: Self.sleepTimerFadeOutKey)
+            playerService.sleepTimerFadeOutSeconds = sleepTimerFadeOutEnabled ? 15.0 : 0.0
+        }
+    }
+    var sleepTimerFinishCurrentTrack: Bool {
+        didSet {
+            UserDefaults.standard.set(sleepTimerFinishCurrentTrack, forKey: Self.sleepTimerFinishTrackKey)
+            playerService.sleepTimerFinishCurrentTrack = sleepTimerFinishCurrentTrack
         }
     }
     private var screenAwakePolicy: ScreenAwakePolicy
@@ -221,6 +235,12 @@ final class AppEnvironment {
         let savedKeepAwake = UserDefaults.standard.bool(forKey: Self.keepScreenAwakeKey)
         self.keepScreenAwakeOnNowPlaying = savedKeepAwake
         self.screenAwakePolicy = ScreenAwakePolicy(keepAwakeOnNowPlaying: savedKeepAwake)
+        if UserDefaults.standard.object(forKey: Self.sleepTimerFadeOutKey) != nil {
+            self.sleepTimerFadeOutEnabled = UserDefaults.standard.bool(forKey: Self.sleepTimerFadeOutKey)
+        } else {
+            self.sleepTimerFadeOutEnabled = true
+        }
+        self.sleepTimerFinishCurrentTrack = UserDefaults.standard.bool(forKey: Self.sleepTimerFinishTrackKey)
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -282,6 +302,8 @@ final class AppEnvironment {
         self.playerService.routePolicy = self.audioRoutePolicy
         self.playerService.playbackRate = self.playbackRate
         self.playerService.crossfadeDuration = self.crossfadeDuration
+        self.playerService.sleepTimerFadeOutSeconds = self.sleepTimerFadeOutEnabled ? 15.0 : 0.0
+        self.playerService.sleepTimerFinishCurrentTrack = self.sleepTimerFinishCurrentTrack
         self.playerService.onNowPlayingPresentationChanged = { [weak self] in
             guard let self else { return }
             self.liveActivityCoordinator.sync(from: self.playerService)

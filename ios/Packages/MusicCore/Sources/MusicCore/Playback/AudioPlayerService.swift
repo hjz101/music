@@ -131,6 +131,27 @@ public final class AudioPlayerService {
     public private(set) var lyrics: LyricDocument?
     public private(set) var sleepTimerMode: SleepTimerMode = .off
     public private(set) var sleepTimerRemaining: TimeInterval?
+    public var sleepTimerFadeOutSeconds: TimeInterval = 15.0 {
+        didSet {
+            let clamped = min(60.0, max(0.0, sleepTimerFadeOutSeconds.isFinite ? sleepTimerFadeOutSeconds : 0.0))
+            if sleepTimerFadeOutSeconds != clamped {
+                sleepTimerFadeOutSeconds = clamped
+                return
+            }
+            if clamped == 0 && sleepTimerVolumeFactor < 1.0 {
+                sleepTimerVolumeFactor = 1.0
+                applyCombinedVolume()
+            }
+        }
+    }
+    public var sleepTimerFinishCurrentTrack: Bool = false {
+        didSet {
+            if sleepTimerFinishCurrentTrack, case .countdown = sleepTimerMode, sleepTimerVolumeFactor < 1.0 {
+                sleepTimerVolumeFactor = 1.0
+                applyCombinedVolume()
+            }
+        }
+    }
     public private(set) var abLoop: ABLoopRange?
 
     public var onNowPlayingPresentationChanged: (@MainActor () -> Void)?
@@ -174,6 +195,8 @@ public final class AudioPlayerService {
     private var sleepTimerTask: Task<Void, Never>?
     private var fadeTask: Task<Void, Never>?
     private var isFadingOut: Bool = false
+    private var crossfadeVolumeFactor: Float = 1.0
+    private var sleepTimerVolumeFactor: Float = 1.0
     private var lastLoadedTrackKey: String?
     private var lastPersistedProgressTime: TimeInterval = -10
     private var lastPresentationNotifyTime: TimeInterval = -20
@@ -466,6 +489,8 @@ public final class AudioPlayerService {
     public func setSleepTimer(_ mode: SleepTimerMode) {
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
+        sleepTimerVolumeFactor = 1.0
+        applyCombinedVolume()
 
         switch mode {
         case .off:
@@ -489,16 +514,52 @@ public final class AudioPlayerService {
                     let remaining = deadline.timeIntervalSinceNow
                     if remaining <= 0 {
                         self.sleepTimerTask = nil
-                        self.sleepTimerMode = .off
                         self.sleepTimerRemaining = nil
+                        if self.sleepTimerFinishCurrentTrack && self.currentTrack != nil && self.status == .playing {
+                            self.sleepTimerVolumeFactor = 1.0
+                            self.applyCombinedVolume()
+                            self.sleepTimerMode = .endOfTrack
+                            self.onNowPlayingPresentationChanged?()
+                            return
+                        }
+                        self.sleepTimerMode = .off
                         self.pause()
+                        self.sleepTimerVolumeFactor = 1.0
+                        self.applyCombinedVolume()
                         return
                     }
                     self.sleepTimerRemaining = remaining
-                    let step = min(1.0, max(0.05, remaining))
-                    try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
+                    let fadeWindow = self.sleepTimerFinishCurrentTrack
+                        ? 0.0
+                        : min(self.sleepTimerFadeOutSeconds, seconds)
+                    if fadeWindow > 0 && remaining <= fadeWindow && self.status == .playing {
+                        let linear = max(0.0, min(1.0, Float(remaining / fadeWindow)))
+                        self.sleepTimerVolumeFactor = max(0.02, linear * linear)
+                        self.applyCombinedVolume()
+                        let step = min(0.15, max(0.03, remaining))
+                        try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
+                    } else {
+                        if self.sleepTimerVolumeFactor < 1.0 {
+                            self.sleepTimerVolumeFactor = 1.0
+                            self.applyCombinedVolume()
+                        }
+                        let untilFade = fadeWindow > 0 ? max(0.05, remaining - fadeWindow) : remaining
+                        let step = min(1.0, max(0.05, min(remaining, untilFade)))
+                        try? await Task.sleep(nanoseconds: UInt64(step * 1_000_000_000))
+                    }
                 }
             }
+        }
+    }
+
+    public func extendSleepTimer(by extraSeconds: TimeInterval) {
+        guard extraSeconds.isFinite, extraSeconds > 0 else { return }
+        switch sleepTimerMode {
+        case .countdown:
+            let base = max(0, sleepTimerRemaining ?? 0)
+            setSleepTimer(.countdown(base + extraSeconds))
+        case .off, .endOfTrack:
+            setSleepTimer(.countdown(extraSeconds))
         }
     }
 
@@ -808,14 +869,30 @@ public final class AudioPlayerService {
                     self.fadeTask = nil
                     self.isFadingOut = true
                     let ratio = max(0.05, min(1.0, Float(remaining / self.crossfadeDuration)))
-                    self.backend.setVolume(ratio)
+                    self.crossfadeVolumeFactor = ratio
+                    self.applyCombinedVolume()
                 } else if self.isFadingOut {
                     self.isFadingOut = false
-                    self.backend.setVolume(1.0)
+                    self.crossfadeVolumeFactor = 1.0
+                    self.applyCombinedVolume()
                 }
             } else if self.isFadingOut {
                 self.isFadingOut = false
-                self.backend.setVolume(1.0)
+                self.crossfadeVolumeFactor = 1.0
+                self.applyCombinedVolume()
+            }
+            // End-of-track sleep timer smooth fade-out near track finish.
+            if !isABLooping && self.status == .playing && self.sleepTimerMode == .endOfTrack && self.sleepTimerFadeOutSeconds > 0 && self.duration > 4.0 {
+                let endFadeWindow = min(self.sleepTimerFadeOutSeconds, self.duration * 0.25)
+                let remaining = self.duration - seconds
+                if remaining >= 0 && remaining <= endFadeWindow {
+                    let linear = max(0.0, min(1.0, Float(remaining / endFadeWindow)))
+                    self.sleepTimerVolumeFactor = max(0.02, linear * linear)
+                    self.applyCombinedVolume()
+                } else if self.sleepTimerVolumeFactor < 1.0 {
+                    self.sleepTimerVolumeFactor = 1.0
+                    self.applyCombinedVolume()
+                }
             }
             if abs(seconds - self.lastPersistedProgressTime) >= 5.0 {
                 self.lastPersistedProgressTime = seconds
@@ -900,19 +977,21 @@ public final class AudioPlayerService {
         fadeTask?.cancel()
         fadeTask = nil
         guard crossfadeDuration > 0 && startPosition == 0 else {
-            backend.setVolume(1.0)
+            crossfadeVolumeFactor = 1.0
+            applyCombinedVolume()
             return
         }
         let fadeSeconds = min(crossfadeDuration, 2.5)
         let steps = 18
         let stepNs = UInt64((fadeSeconds / Double(steps)) * 1_000_000_000)
-        backend.setVolume(0.05)
+        crossfadeVolumeFactor = 0.05
+        applyCombinedVolume()
         fadeTask = Task { [weak self] in
             for step in 1...steps {
                 try? await Task.sleep(nanoseconds: stepNs)
                 guard !Task.isCancelled, let self else { return }
-                let vol = 0.05 + 0.95 * (Float(step) / Float(steps))
-                self.backend.setVolume(vol)
+                self.crossfadeVolumeFactor = 0.05 + 0.95 * (Float(step) / Float(steps))
+                self.applyCombinedVolume()
             }
             await MainActor.run { [weak self] in
                 self?.fadeTask = nil
@@ -924,7 +1003,14 @@ public final class AudioPlayerService {
         fadeTask?.cancel()
         fadeTask = nil
         isFadingOut = false
-        backend.setVolume(1.0)
+        crossfadeVolumeFactor = 1.0
+        sleepTimerVolumeFactor = 1.0
+        applyCombinedVolume()
+    }
+
+    private func applyCombinedVolume() {
+        let effective = max(0.0, min(1.0, min(crossfadeVolumeFactor, sleepTimerVolumeFactor)))
+        backend.setVolume(effective)
     }
 
     private func flushPendingListenSeconds() {

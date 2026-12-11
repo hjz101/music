@@ -30,6 +30,7 @@ struct SleepTimerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private let presets: [(String, SleepTimerMode)] = [
+        ("5 分钟后暂停", .countdown(5 * 60)),
         ("15 分钟后暂停", .countdown(15 * 60)),
         ("30 分钟后暂停", .countdown(30 * 60)),
         ("45 分钟后暂停", .countdown(45 * 60)),
@@ -50,6 +51,14 @@ struct SleepTimerSheet: View {
                                 Label(activeSummary(player: player), systemImage: "moon.zzz.fill")
                                     .foregroundStyle(AppTheme.accentPrimary)
                                 Spacer()
+                                if case .countdown = player.sleepTimerMode {
+                                    Button("+10分") {
+                                        player.extendSleepTimer(by: 10 * 60)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.accentPrimary)
+                                    .padding(.trailing, 8)
+                                }
                                 Button("取消定时", role: .destructive) {
                                     player.cancelSleepTimer()
                                     dismiss()
@@ -58,6 +67,42 @@ struct SleepTimerSheet: View {
                             }
                             .listRowBackground(AppTheme.surfaceRowActive)
                         }
+                    }
+
+                    Section("结束方式") {
+                        Toggle(
+                            isOn: Binding(
+                                get: { env.sleepTimerFadeOutEnabled },
+                                set: { env.sleepTimerFadeOutEnabled = $0 }
+                            )
+                        ) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("结束前 15 秒渐弱淡出")
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Text("音量平滑渐弱后暂停，避免突兀静音")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+                        }
+                        .tint(AppTheme.accentPrimary)
+                        .listRowBackground(AppTheme.surfaceRow)
+
+                        Toggle(
+                            isOn: Binding(
+                                get: { env.sleepTimerFinishCurrentTrack },
+                                set: { env.sleepTimerFinishCurrentTrack = $0 }
+                            )
+                        ) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("倒计时结束后播完本首再停")
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Text("到点后自动转为播完当前歌曲暂停")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+                        }
+                        .tint(AppTheme.accentPrimary)
+                        .listRowBackground(AppTheme.surfaceRow)
                     }
 
                     Section("选择定时") {
@@ -91,7 +136,7 @@ struct SleepTimerSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 
     private func isSelected(_ candidate: SleepTimerMode, current: SleepTimerMode) -> Bool {
