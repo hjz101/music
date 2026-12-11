@@ -40,6 +40,8 @@ public protocol AudioPlayerBackend: AnyObject {
 
     func load(source: ResolvedMediaSource)
     func load(source: ResolvedMediaSource, cacheKey: String?)
+    func preload(source: ResolvedMediaSource, cacheKey: String?)
+    func clearPreload()
     func play()
     func pause()
     func seek(to time: TimeInterval)
@@ -56,6 +58,8 @@ public extension AudioPlayerBackend {
         load(source: source)
     }
 
+    func preload(source: ResolvedMediaSource, cacheKey: String?) {}
+    func clearPreload() {}
     func applyEqualizer(_ settings: EqualizerSettings) {}
     func setPlaybackRate(_ rate: Float) {}
     func setVolume(_ volume: Float) {}
@@ -78,6 +82,15 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private weak var equalizerAttachingItem: AVPlayerItem?
     private let resourceLoaderQueue = DispatchQueue(label: "com.hjz101.music.streamcache.loader")
     private var activeLoaderDelegate: CachingResourceLoaderDelegate?
+
+    private struct PreloadedItemEntry {
+        let url: URL
+        let headers: [String: String]
+        let cacheKey: String?
+        let item: AVPlayerItem
+        let loaderDelegate: CachingResourceLoaderDelegate?
+    }
+    private var preloadedEntry: PreloadedItemEntry?
     private nonisolated(unsafe) var timeObserver: Any?
     private var itemStatusObservation: NSKeyValueObservation?
     private nonisolated(unsafe) var endObserver: NSObjectProtocol?
@@ -120,6 +133,29 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         load(source: source, cacheKey: nil)
     }
 
+    public func preload(source: ResolvedMediaSource, cacheKey: String?) {
+        if let existing = preloadedEntry,
+           existing.url == source.url,
+           existing.headers == source.headers,
+           existing.cacheKey == cacheKey,
+           existing.item.status != .failed {
+            return
+        }
+        let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: false)
+        built.item.preferredForwardBufferDuration = 10
+        preloadedEntry = PreloadedItemEntry(
+            url: source.url,
+            headers: source.headers,
+            cacheKey: cacheKey,
+            item: built.item,
+            loaderDelegate: built.loaderDelegate
+        )
+    }
+
+    public func clearPreload() {
+        preloadedEntry = nil
+    }
+
     public func load(source: ResolvedMediaSource, cacheKey: String?) {
         cleanupItemObservers()
         equalizerAttachTask?.cancel()
@@ -129,59 +165,28 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         isCurrentItemReady = false
         pendingSeekTime = nil
 
-        let asset: AVURLAsset
-        if !source.isLocalFile,
-           let cacheManager = streamCacheManager,
-           let cacheKey,
-           cacheManager.isCacheable(source: source),
-           let cachingURL = cacheManager.makeCachingURL(from: source.url) {
-            cacheManager.activeKey = cacheKey
-            let loaderDelegate = CachingResourceLoaderDelegate(
-                originalURL: source.url,
-                headers: source.headers,
-                cacheKey: cacheKey,
-                quality: source.quality,
-                resolverId: source.resolverId,
-                cacheManager: cacheManager
-            )
-            activeLoaderDelegate = loaderDelegate
-            asset = AVURLAsset(url: cachingURL)
-            asset.resourceLoader.setDelegate(loaderDelegate, queue: resourceLoaderQueue)
-        } else {
+        let item: AVPlayerItem
+        if let preloaded = preloadedEntry,
+           preloaded.url == source.url,
+           preloaded.headers == source.headers,
+           preloaded.cacheKey == cacheKey,
+           preloaded.item.status != .failed {
+            preloadedEntry = nil
             streamCacheManager?.activeKey = cacheKey
-            let options: [String: Any]
-            if !source.isLocalFile && !source.headers.isEmpty {
-                options = ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
-            } else {
-                options = [:]
-            }
-            asset = AVURLAsset(url: source.url, options: options)
+            activeLoaderDelegate = preloaded.loaderDelegate
+            item = preloaded.item
+            item.preferredForwardBufferDuration = 0
+        } else {
+            preloadedEntry = nil
+            let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: true)
+            activeLoaderDelegate = built.loaderDelegate
+            item = built.item
         }
-        let item = AVPlayerItem(asset: asset)
-        item.audioTimePitchAlgorithm = .spectral
 
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor [weak self] in
                 guard let self, self.player.currentItem === observedItem else { return }
-                switch observedItem.status {
-                case .readyToPlay:
-                    self.isCurrentItemReady = true
-                    let seconds = observedItem.duration.seconds
-                    if seconds.isFinite && seconds > 0 {
-                        self.onDurationUpdate?(seconds)
-                    }
-                    if let target = self.pendingSeekTime {
-                        self.pendingSeekTime = nil
-                        let cmTime = CMTime(seconds: max(0, target), preferredTimescale: 600)
-                        self.player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
-                    }
-                    self.syncEqualizerMixIfNeeded(for: observedItem)
-                case .failed:
-                    let msg = observedItem.error?.localizedDescription ?? "音频加载失败"
-                    self.onPlaybackFailed?(LogRedactor.redact(msg))
-                default:
-                    break
-                }
+                self.handleObservedStatus(for: observedItem)
             }
         }
 
@@ -209,6 +214,74 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         }
 
         player.replaceCurrentItem(with: item)
+        if item.status == .readyToPlay {
+            handleObservedStatus(for: item)
+        }
+    }
+
+    private func handleObservedStatus(for observedItem: AVPlayerItem) {
+        switch observedItem.status {
+        case .readyToPlay:
+            self.isCurrentItemReady = true
+            let seconds = observedItem.duration.seconds
+            if seconds.isFinite && seconds > 0 {
+                self.onDurationUpdate?(seconds)
+            }
+            if let target = self.pendingSeekTime {
+                self.pendingSeekTime = nil
+                let cmTime = CMTime(seconds: max(0, target), preferredTimescale: 600)
+                self.player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            self.syncEqualizerMixIfNeeded(for: observedItem)
+        case .failed:
+            let msg = observedItem.error?.localizedDescription ?? "音频加载失败"
+            self.onPlaybackFailed?(LogRedactor.redact(msg))
+        default:
+            break
+        }
+    }
+
+    private func buildPlayerItem(
+        source: ResolvedMediaSource,
+        cacheKey: String?,
+        markActiveCacheKey: Bool
+    ) -> (item: AVPlayerItem, loaderDelegate: CachingResourceLoaderDelegate?) {
+        let asset: AVURLAsset
+        var loaderDelegate: CachingResourceLoaderDelegate?
+        if !source.isLocalFile,
+           let cacheManager = streamCacheManager,
+           let cacheKey,
+           cacheManager.isCacheable(source: source),
+           let cachingURL = cacheManager.makeCachingURL(from: source.url) {
+            if markActiveCacheKey {
+                cacheManager.activeKey = cacheKey
+            }
+            let delegate = CachingResourceLoaderDelegate(
+                originalURL: source.url,
+                headers: source.headers,
+                cacheKey: cacheKey,
+                quality: source.quality,
+                resolverId: source.resolverId,
+                cacheManager: cacheManager
+            )
+            loaderDelegate = delegate
+            asset = AVURLAsset(url: cachingURL)
+            asset.resourceLoader.setDelegate(delegate, queue: resourceLoaderQueue)
+        } else {
+            if markActiveCacheKey {
+                streamCacheManager?.activeKey = cacheKey
+            }
+            let options: [String: Any]
+            if !source.isLocalFile && !source.headers.isEmpty {
+                options = ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
+            } else {
+                options = [:]
+            }
+            asset = AVURLAsset(url: source.url, options: options)
+        }
+        let item = AVPlayerItem(asset: asset)
+        item.audioTimePitchAlgorithm = .spectral
+        return (item, loaderDelegate)
     }
 
     public func play() {

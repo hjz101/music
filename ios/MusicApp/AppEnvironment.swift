@@ -47,6 +47,7 @@ final class AppEnvironment {
     static let keepScreenAwakeKey = "com.hjz101.music.keepScreenAwakeOnNowPlaying"
     static let sleepTimerFadeOutKey = "com.hjz101.music.sleepTimerFadeOutEnabled"
     static let sleepTimerFinishTrackKey = "com.hjz101.music.sleepTimerFinishCurrentTrack"
+    static let nextTrackPreloadKey = "com.hjz101.music.nextTrackPreloadEnabled"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
@@ -111,6 +112,12 @@ final class AppEnvironment {
         didSet {
             UserDefaults.standard.set(sleepTimerFinishCurrentTrack, forKey: Self.sleepTimerFinishTrackKey)
             playerService.sleepTimerFinishCurrentTrack = sleepTimerFinishCurrentTrack
+        }
+    }
+    var nextTrackPreloadEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(nextTrackPreloadEnabled, forKey: Self.nextTrackPreloadKey)
+            playerService.nextTrackPreloadEnabled = nextTrackPreloadEnabled
         }
     }
     private var screenAwakePolicy: ScreenAwakePolicy
@@ -241,6 +248,11 @@ final class AppEnvironment {
             self.sleepTimerFadeOutEnabled = true
         }
         self.sleepTimerFinishCurrentTrack = UserDefaults.standard.bool(forKey: Self.sleepTimerFinishTrackKey)
+        if UserDefaults.standard.object(forKey: Self.nextTrackPreloadKey) != nil {
+            self.nextTrackPreloadEnabled = UserDefaults.standard.bool(forKey: Self.nextTrackPreloadKey)
+        } else {
+            self.nextTrackPreloadEnabled = true
+        }
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -304,6 +316,7 @@ final class AppEnvironment {
         self.playerService.crossfadeDuration = self.crossfadeDuration
         self.playerService.sleepTimerFadeOutSeconds = self.sleepTimerFadeOutEnabled ? 15.0 : 0.0
         self.playerService.sleepTimerFinishCurrentTrack = self.sleepTimerFinishCurrentTrack
+        self.playerService.nextTrackPreloadEnabled = self.nextTrackPreloadEnabled
         self.playerService.onNowPlayingPresentationChanged = { [weak self] in
             guard let self else { return }
             self.liveActivityCoordinator.sync(from: self.playerService)

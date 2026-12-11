@@ -481,6 +481,25 @@ struct SourcesView: View {
 
             Toggle(
                 isOn: Binding(
+                    get: { env.nextTrackPreloadEnabled },
+                    set: { env.nextTrackPreloadEnabled = $0 }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("下一首智能预加载")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("曲尾 20 秒提前解析并预缓冲下一首，切歌几乎零停顿")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+            .padding(14)
+            .glassCard(cornerRadius: 20)
+
+            Toggle(
+                isOn: Binding(
                     get: { env.shakeToSkipEnabled },
                     set: { env.shakeToSkipEnabled = $0 }
                 )

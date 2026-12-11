@@ -92,10 +92,27 @@ public final class AudioPlayerService {
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var duration: TimeInterval = 0
     public var playMode: PlayMode = .loopAll {
-        didSet { persistSnapshot() }
+        didSet {
+            if playMode != oldValue {
+                invalidatePreload()
+            }
+            persistSnapshot()
+        }
     }
     public var preferredQuality: AudioQuality = .flac {
-        didSet { persistSnapshot() }
+        didSet {
+            if preferredQuality != oldValue {
+                invalidatePreload()
+            }
+            persistSnapshot()
+        }
+    }
+    public var nextTrackPreloadEnabled: Bool = true {
+        didSet {
+            if !nextTrackPreloadEnabled {
+                invalidatePreload()
+            }
+        }
     }
     public var equalizerSettings: EqualizerSettings = EqualizerSettings() {
         didSet { backend.applyEqualizer(equalizerSettings) }
@@ -173,7 +190,12 @@ public final class AudioPlayerService {
 
     public var preferExternalResolvers: Bool {
         get { playbackResolver.preferExternalResolvers }
-        set { playbackResolver.preferExternalResolvers = newValue }
+        set {
+            if playbackResolver.preferExternalResolvers != newValue {
+                playbackResolver.preferExternalResolvers = newValue
+                invalidatePreload()
+            }
+        }
     }
 
     private let backend: any AudioPlayerBackend
@@ -189,9 +211,25 @@ public final class AudioPlayerService {
     private let onTrackStarted: (@MainActor (Track) -> Void)?
     private let onListenSecondsAccumulated: (@MainActor (Track, TimeInterval) -> Void)?
 
+    private struct PreloadedNextTrack {
+        let trackKey: String
+        let requestedQuality: AudioQuality
+        let preferExternalResolvers: Bool
+        let source: ResolvedMediaSource
+        let cacheKey: String?
+        let preloadedAt: Date
+    }
+
+    private static let preloadValidityTTL: TimeInterval = 90.0
+    private static let preloadLeadSeconds: TimeInterval = 20.0
+
     private var playbackGeneration: UInt64 = 0
     private var activeLoadTask: Task<Void, Never>?
     private var activeLyricTask: Task<Void, Never>?
+    private var preloadTask: Task<Void, Never>?
+    private var preloadInFlightKey: String?
+    private var preloadedNextTrack: PreloadedNextTrack?
+    private var pendingShuffleNextIndex: Int?
     private var sleepTimerTask: Task<Void, Never>?
     private var fadeTask: Task<Void, Never>?
     private var isFadingOut: Bool = false
@@ -237,6 +275,7 @@ public final class AudioPlayerService {
 
     public func play(tracks: [Track], startIndex: Int = 0) {
         guard !tracks.isEmpty else { return }
+        invalidatePreload()
         let safeIndex = max(0, min(startIndex, tracks.count - 1))
         queue = tracks
         queueEntryIds = tracks.map { _ in UUID() }
@@ -264,6 +303,7 @@ public final class AudioPlayerService {
         let insertIdx = min((currentIndex ?? 0) + 1, queue.count)
         queue.insert(contentsOf: tracks, at: insertIdx)
         queueEntryIds.insert(contentsOf: tracks.map { _ in UUID() }, at: insertIdx)
+        invalidatePreload()
         persistSnapshot()
     }
 
@@ -303,6 +343,7 @@ public final class AudioPlayerService {
         queue = newQueue
         queueEntryIds = newIds
         currentIndex = nextActiveIndex ?? (newQueue.isEmpty ? nil : min(activeIdx ?? 0, newQueue.count - 1))
+        invalidatePreload()
         persistSnapshot()
         return removed
     }
@@ -321,10 +362,12 @@ public final class AudioPlayerService {
                 currentIndex = cur - 1
             } else if index == cur {
                 let nextIdx = min(cur, queue.count - 1)
+                invalidatePreload()
                 loadAndPlay(index: nextIdx, seekTo: 0)
                 return
             }
         }
+        invalidatePreload()
         persistSnapshot()
     }
 
@@ -347,12 +390,14 @@ public final class AudioPlayerService {
         if let activeOldIndex {
             currentIndex = tagged.firstIndex { $0.oldIndex == activeOldIndex }
         }
+        invalidatePreload()
         persistSnapshot()
     }
 
     public func clearQueue() {
         flushPendingListenSeconds()
         cancelFadeAndRestoreVolume()
+        invalidatePreload()
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
         playbackGeneration &+= 1
@@ -642,6 +687,11 @@ public final class AudioPlayerService {
         backend.pause()
         currentIndex = index
         let track = queue[index]
+        let targetKey = trackKey(track)
+        let quality = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
+        let reusablePreload = consumePreloadedIfValid(for: targetKey, requestedQuality: quality)
+        invalidatePreload(clearBackend: reusablePreload == nil)
+
         currentTime = startPosition
         lastObservedTime = startPosition
         lastPersistedProgressTime = startPosition
@@ -659,7 +709,6 @@ public final class AudioPlayerService {
 
         let resolvers = resolversProvider()
         let origin = originProviderLookup(track.sourceId)
-        let quality = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
         let resolverEngine = playbackResolver
         let cachedOrOffline: ResolvedMediaSource?
         do {
@@ -671,11 +720,12 @@ public final class AudioPlayerService {
         }
         let cacheKey = cacheKeyProvider?(track, quality)
 
-        if let localSource = cachedOrOffline {
-            activeQuality = localSource.quality
-            activeResolverId = localSource.resolverId
-            lastLoadedTrackKey = trackKey(track)
-            backend.load(source: localSource, cacheKey: cacheKey)
+        if let immediateSource = cachedOrOffline ?? reusablePreload?.source {
+            let effectiveCacheKey = (cachedOrOffline != nil) ? cacheKey : (reusablePreload?.cacheKey ?? cacheKey)
+            activeQuality = immediateSource.quality
+            activeResolverId = immediateSource.resolverId
+            lastLoadedTrackKey = targetKey
+            backend.load(source: immediateSource, cacheKey: effectiveCacheKey)
             if startPosition > 0 {
                 backend.seek(to: startPosition)
             }
@@ -818,8 +868,148 @@ public final class AudioPlayerService {
         case .loopAll:
             loadAndPlay(index: (cur + 1) % queue.count, seekTo: 0)
         case .shuffle:
-            let nextIdx = queue.count > 1 ? randomIndex(excluding: cur) : cur
+            let nextIdx: Int
+            if let planned = pendingShuffleNextIndex, queue.indices.contains(planned), planned != cur {
+                nextIdx = planned
+            } else {
+                nextIdx = queue.count > 1 ? randomIndex(excluding: cur) : cur
+            }
+            pendingShuffleNextIndex = nil
             loadAndPlay(index: nextIdx, seekTo: 0)
+        }
+    }
+
+    private func upcomingAutomaticTrackIndex() -> Int? {
+        guard !queue.isEmpty, let cur = currentIndex, queue.indices.contains(cur) else { return nil }
+        guard sleepTimerMode != .endOfTrack else { return nil }
+        switch playMode {
+        case .loopOne:
+            return nil
+        case .sequential:
+            return cur + 1 < queue.count ? cur + 1 : nil
+        case .loopAll:
+            return queue.count > 1 ? (cur + 1) % queue.count : nil
+        case .shuffle:
+            guard queue.count > 1 else { return nil }
+            if let existing = pendingShuffleNextIndex, queue.indices.contains(existing), existing != cur {
+                return existing
+            }
+            let picked = randomIndex(excluding: cur)
+            pendingShuffleNextIndex = picked
+            return picked
+        }
+    }
+
+    private func preloadNextTrackIfNeeded(currentSeconds: TimeInterval) {
+        guard nextTrackPreloadEnabled,
+              status == .playing,
+              abLoop?.isComplete != true,
+              duration > 15.0 else {
+            return
+        }
+        let remaining = duration - currentSeconds
+        let withinWindow = remaining <= Self.preloadLeadSeconds || (currentSeconds / duration) >= 0.75
+        guard withinWindow else { return }
+
+        guard let nextIdx = upcomingAutomaticTrackIndex(), queue.indices.contains(nextIdx) else { return }
+        let candidate = queue[nextIdx]
+        // Never preload local security-scoped files: LocalLibraryManager holds one active security scope
+        // for the currently playing file, so resolving a second local file would revoke the active scope.
+        guard candidate.sourceKind != .local else { return }
+
+        let candidateKey = trackKey(candidate)
+        let quality = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
+        let preferExternal = playbackResolver.preferExternalResolvers
+
+        if let existing = preloadedNextTrack,
+           existing.trackKey == candidateKey,
+           existing.requestedQuality == quality,
+           existing.preferExternalResolvers == preferExternal,
+           Date().timeIntervalSince(existing.preloadedAt) <= Self.preloadValidityTTL {
+            return
+        }
+        if preloadInFlightKey == candidateKey {
+            return
+        }
+
+        preloadTask?.cancel()
+        preloadInFlightKey = candidateKey
+        let generation = playbackGeneration
+        let cacheKey = cacheKeyProvider?(candidate, quality)
+
+        if let cachedOrOffline = try? localMediaLookup?(candidate, quality) {
+            preloadedNextTrack = PreloadedNextTrack(
+                trackKey: candidateKey,
+                requestedQuality: quality,
+                preferExternalResolvers: preferExternal,
+                source: cachedOrOffline,
+                cacheKey: cacheKey,
+                preloadedAt: Date()
+            )
+            preloadInFlightKey = nil
+            backend.preload(source: cachedOrOffline, cacheKey: cacheKey)
+            return
+        }
+
+        let resolvers = resolversProvider()
+        let origin = originProviderLookup(candidate.sourceId)
+        let resolverEngine = playbackResolver
+
+        preloadTask = Task(priority: .utility) { [weak self] in
+            do {
+                let resolved = try await resolverEngine.resolve(
+                    track: candidate,
+                    preferredQuality: quality,
+                    resolvers: resolvers,
+                    originProvider: origin
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self, self.playbackGeneration == generation, self.preloadInFlightKey == candidateKey else {
+                        return
+                    }
+                    let resolvedCacheKey = self.cacheKeyProvider?(candidate, resolved.quality) ?? cacheKey
+                    self.preloadedNextTrack = PreloadedNextTrack(
+                        trackKey: candidateKey,
+                        requestedQuality: quality,
+                        preferExternalResolvers: preferExternal,
+                        source: resolved,
+                        cacheKey: resolvedCacheKey,
+                        preloadedAt: Date()
+                    )
+                    self.preloadInFlightKey = nil
+                    self.backend.preload(source: resolved, cacheKey: resolvedCacheKey)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    if self?.preloadInFlightKey == candidateKey {
+                        self?.preloadInFlightKey = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func consumePreloadedIfValid(for targetKey: String, requestedQuality: AudioQuality) -> PreloadedNextTrack? {
+        guard let existing = preloadedNextTrack,
+              existing.trackKey == targetKey,
+              existing.requestedQuality == requestedQuality,
+              existing.preferExternalResolvers == playbackResolver.preferExternalResolvers,
+              Date().timeIntervalSince(existing.preloadedAt) <= Self.preloadValidityTTL else {
+            return nil
+        }
+        preloadedNextTrack = nil
+        return existing
+    }
+
+    private func invalidatePreload(clearBackend: Bool = true) {
+        preloadTask?.cancel()
+        preloadTask = nil
+        preloadInFlightKey = nil
+        preloadedNextTrack = nil
+        pendingShuffleNextIndex = nil
+        if clearBackend {
+            backend.clearPreload()
         }
     }
 
@@ -902,6 +1092,7 @@ public final class AudioPlayerService {
                 self.lastPresentationNotifyTime = seconds
                 self.onNowPlayingPresentationChanged?()
             }
+            self.preloadNextTrackIfNeeded(currentSeconds: seconds)
         }
         backend.onDurationUpdate = { [weak self] secs in
             guard let self, self.status == .playing || self.status == .paused else { return }
