@@ -1,18 +1,59 @@
 import Accelerate
 import AVFoundation
+import Darwin
 import Foundation
 import os
+
+/// Real-time-safe boolean flag backed by a heap-allocated `os_unfair_lock_s` with guaranteed address stability.
+final class RealtimeBoolFlag: @unchecked Sendable {
+    private let lockPtr: UnsafeMutablePointer<os_unfair_lock_s>
+    private var flag: Bool
+
+    init(_ initialValue: Bool = false) {
+        self.lockPtr = UnsafeMutablePointer<os_unfair_lock_s>.allocate(capacity: 1)
+        self.lockPtr.initialize(to: os_unfair_lock_s())
+        self.flag = initialValue
+    }
+
+    deinit {
+        lockPtr.deinitialize(count: 1)
+        lockPtr.deallocate()
+    }
+
+    func set(_ value: Bool) {
+        os_unfair_lock_lock(lockPtr)
+        flag = value
+        os_unfair_lock_unlock(lockPtr)
+    }
+
+    func get() -> Bool {
+        os_unfair_lock_lock(lockPtr)
+        let v = flag
+        os_unfair_lock_unlock(lockPtr)
+        return v
+    }
+
+    /// Non-blocking read for audio render threads; returns `false` if contended.
+    func tryGet() -> Bool {
+        guard os_unfair_lock_trylock(lockPtr) else { return false }
+        let v = flag
+        os_unfair_lock_unlock(lockPtr)
+        return v
+    }
+}
 
 /// Thread-safe, fixed-size spectrum output sink shared between the real-time audio tap and the UI layer.
 public final class AudioSpectrumSink: @unchecked Sendable {
     public let bandCount: Int
-    private var lock = os_unfair_lock_s()
+    private let lockPtr: UnsafeMutablePointer<os_unfair_lock_s>
     private let buffer: UnsafeMutablePointer<Float>
-    private var lastWriteUptime: TimeInterval = 0
+    private var lastWriteNanos: UInt64 = 0
 
     public init(bandCount: Int = 24) {
         let safeCount = max(4, min(64, bandCount))
         self.bandCount = safeCount
+        self.lockPtr = UnsafeMutablePointer<os_unfair_lock_s>.allocate(capacity: 1)
+        self.lockPtr.initialize(to: os_unfair_lock_s())
         self.buffer = UnsafeMutablePointer<Float>.allocate(capacity: safeCount)
         self.buffer.initialize(repeating: 0, count: safeCount)
     }
@@ -20,43 +61,46 @@ public final class AudioSpectrumSink: @unchecked Sendable {
     deinit {
         buffer.deinitialize(count: bandCount)
         buffer.deallocate()
+        lockPtr.deinitialize(count: 1)
+        lockPtr.deallocate()
     }
 
-    /// Non-blocking write for real-time audio render threads. Drops frame cleanly if lock is contended.
+    /// Non-blocking write for real-time audio render threads (zero ObjC dispatch, zero heap allocation).
     public func write(bands: UnsafePointer<Float>, count: Int) {
         let copyCount = min(bandCount, count)
         guard copyCount > 0 else { return }
-        guard os_unfair_lock_trylock(&lock) else { return }
+        guard os_unfair_lock_trylock(lockPtr) else { return }
         for i in 0..<copyCount {
             let v = bands[i]
             buffer[i] = v.isFinite ? min(1.0, max(0.0, v)) : 0.0
         }
-        lastWriteUptime = ProcessInfo.processInfo.systemUptime
-        os_unfair_lock_unlock(&lock)
+        lastWriteNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        os_unfair_lock_unlock(lockPtr)
     }
 
     public func reset() {
-        os_unfair_lock_lock(&lock)
+        os_unfair_lock_lock(lockPtr)
         for i in 0..<bandCount {
             buffer[i] = 0
         }
-        lastWriteUptime = 0
-        os_unfair_lock_unlock(&lock)
+        lastWriteNanos = 0
+        os_unfair_lock_unlock(lockPtr)
     }
 
     /// Reads the latest normalized `[0, 1]` spectrum bars for UI rendering.
     /// Returns zeros automatically when no audio frame arrived within `staleThresholdSeconds`.
     public func snapshot(staleThresholdSeconds: TimeInterval = 0.25) -> [Float] {
         var out = Array(repeating: Float(0), count: bandCount)
-        let now = ProcessInfo.processInfo.systemUptime
-        os_unfair_lock_lock(&lock)
-        let isFresh = lastWriteUptime > 0 && (now - lastWriteUptime) <= staleThresholdSeconds
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let thresholdNanos = UInt64(max(0.0, staleThresholdSeconds) * 1_000_000_000)
+        os_unfair_lock_lock(lockPtr)
+        let isFresh = lastWriteNanos > 0 && now >= lastWriteNanos && (now - lastWriteNanos) <= thresholdNanos
         if isFresh {
             for i in 0..<bandCount {
                 out[i] = buffer[i]
             }
         }
-        os_unfair_lock_unlock(&lock)
+        os_unfair_lock_unlock(lockPtr)
         return out
     }
 }
@@ -69,17 +113,19 @@ public final class AudioSpectrumAnalyzer: @unchecked Sendable {
 
     public let sampleRate: Double
     public let bandCount: Int
-    private weak var sink: AudioSpectrumSink?
+    // Strong reference avoids weak-load ARC traffic and prevents deallocation on the audio render thread.
+    private let sink: AudioSpectrumSink?
 
     private let fftSetup: FFTSetup?
-    private var hannWindow: [Float]
-    private var monoBuffer: [Float]
-    private var windowedBuffer: [Float]
-    private var realBuffer: [Float]
-    private var imagBuffer: [Float]
-    private var magnitudes: [Float]
-    private var smoothedBands: [Float]
-    private var bandBinRanges: [(lower: Int, upper: Int)]
+    private let hannWindow: UnsafeMutablePointer<Float>
+    private let monoBuffer: UnsafeMutablePointer<Float>
+    private let windowedBuffer: UnsafeMutablePointer<Float>
+    private let realBuffer: UnsafeMutablePointer<Float>
+    private let imagBuffer: UnsafeMutablePointer<Float>
+    private let magnitudes: UnsafeMutablePointer<Float>
+    private let smoothedBands: UnsafeMutablePointer<Float>
+    private let bandLowerBins: UnsafeMutablePointer<Int>
+    private let bandUpperBins: UnsafeMutablePointer<Int>
 
     public init(sampleRate: Double, bandCount: Int = 24, sink: AudioSpectrumSink? = nil) {
         let safeRate = sampleRate > 1000 ? sampleRate : 44100.0
@@ -89,26 +135,59 @@ public final class AudioSpectrumAnalyzer: @unchecked Sendable {
         self.sink = sink
         self.fftSetup = vDSP_create_fftsetup(Self.log2n, FFTRadix(kFFTRadix2))
 
-        self.hannWindow = Array(repeating: 0, count: Self.fftSize)
-        vDSP_hann_window(&self.hannWindow, vDSP_Length(Self.fftSize), Int32(vDSP_HANN_NORM))
+        self.hannWindow = .allocate(capacity: Self.fftSize)
+        self.hannWindow.initialize(repeating: 0, count: Self.fftSize)
+        vDSP_hann_window(self.hannWindow, vDSP_Length(Self.fftSize), Int32(vDSP_HANN_NORM))
 
-        self.monoBuffer = Array(repeating: 0, count: Self.fftSize)
-        self.windowedBuffer = Array(repeating: 0, count: Self.fftSize)
-        self.realBuffer = Array(repeating: 0, count: Self.halfSize)
-        self.imagBuffer = Array(repeating: 0, count: Self.halfSize)
-        self.magnitudes = Array(repeating: 0, count: Self.halfSize)
-        self.smoothedBands = Array(repeating: 0, count: safeBands)
-        self.bandBinRanges = Self.computeLogBandRanges(sampleRate: safeRate, bandCount: safeBands)
+        self.monoBuffer = .allocate(capacity: Self.fftSize)
+        self.monoBuffer.initialize(repeating: 0, count: Self.fftSize)
+
+        self.windowedBuffer = .allocate(capacity: Self.fftSize)
+        self.windowedBuffer.initialize(repeating: 0, count: Self.fftSize)
+
+        self.realBuffer = .allocate(capacity: Self.halfSize)
+        self.realBuffer.initialize(repeating: 0, count: Self.halfSize)
+
+        self.imagBuffer = .allocate(capacity: Self.halfSize)
+        self.imagBuffer.initialize(repeating: 0, count: Self.halfSize)
+
+        self.magnitudes = .allocate(capacity: Self.halfSize)
+        self.magnitudes.initialize(repeating: 0, count: Self.halfSize)
+
+        self.smoothedBands = .allocate(capacity: safeBands)
+        self.smoothedBands.initialize(repeating: 0, count: safeBands)
+
+        let ranges = Self.computeLogBandRanges(sampleRate: safeRate, bandCount: safeBands)
+        self.bandLowerBins = .allocate(capacity: safeBands)
+        self.bandUpperBins = .allocate(capacity: safeBands)
+        for i in 0..<safeBands {
+            self.bandLowerBins.advanced(by: i).initialize(to: ranges[i].lower)
+            self.bandUpperBins.advanced(by: i).initialize(to: ranges[i].upper)
+        }
     }
 
     deinit {
         if let fftSetup {
             vDSP_destroy_fftsetup(fftSetup)
         }
-    }
-
-    public func currentBands() -> [Float] {
-        smoothedBands
+        hannWindow.deinitialize(count: Self.fftSize)
+        hannWindow.deallocate()
+        monoBuffer.deinitialize(count: Self.fftSize)
+        monoBuffer.deallocate()
+        windowedBuffer.deinitialize(count: Self.fftSize)
+        windowedBuffer.deallocate()
+        realBuffer.deinitialize(count: Self.halfSize)
+        realBuffer.deallocate()
+        imagBuffer.deinitialize(count: Self.halfSize)
+        imagBuffer.deallocate()
+        magnitudes.deinitialize(count: Self.halfSize)
+        magnitudes.deallocate()
+        smoothedBands.deinitialize(count: bandCount)
+        smoothedBands.deallocate()
+        bandLowerBins.deinitialize(count: bandCount)
+        bandLowerBins.deallocate()
+        bandUpperBins.deinitialize(count: bandCount)
+        bandUpperBins.deallocate()
     }
 
     public func processNonInterleaved(bufferList: UnsafeMutableAudioBufferListPointer, frameCount: Int) {
@@ -191,32 +270,27 @@ public final class AudioSpectrumAnalyzer: @unchecked Sendable {
         guard let fftSetup else { return }
 
         // Apply Hann window
-        vDSP_vmul(monoBuffer, 1, hannWindow, 1, &windowedBuffer, 1, vDSP_Length(Self.fftSize))
+        vDSP_vmul(monoBuffer, 1, hannWindow, 1, windowedBuffer, 1, vDSP_Length(Self.fftSize))
 
-        // Pack real samples into split complex format and run real-to-complex FFT
-        realBuffer.withUnsafeMutableBufferPointer { realPtr in
-            imagBuffer.withUnsafeMutableBufferPointer { imagPtr in
-                var split = DSPSplitComplex(realp: realPtr.baseAddress!, imagp: imagPtr.baseAddress!)
-                windowedBuffer.withUnsafeBytes { rawBytes in
-                    let complexPtr = rawBytes.bindMemory(to: DSPComplex.self)
-                    vDSP_ctoz(complexPtr.baseAddress!, 2, &split, 1, vDSP_Length(Self.halfSize))
-                }
-                vDSP_fft_zrip(fftSetup, &split, 1, Self.log2n, FFTDirection(FFT_FORWARD))
-                vDSP_zvmags(&split, 1, &magnitudes, 1, vDSP_Length(Self.halfSize))
-            }
+        // Rebind temporarily to DSPComplex without violating Float memory binding, then run real-to-complex FFT.
+        var split = DSPSplitComplex(realp: realBuffer, imagp: imagBuffer)
+        windowedBuffer.withMemoryRebound(to: DSPComplex.self, capacity: Self.halfSize) { complexPtr in
+            vDSP_ctoz(complexPtr, 2, &split, 1, vDSP_Length(Self.halfSize))
         }
+        vDSP_fft_zrip(fftSetup, &split, 1, Self.log2n, FFTDirection(FFT_FORWARD))
+        vDSP_zvmags(&split, 1, magnitudes, 1, vDSP_Length(Self.halfSize))
 
-        // Normalize FFT magnitudes and map to log-spaced dB bars [0, 1]
-        // For vDSP_fft_zrip of length N with Hann window, full-scale sine has squared magnitude ~(N/2)^2.
+        // Normalize FFT magnitudes and map to log-spaced dB bars [0, 1] (bins 1...255 skip DC+Nyquist at bin 0).
         let normScale: Float = 1.0 / Float(Self.halfSize * Self.halfSize)
         let minDb: Float = -56.0
         let maxDb: Float = -4.0
         let dbRange = maxDb - minDb
 
         for b in 0..<bandCount {
-            let range = bandBinRanges[b]
+            let low = bandLowerBins[b]
+            let high = bandUpperBins[b]
             var peakMagSq: Float = 0
-            for bin in range.lower...range.upper {
+            for bin in low...high {
                 let m = magnitudes[bin]
                 if m.isFinite && m > peakMagSq {
                     peakMagSq = m
@@ -236,13 +310,7 @@ public final class AudioSpectrumAnalyzer: @unchecked Sendable {
             smoothedBands[b] = prev + alpha * (target - prev)
         }
 
-        if let sink {
-            smoothedBands.withUnsafeBufferPointer { ptr in
-                if let base = ptr.baseAddress {
-                    sink.write(bands: base, count: bandCount)
-                }
-            }
-        }
+        sink?.write(bands: smoothedBands, count: bandCount)
     }
 
     private static func computeLogBandRanges(sampleRate: Double, bandCount: Int) -> [(lower: Int, upper: Int)] {

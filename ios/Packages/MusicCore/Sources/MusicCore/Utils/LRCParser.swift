@@ -60,7 +60,7 @@ public struct LyricDocument: Equatable, Sendable {
     public let isSynced: Bool
 
     public var hasTranslation: Bool {
-        lines.contains { ($0.translation?.isEmpty == false) }
+        lines.contains { ($0.translation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) }
     }
 
     public init(lines: [LyricLine], offsetMilliseconds: Int = 0, isSynced: Bool = true) {
@@ -123,8 +123,9 @@ public enum LRCParser {
         resultLines.reserveCapacity(sortedMain.count)
 
         if sortedTrans.isEmpty {
-            // Auto-merge inline dual-timestamp bilingual lines (e.g., [00:12.34]Hello\n[00:12.34]你好)
-            // when exactly 2 distinct entries share the same timestamp (avoiding 3+ header credit blocks).
+            // Require document-level bilingual evidence before auto-merging inline dual-timestamp pairs
+            // so 2-line [00:00] monolingual credit blocks or single duet overlaps aren't misclassified as translations.
+            let shouldAutoMerge = hasInlineBilingualEvidence(in: sortedMain)
             var idx = 0
             while idx < sortedMain.count {
                 let entry = sortedMain[idx]
@@ -134,7 +135,9 @@ public enum LRCParser {
                 }
                 let groupCount = groupEnd - idx
                 let adjustedTime = max(0, entry.rawTime - offsetSeconds)
-                if groupCount == 2,
+                if shouldAutoMerge,
+                   groupCount == 2,
+                   entry.rawTime > 0.05 || hasScriptDivergence(entry.text, sortedMain[idx + 1].text),
                    sortedMain[idx + 1].text != entry.text {
                     resultLines.append(
                         LyricLine(
@@ -184,6 +187,52 @@ public enum LRCParser {
         }
 
         return LyricDocument(lines: resultLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: true)
+    }
+
+    private static func hasInlineBilingualEvidence(in sortedMain: [RawEntry]) -> Bool {
+        var bodyDualPairs = 0
+        var divergentPairs = 0
+        var idx = 0
+        while idx < sortedMain.count {
+            let entry = sortedMain[idx]
+            var groupEnd = idx + 1
+            while groupEnd < sortedMain.count && abs(sortedMain[groupEnd].rawTime - entry.rawTime) <= 0.02 {
+                groupEnd += 1
+            }
+            if groupEnd - idx == 2 && sortedMain[idx + 1].text != entry.text {
+                if entry.rawTime > 0.05 {
+                    bodyDualPairs += 1
+                }
+                if hasScriptDivergence(entry.text, sortedMain[idx + 1].text) {
+                    divergentPairs += 1
+                }
+            }
+            idx = groupEnd
+        }
+        return bodyDualPairs >= 2 || divergentPairs >= 1
+    }
+
+    private static func hasScriptDivergence(_ lhs: String, _ rhs: String) -> Bool {
+        let lhsHasCJK = containsCJK(lhs)
+        let rhsHasCJK = containsCJK(rhs)
+        let lhsHasLatinOrKanaOrHangul = containsNonCJKScript(lhs)
+        let rhsHasLatinOrKanaOrHangul = containsNonCJKScript(rhs)
+        return (lhsHasLatinOrKanaOrHangul && !lhsHasCJK && rhsHasCJK)
+            || (rhsHasLatinOrKanaOrHangul && !rhsHasCJK && lhsHasCJK)
+    }
+
+    private static func containsCJK(_ s: String) -> Bool {
+        s.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+    }
+
+    private static func containsNonCJKScript(_ s: String) -> Bool {
+        s.unicodeScalars.contains { v in
+            let x = v.value
+            return (0x0041...0x005A).contains(x)
+                || (0x0061...0x007A).contains(x)
+                || (0x3040...0x30FF).contains(x) // Hiragana & Katakana
+                || (0xAC00...0xD7AF).contains(x) // Hangul
+        }
     }
 
     private static let metadataTagRegex = try! NSRegularExpression(

@@ -288,11 +288,17 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
     private var receivedRanges: [Range<Int64>] = []
     private var didPersistCache = false
 
-    private lazy var session: URLSession = {
+    private var activeSession: URLSession?
+    private var isInvalidated = false
+
+    private var session: URLSession {
+        if let activeSession { return activeSession }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 30
-        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
-    }()
+        let created = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+        activeSession = created
+        return created
+    }
 
     public init(
         originalURL: URL,
@@ -311,8 +317,34 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
         super.init()
     }
 
+    /// Cancels all in-flight loading tasks, breaks the `URLSession(delegate: self)` retain cycle,
+    /// and cleans up any unpersisted temporary cache file.
+    public func invalidate() {
+        let (tasks, contexts, existingSession): ([URLSessionDataTask], [TaskContext], URLSession?) = lock.withLock {
+            guard !isInvalidated else { return ([], [], nil) }
+            isInvalidated = true
+            let allTasks = Array(tasksByRequestId.values)
+            let allContexts = Array(taskContexts.values)
+            tasksByRequestId.removeAll()
+            taskContexts.removeAll()
+            let s = activeSession
+            activeSession = nil
+            cleanupTempCacheFile()
+            return (allTasks, allContexts, s)
+        }
+        for task in tasks {
+            task.cancel()
+        }
+        for ctx in contexts {
+            if !ctx.loadingRequest.isFinished && !ctx.loadingRequest.isCancelled {
+                ctx.loadingRequest.finishLoading(with: URLError(.cancelled))
+            }
+        }
+        existingSession?.invalidateAndCancel()
+    }
+
     deinit {
-        session.invalidateAndCancel()
+        activeSession?.invalidateAndCancel()
         cleanupTempCacheFile()
     }
 

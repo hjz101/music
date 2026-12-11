@@ -10,9 +10,11 @@ struct AudioSpectrumView: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isActive)) { _ in
-            let bands = isActive ? player.currentSpectrumBands(count: barCount) : Array(repeating: Float(0), count: barCount)
+            let safeBarCount = max(4, barCount)
+            let bands = isActive ? player.currentSpectrumBands(count: safeBarCount) : Array(repeating: Float(0), count: safeBarCount)
             Canvas { context, size in
-                let count = max(1, bands.count)
+                guard !bands.isEmpty else { return }
+                let count = bands.count
                 let spacing: CGFloat = luminous ? 4 : 3
                 let totalSpacing = spacing * CGFloat(count - 1)
                 let barWidth = max(2, (size.width - totalSpacing) / CGFloat(count))

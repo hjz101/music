@@ -93,6 +93,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         let cacheKey: String?
         let item: AVPlayerItem
         let loaderDelegate: CachingResourceLoaderDelegate?
+        let warmupTask: Task<Void, Never>?
     }
     private var preloadedEntry: PreloadedItemEntry?
     private nonisolated(unsafe) var timeObserver: Any?
@@ -122,6 +123,9 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     }
 
     deinit {
+        activeLoaderDelegate?.invalidate()
+        preloadedEntry?.warmupTask?.cancel()
+        preloadedEntry?.loaderDelegate?.invalidate()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
         if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
@@ -145,18 +149,27 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
            existing.item.status != .failed {
             return
         }
+        clearPreload()
         let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: false)
         built.item.preferredForwardBufferDuration = 10
+        let asset = built.item.asset
+        // Pre-warm asset container metadata and tracks so AVFoundation opens the connection before track switch.
+        let warmupTask = Task(priority: .utility) {
+            _ = try? await asset.load(.isPlayable, .duration, .tracks)
+        }
         preloadedEntry = PreloadedItemEntry(
             url: source.url,
             headers: source.headers,
             cacheKey: cacheKey,
             item: built.item,
-            loaderDelegate: built.loaderDelegate
+            loaderDelegate: built.loaderDelegate,
+            warmupTask: warmupTask
         )
     }
 
     public func clearPreload() {
+        preloadedEntry?.warmupTask?.cancel()
+        preloadedEntry?.loaderDelegate?.invalidate()
         preloadedEntry = nil
     }
 
@@ -165,6 +178,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         equalizerAttachTask?.cancel()
         equalizerAttachTask = nil
         equalizerAttachingItem = nil
+        activeLoaderDelegate?.invalidate()
         activeLoaderDelegate = nil
         isCurrentItemReady = false
         pendingSeekTime = nil
@@ -175,13 +189,14 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
            preloaded.headers == source.headers,
            preloaded.cacheKey == cacheKey,
            preloaded.item.status != .failed {
+            preloaded.warmupTask?.cancel()
             preloadedEntry = nil
             streamCacheManager?.activeKey = cacheKey
             activeLoaderDelegate = preloaded.loaderDelegate
             item = preloaded.item
             item.preferredForwardBufferDuration = 0
         } else {
-            preloadedEntry = nil
+            clearPreload()
             let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: true)
             activeLoaderDelegate = built.loaderDelegate
             item = built.item
@@ -330,25 +345,29 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     public func applyEqualizer(_ settings: EqualizerSettings) {
         equalizerController.update(settings: settings)
-        updateAudioTapAttachment()
+        updateAudioTapAttachment(allowDetachOnActiveItem: true)
     }
 
     public func setSpectrumEnabled(_ enabled: Bool) {
         equalizerController.setSpectrumEnabled(enabled)
-        updateAudioTapAttachment()
+        // Never detach an already-playing item's audioMix when hibernating spectrum in background;
+        // RealtimeBoolFlag already bypasses FFT with zero CoreAudio graph rebuild glitches.
+        updateAudioTapAttachment(allowDetachOnActiveItem: false)
     }
 
     public func readSpectrumBands() -> [Float] {
         equalizerController.spectrumSink.snapshot()
     }
 
-    private func updateAudioTapAttachment() {
+    private func updateAudioTapAttachment(allowDetachOnActiveItem: Bool) {
         guard let item = player.currentItem else { return }
         if !equalizerController.needsAudioTap {
             equalizerAttachTask?.cancel()
             equalizerAttachTask = nil
             equalizerAttachingItem = nil
-            item.audioMix = nil
+            if allowDetachOnActiveItem {
+                item.audioMix = nil
+            }
         } else if isCurrentItemReady {
             syncEqualizerMixIfNeeded(for: item)
         }

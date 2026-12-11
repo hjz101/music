@@ -80,6 +80,7 @@ final class AppEnvironment {
             if let data = try? JSONEncoder().encode(dataSaverSettings) {
                 UserDefaults.standard.set(data, forKey: Self.dataSaverSettingsKey)
             }
+            playerService.invalidatePreload()
             applyDownloadNetworkPolicy()
         }
     }
@@ -291,6 +292,11 @@ final class AppEnvironment {
                 return dlManager.localMediaSource(for: track)
                     ?? cacheManager.completeCachedSource(for: track, quality: quality)
             },
+            cachedMediaLookup: { track, quality in
+                guard track.sourceKind != .local else { return nil }
+                return dlManager.localMediaSource(for: track)
+                    ?? cacheManager.completeCachedSource(for: track, quality: quality)
+            },
             localLyricsLookup: { track, fileURL in
                 if let fileURL {
                     return await LocalLibraryManager.readEmbeddedOrSiblingLyrics(from: fileURL)
@@ -352,6 +358,7 @@ final class AppEnvironment {
             self?.scheduleSpotlightReindex()
         }
         netMonitor.onNetworkChanged = { [weak self] _, _ in
+            self?.playerService.invalidatePreload()
             self?.applyDownloadNetworkPolicy()
         }
         AppCommandCenter.shared.environment = self

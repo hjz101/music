@@ -17,6 +17,11 @@ struct LyricPosterTransferable: Transferable {
 struct LyricShareCardView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
+
+    private var lyricDisplayMode: LyricDisplayMode {
+        LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
+    }
 
     let track: Track
     let lines: [LyricLine]
@@ -114,11 +119,15 @@ struct LyricShareCardView: View {
             .onChange(of: colorScheme) { _, _ in
                 rerenderPoster()
             }
+            .onChange(of: lyricDisplayModeRaw) { _, _ in
+                rerenderPoster()
+            }
         }
     }
 
     private func lyricSelectRow(_ line: LyricLine) -> some View {
         let isSelected = selectedIds.contains(line.id)
+        let formatted = lyricDisplayMode.formattedLines(for: line)
         return Button {
             toggleSelection(line.id)
         } label: {
@@ -127,11 +136,11 @@ struct LyricShareCardView: View {
                     .font(.system(size: 16))
                     .foregroundStyle(isSelected ? AppTheme.accentPrimary : AppTheme.textTertiary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(line.text)
+                    Text(formatted.primary)
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.textPrimary)
                         .multilineTextAlignment(.leading)
-                    if let trans = line.translation, !trans.isEmpty {
+                    if let trans = formatted.secondary, !trans.isEmpty {
                         Text(trans)
                             .font(.caption)
                             .foregroundStyle(AppTheme.textSecondary)
@@ -171,7 +180,8 @@ struct LyricShareCardView: View {
                     track: track,
                     lines: selectedLines,
                     coverImage: coverImage,
-                    isDark: colorScheme == .dark
+                    isDark: colorScheme == .dark,
+                    displayMode: lyricDisplayMode
                 )
                 .frame(maxHeight: 280)
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -206,7 +216,8 @@ struct LyricShareCardView: View {
             track: track,
             lines: selectedLines.isEmpty ? Array(lines.prefix(2)) : selectedLines,
             coverImage: coverImage,
-            isDark: colorScheme == .dark
+            isDark: colorScheme == .dark,
+            displayMode: lyricDisplayMode
         )
         .frame(width: 360)
 
@@ -262,6 +273,7 @@ private struct LyricPosterCanvas: View {
     let lines: [LyricLine]
     let coverImage: UIImage?
     let isDark: Bool
+    let displayMode: LyricDisplayMode
 
     var body: some View {
         let bgColors: [Color] = isDark
@@ -316,12 +328,13 @@ private struct LyricPosterCanvas: View {
                     .padding(.bottom, -16)
 
                 ForEach(lines) { line in
+                    let formatted = displayMode.formattedLines(for: line)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(line.text)
+                        Text(formatted.primary)
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(primaryText)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let trans = line.translation, !trans.isEmpty {
+                        if let trans = formatted.secondary, !trans.isEmpty {
                             Text(trans)
                                 .font(.footnote)
                                 .foregroundStyle(secondaryText)

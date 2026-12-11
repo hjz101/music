@@ -217,6 +217,7 @@ public final class AudioPlayerService {
     private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
     private let resolversProvider: @MainActor () -> [any MediaURLResolver]
     private let localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)?
+    private let cachedMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)?
     private let localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)?
     private let customLyricsLookup: (@MainActor (Track) -> LyricDocument?)?
     private let cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)?
@@ -264,6 +265,7 @@ public final class AudioPlayerService {
         originProviderLookup: @escaping @MainActor (String) -> (any MusicSourceProvider)?,
         resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
         localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)? = nil,
+        cachedMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)? = nil,
         localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)? = nil,
         customLyricsLookup: (@MainActor (Track) -> LyricDocument?)? = nil,
         cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)? = nil,
@@ -277,6 +279,7 @@ public final class AudioPlayerService {
         self.originProviderLookup = originProviderLookup
         self.resolversProvider = resolversProvider
         self.localMediaLookup = localMediaLookup
+        self.cachedMediaLookup = cachedMediaLookup
         self.localLyricsLookup = localLyricsLookup
         self.customLyricsLookup = customLyricsLookup
         self.cacheKeyProvider = cacheKeyProvider
@@ -458,11 +461,12 @@ public final class AudioPlayerService {
     public func pause() {
         pausedByHeadphoneDisconnect = false
         flushPendingListenSeconds()
-        cancelFadeAndRestoreVolume()
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
         playbackGeneration &+= 1
+        // Pause AVPlayer BEFORE restoring volume to 1.0 to avoid an audible volume burst during sleep fade-out.
         backend.pause()
+        cancelFadeAndRestoreVolume(restoreSleepFade: true)
         if status == .playing || status == .loading {
             status = .paused
             syncNowPlaying()
@@ -496,7 +500,7 @@ public final class AudioPlayerService {
 
     private func performSeek(to time: TimeInterval, isLoopJump: Bool) {
         let clamped = max(0, duration > 0 ? min(time, duration) : time)
-        cancelFadeAndRestoreVolume()
+        cancelFadeAndRestoreVolume(restoreSleepFade: false)
         if !isLoopJump {
             abLoopAwaitingReset = false
             if let loop = abLoop, let end = loop.end, clamped >= end {
@@ -558,6 +562,7 @@ public final class AudioPlayerService {
         case .endOfTrack:
             sleepTimerMode = .endOfTrack
             sleepTimerRemaining = nil
+            invalidatePreload()
         case .countdown(let seconds):
             guard seconds.isFinite, seconds > 0 else {
                 sleepTimerMode = .off
@@ -574,10 +579,11 @@ public final class AudioPlayerService {
                     if remaining <= 0 {
                         self.sleepTimerTask = nil
                         self.sleepTimerRemaining = nil
-                        if self.sleepTimerFinishCurrentTrack && self.currentTrack != nil && self.status == .playing {
+                        if self.sleepTimerFinishCurrentTrack && self.currentTrack != nil && (self.status == .playing || self.status == .loading) {
                             self.sleepTimerVolumeFactor = 1.0
                             self.applyCombinedVolume()
                             self.sleepTimerMode = .endOfTrack
+                            self.invalidatePreload()
                             self.onNowPlayingPresentationChanged?()
                             return
                         }
@@ -585,6 +591,7 @@ public final class AudioPlayerService {
                         self.pause()
                         self.sleepTimerVolumeFactor = 1.0
                         self.applyCombinedVolume()
+                        self.onNowPlayingPresentationChanged?()
                         return
                     }
                     self.sleepTimerRemaining = remaining
@@ -691,7 +698,7 @@ public final class AudioPlayerService {
         guard queue.indices.contains(index) else { return }
 
         flushPendingListenSeconds()
-        cancelFadeAndRestoreVolume()
+        cancelFadeAndRestoreVolume(restoreSleepFade: false)
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
         playbackGeneration &+= 1
@@ -840,9 +847,10 @@ public final class AudioPlayerService {
         guard !queue.isEmpty else { return }
         if !manual && sleepTimerMode == .endOfTrack {
             flushPendingListenSeconds()
-            cancelFadeAndRestoreVolume()
-            cancelSleepTimer()
+            // Pause AVPlayer BEFORE resetting volume so end-of-track fade-out never pops back to 100%.
             backend.pause()
+            cancelFadeAndRestoreVolume(restoreSleepFade: true)
+            cancelSleepTimer()
             backend.seek(to: 0)
             currentTime = 0
             lastObservedTime = 0
@@ -951,7 +959,7 @@ public final class AudioPlayerService {
         let generation = playbackGeneration
         let cacheKey = cacheKeyProvider?(candidate, quality)
 
-        if let cachedOrOffline = try? localMediaLookup?(candidate, quality) {
+        if let cachedOrOffline = cachedMediaLookup?(candidate, quality) {
             preloadedNextTrack = PreloadedNextTrack(
                 trackKey: candidateKey,
                 requestedQuality: quality,
@@ -996,9 +1004,10 @@ public final class AudioPlayerService {
                 }
             } catch {
                 await MainActor.run { [weak self] in
-                    if self?.preloadInFlightKey == candidateKey {
-                        self?.preloadInFlightKey = nil
+                    guard let self, self.playbackGeneration == generation, self.preloadInFlightKey == candidateKey else {
+                        return
                     }
+                    self.preloadInFlightKey = nil
                 }
             }
         }
@@ -1016,7 +1025,7 @@ public final class AudioPlayerService {
         return existing
     }
 
-    private func invalidatePreload(clearBackend: Bool = true) {
+    public func invalidatePreload(clearBackend: Bool = true) {
         preloadTask?.cancel()
         preloadTask = nil
         preloadInFlightKey = nil
@@ -1204,12 +1213,14 @@ public final class AudioPlayerService {
         }
     }
 
-    private func cancelFadeAndRestoreVolume() {
+    private func cancelFadeAndRestoreVolume(restoreSleepFade: Bool = true) {
         fadeTask?.cancel()
         fadeTask = nil
         isFadingOut = false
         crossfadeVolumeFactor = 1.0
-        sleepTimerVolumeFactor = 1.0
+        if restoreSleepFade {
+            sleepTimerVolumeFactor = 1.0
+        }
         applyCombinedVolume()
     }
 
