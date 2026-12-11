@@ -30,6 +30,30 @@ public struct TopArtistStat: Identifiable, Equatable, Sendable {
     }
 }
 
+public enum ListeningStatsPeriod: String, CaseIterable, Identifiable, Sendable {
+    case last7Days
+    case last30Days
+    case allTime
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .last7Days: return "近 7 天"
+        case .last30Days: return "近 30 天"
+        case .allTime: return "全部"
+        }
+    }
+
+    public func cutoffDate(from now: Date = Date()) -> Date? {
+        switch self {
+        case .last7Days: return now.addingTimeInterval(-7 * 24 * 3600)
+        case .last30Days: return now.addingTimeInterval(-30 * 24 * 3600)
+        case .allTime: return nil
+        }
+    }
+}
+
 public struct ListeningStats: Equatable, Sendable {
     public let totalPlays: Int
     public let uniqueTrackCount: Int
@@ -52,6 +76,28 @@ public struct ListeningStats: Equatable, Sendable {
         self.topTracks = topTracks
         self.topArtists = topArtists
         self.sourceCounts = sourceCounts
+    }
+
+    public var recapPersonaTag: String {
+        guard totalPlays > 0 else { return "音乐旅人" }
+        if let first = topTracks.first,
+           totalPlays >= 5,
+           Double(first.playCount) / Double(totalPlays) >= 0.35 {
+            return "单曲循环派"
+        }
+        let activeSources = sourceCounts.values.filter { $0 > 0 }.count
+        let localPlays = sourceCounts[.local] ?? 0
+        let remotePlays = (sourceCounts[.webdav] ?? 0) + (sourceCounts[.opensubsonic] ?? 0)
+        if Double(localPlays) / Double(totalPlays) >= 0.6 {
+            return "无损本地收藏家"
+        }
+        if Double(remotePlays) / Double(totalPlays) >= 0.5 {
+            return "私有云曲库玩家"
+        }
+        if activeSources >= 2 {
+            return "跨源探索者"
+        }
+        return "专注聆听者"
     }
 }
 
@@ -509,7 +555,10 @@ public final class LibraryStore {
         }
     }
 
-    public func computeListeningStats() -> ListeningStats {
+    public func computeListeningStats(
+        period: ListeningStatsPeriod = .allTime,
+        now: Date = Date()
+    ) -> ListeningStats {
         guard hasPlayHistoryEntity else {
             return ListeningStats(
                 totalPlays: 0,
@@ -523,7 +572,9 @@ public final class LibraryStore {
         let descriptor = FetchDescriptor<PlayHistoryRecord>(
             sortBy: [SortDescriptor(\.playCount, order: .reverse), SortDescriptor(\.playedAt, order: .reverse)]
         )
-        let records = (try? modelContext.fetch(descriptor)) ?? []
+        let allRecords = (try? modelContext.fetch(descriptor)) ?? []
+        let cutoff = period.cutoffDate(from: now)
+        let records = cutoff.map { date in allRecords.filter { $0.playedAt >= date } } ?? allRecords
 
         var totalPlays = 0
         var totalSeconds: TimeInterval = 0

@@ -3,24 +3,48 @@ import SwiftUI
 
 struct ListeningStatsView: View {
     @Environment(AppEnvironment.self) private var env
+    @State private var selectedPeriod: ListeningStatsPeriod = .allTime
     @State private var stats: ListeningStats?
+    @State private var showRecapPoster = false
 
     var body: some View {
         ZStack {
             PastelMeshBackground(artworkURL: env.playerService.currentTrack?.artworkURL, artworkOpacity: 0.16)
 
-            if let currentStats = stats, currentStats.totalPlays > 0 {
+            if let currentStats = stats {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
-                        summaryGrid(currentStats)
-                        sourceBreakdownSection(currentStats)
-
-                        if !currentStats.topArtists.isEmpty {
-                            topArtistsSection(currentStats.topArtists)
+                        Picker("统计周期", selection: $selectedPeriod) {
+                            ForEach(ListeningStatsPeriod.allCases) { period in
+                                Text(period.displayName).tag(period)
+                            }
                         }
+                        .pickerStyle(.segmented)
 
-                        if !currentStats.topTracks.isEmpty {
-                            topTracksSection(currentStats.topTracks)
+                        if currentStats.totalPlays > 0 {
+                            if selectedPeriod != .allTime {
+                                Text("展示「\(selectedPeriod.displayName)」内收听过曲目的累计播放统计")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+
+                            summaryGrid(currentStats)
+                            sourceBreakdownSection(currentStats)
+
+                            if !currentStats.topArtists.isEmpty {
+                                topArtistsSection(currentStats.topArtists)
+                            }
+
+                            if !currentStats.topTracks.isEmpty {
+                                topTracksSection(currentStats.topTracks)
+                            }
+                        } else {
+                            ContentUnavailableView(
+                                selectedPeriod == .allTime ? "暂无听歌统计" : "\(selectedPeriod.displayName)暂无播放记录",
+                                systemImage: "chart.bar.xaxis",
+                                description: Text("播放歌曲后会自动统计收听时长、最常听歌曲与歌手排行")
+                            )
+                            .padding(.top, 44)
                         }
                     }
                     .padding(.horizontal, 18)
@@ -28,14 +52,8 @@ struct ListeningStatsView: View {
                     .padding(.bottom, env.playerService.currentTrack == nil ? 36 : 108)
                 }
                 .refreshable {
-                    stats = env.libraryStore.computeListeningStats()
+                    reloadStats()
                 }
-            } else if stats != nil {
-                ContentUnavailableView(
-                    "暂无听歌统计",
-                    systemImage: "chart.bar.xaxis",
-                    description: Text("播放歌曲后会自动统计收听时长、最常听歌曲与歌手排行")
-                )
             } else {
                 ProgressView()
                     .tint(AppTheme.accentInk)
@@ -43,12 +61,36 @@ struct ListeningStatsView: View {
         }
         .navigationTitle("听歌统计")
         .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            if let currentStats = stats, currentStats.totalPlays > 0 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showRecapPoster = true
+                    } label: {
+                        Label("回顾海报", systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showRecapPoster) {
+            ListeningRecapPosterView(initialPeriod: selectedPeriod)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
         .task {
-            stats = env.libraryStore.computeListeningStats()
+            reloadStats()
         }
-        .onChange(of: env.libraryStore.playHistory.count) { _, _ in
-            stats = env.libraryStore.computeListeningStats()
+        .onChange(of: selectedPeriod) { _, _ in
+            reloadStats()
         }
+        .onChange(of: env.libraryStore.historyRevision) { _, _ in
+            reloadStats()
+        }
+    }
+
+    private func reloadStats() {
+        stats = env.libraryStore.computeListeningStats(period: selectedPeriod)
     }
 
     private func summaryGrid(_ stats: ListeningStats) -> some View {
