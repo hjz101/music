@@ -266,7 +266,11 @@ public struct MusicPlaybackActivityAttributes: ActivityAttributes, Sendable {
 #endif
 
 #if canImport(AppIntents) && os(iOS)
-public struct WidgetTogglePlayPauseIntent: AudioPlaybackIntent, LiveActivityIntent {
+public struct MusicWidgetSharedIntentsPackage: AppIntentsPackage {
+    public init() {}
+}
+
+public struct WidgetTogglePlayPauseIntent: AudioPlaybackIntent {
     public static let title: LocalizedStringResource = "切换播放状态"
     public static let isDiscoverable: Bool = false
     public static let openAppWhenRun: Bool = false
@@ -280,7 +284,7 @@ public struct WidgetTogglePlayPauseIntent: AudioPlaybackIntent, LiveActivityInte
     }
 }
 
-public struct WidgetNextTrackIntent: AudioPlaybackIntent, LiveActivityIntent {
+public struct WidgetNextTrackIntent: AudioPlaybackIntent {
     public static let title: LocalizedStringResource = "下一首"
     public static let isDiscoverable: Bool = false
     public static let openAppWhenRun: Bool = false
@@ -294,8 +298,50 @@ public struct WidgetNextTrackIntent: AudioPlaybackIntent, LiveActivityIntent {
     }
 }
 
-public struct WidgetPreviousTrackIntent: AudioPlaybackIntent, LiveActivityIntent {
+public struct WidgetPreviousTrackIntent: AudioPlaybackIntent {
     public static let title: LocalizedStringResource = "上一首"
+    public static let isDiscoverable: Bool = false
+    public static let openAppWhenRun: Bool = false
+
+    public init() {}
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.handler?(.previous)
+        return .result()
+    }
+}
+
+public struct LiveActivityTogglePlayPauseIntent: LiveActivityIntent {
+    public static let title: LocalizedStringResource = "实时活动切换播放状态"
+    public static let isDiscoverable: Bool = false
+    public static let openAppWhenRun: Bool = false
+
+    public init() {}
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.handler?(.togglePlayPause)
+        return .result()
+    }
+}
+
+public struct LiveActivityNextTrackIntent: LiveActivityIntent {
+    public static let title: LocalizedStringResource = "实时活动下一首"
+    public static let isDiscoverable: Bool = false
+    public static let openAppWhenRun: Bool = false
+
+    public init() {}
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.handler?(.next)
+        return .result()
+    }
+}
+
+public struct LiveActivityPreviousTrackIntent: LiveActivityIntent {
+    public static let title: LocalizedStringResource = "实时活动上一首"
     public static let isDiscoverable: Bool = false
     public static let openAppWhenRun: Bool = false
 

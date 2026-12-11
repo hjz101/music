@@ -863,56 +863,57 @@ private struct CollectionTracksView: View {
 
                 if isSelecting && !displayedTracks.isEmpty {
                     Section {
-                        HStack(spacing: 10) {
-                            Button(allVisibleSelected ? "取消全选" : "全选") {
-                                if allVisibleSelected {
-                                    selectedKeys.subtract(visibleKeys)
-                                } else {
-                                    selectedKeys.formUnion(visibleKeys)
-                                }
-                            }
-                            .font(.caption.weight(.semibold))
-
-                            Spacer()
-
-                            Button("下一首") {
-                                env.playerService.enqueueNext(selectedTracks)
-                                isSelecting = false
-                                selectedKeys.removeAll()
-                            }
-                            .font(.caption.weight(.semibold))
-                            .disabled(selectedTracks.isEmpty)
-
-                            Button("加入歌单") {
-                                showBatchPlaylistSheet = true
-                            }
-                            .font(.caption.weight(.semibold))
-                            .disabled(selectedTracks.isEmpty)
-
-                            if kind != .downloads {
-                                Button("下载") {
-                                    for track in selectedTracks where track.sourceKind != .local {
-                                        env.downloadManager.enqueue(
-                                            track: track,
-                                            preferredQuality: env.playerService.preferredQuality
-                                        )
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                Button(allVisibleSelected ? "取消全选" : "全选") {
+                                    if allVisibleSelected {
+                                        selectedKeys.subtract(visibleKeys)
+                                    } else {
+                                        selectedKeys.formUnion(visibleKeys)
                                     }
+                                }
+                                .font(.caption.weight(.semibold))
+
+                                Button("下一首") {
+                                    env.playerService.enqueueNext(selectedTracks)
                                     isSelecting = false
                                     selectedKeys.removeAll()
                                 }
                                 .font(.caption.weight(.semibold))
-                                .disabled(selectedTracks.allSatisfy { $0.sourceKind == .local })
-                            }
+                                .disabled(selectedTracks.isEmpty)
 
-                            Button(swipeActionTitle, role: .destructive) {
-                                for track in selectedTracks {
-                                    removeSingle(track)
+                                Button("加入歌单") {
+                                    showBatchPlaylistSheet = true
                                 }
-                                selectedKeys.subtract(Set(selectedTracks.map(trackKey)))
-                                isSelecting = false
+                                .font(.caption.weight(.semibold))
+                                .disabled(selectedTracks.isEmpty)
+
+                                if kind != .downloads {
+                                    Button("下载") {
+                                        for track in selectedTracks where track.sourceKind != .local {
+                                            env.downloadManager.enqueue(
+                                                track: track,
+                                                preferredQuality: env.playerService.preferredQuality
+                                            )
+                                        }
+                                        isSelecting = false
+                                        selectedKeys.removeAll()
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .disabled(selectedTracks.allSatisfy { $0.sourceKind == .local })
+                                }
+
+                                Button(swipeActionTitle, role: .destructive) {
+                                    for track in selectedTracks {
+                                        removeSingle(track)
+                                    }
+                                    selectedKeys.subtract(Set(selectedTracks.map(trackKey)))
+                                    isSelecting = false
+                                }
+                                .font(.caption.weight(.semibold))
+                                .disabled(selectedTracks.isEmpty)
                             }
-                            .font(.caption.weight(.semibold))
-                            .disabled(selectedTracks.isEmpty)
+                            .padding(.vertical, 2)
                         }
                         .listRowBackground(AppTheme.surfaceRowActive)
                     }
@@ -927,7 +928,7 @@ private struct CollectionTracksView: View {
                     .listRowBackground(Color.clear)
                 } else {
                     Section {
-                        ForEach(displayedTracks, id: \.self) { track in
+                        ForEach(Array(displayedTracks.enumerated()), id: \.offset) { idx, track in
                             let key = trackKey(track)
                             Button {
                                 if isSelecting {
@@ -936,7 +937,7 @@ private struct CollectionTracksView: View {
                                     } else {
                                         selectedKeys.insert(key)
                                     }
-                                } else if let idx = displayedTracks.firstIndex(where: { trackKey($0) == key }) {
+                                } else {
                                     env.playerService.play(tracks: displayedTracks, startIndex: idx)
                                 }
                             } label: {

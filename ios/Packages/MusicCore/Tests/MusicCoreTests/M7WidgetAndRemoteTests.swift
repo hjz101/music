@@ -11,7 +11,7 @@ private final class M7LikeMockBackend: AudioPlayerBackend {
     var onPlaybackFailed: (@MainActor @Sendable (String) -> Void)?
     var onRemoteCommand: (@MainActor @Sendable (RemotePlaybackCommand) -> Void)?
 
-    var likeStates: [Bool] = []
+    var likeStates: [(enabled: Bool, active: Bool)] = []
 
     func load(source: ResolvedMediaSource) {}
     func load(source: ResolvedMediaSource, cacheKey: String?) {}
@@ -19,7 +19,7 @@ private final class M7LikeMockBackend: AudioPlayerBackend {
     func pause() {}
     func seek(to time: TimeInterval) {}
     func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float) {}
-    func setLikeCommandState(isActive: Bool) { likeStates.append(isActive) }
+    func setLikeCommandState(isEnabled: Bool, isActive: Bool) { likeStates.append((isEnabled, isActive)) }
 }
 
 @Suite("M7.1 Widget Artwork & Lock Screen Like Tests")
@@ -77,16 +77,24 @@ struct M7WidgetAndRemoteTests {
         }
 
         player.play(tracks: [t1], startIndex: 0)
-        #expect(backend.likeStates.last == false)
+        #expect(backend.likeStates.last?.enabled == true)
+        #expect(backend.likeStates.last?.active == false)
 
         // Remote Lock Screen tap on Like button
         backend.onRemoteCommand?(.toggleLike)
         #expect(favorites.contains("t1"))
-        #expect(backend.likeStates.last == true)
+        #expect(backend.likeStates.last?.enabled == true)
+        #expect(backend.likeStates.last?.active == true)
 
         // External in-app unfavorite updates Lock Screen state via refreshFavoriteCommandState
         favorites.remove("t1")
         player.refreshFavoriteCommandState()
-        #expect(backend.likeStates.last == false)
+        #expect(backend.likeStates.last?.enabled == true)
+        #expect(backend.likeStates.last?.active == false)
+
+        // Clearing queue disables Lock Screen like command
+        player.clearQueue()
+        #expect(backend.likeStates.last?.enabled == false)
+        #expect(backend.likeStates.last?.active == false)
     }
 }

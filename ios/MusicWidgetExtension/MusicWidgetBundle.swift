@@ -5,6 +5,12 @@ import SwiftUI
 import UIKit
 import WidgetKit
 
+struct MusicWidgetExtensionIntentsPackage: AppIntentsPackage {
+    static var includedPackages: [any AppIntentsPackage.Type] {
+        [MusicWidgetSharedIntentsPackage.self]
+    }
+}
+
 @main
 struct MusicWidgetBundle: WidgetBundle {
     var body: some Widget {
@@ -296,17 +302,17 @@ struct MusicLiveActivityWidget: Widget {
 
                 HStack(spacing: 24) {
                     Spacer()
-                    Button(intent: WidgetPreviousTrackIntent()) {
+                    Button(intent: LiveActivityPreviousTrackIntent()) {
                         Image(systemName: "backward.fill")
                             .font(.system(size: 15, weight: .semibold))
                     }
                     .buttonStyle(.plain)
-                    Button(intent: WidgetTogglePlayPauseIntent()) {
+                    Button(intent: LiveActivityTogglePlayPauseIntent()) {
                         Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 17, weight: .bold))
                     }
                     .buttonStyle(.plain)
-                    Button(intent: WidgetNextTrackIntent()) {
+                    Button(intent: LiveActivityNextTrackIntent()) {
                         Image(systemName: "forward.fill")
                             .font(.system(size: 15, weight: .semibold))
                     }
@@ -354,17 +360,17 @@ struct MusicLiveActivityWidget: Widget {
                         ProgressView(value: state.progress)
                             .tint(Color(red: 0.56, green: 0.54, blue: 1.0))
                         HStack(spacing: 28) {
-                            Button(intent: WidgetPreviousTrackIntent()) {
+                            Button(intent: LiveActivityPreviousTrackIntent()) {
                                 Image(systemName: "backward.fill")
                                     .font(.system(size: 15, weight: .semibold))
                             }
                             .buttonStyle(.plain)
-                            Button(intent: WidgetTogglePlayPauseIntent()) {
+                            Button(intent: LiveActivityTogglePlayPauseIntent()) {
                                 Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
                                     .font(.system(size: 18, weight: .bold))
                             }
                             .buttonStyle(.plain)
-                            Button(intent: WidgetNextTrackIntent()) {
+                            Button(intent: LiveActivityNextTrackIntent()) {
                                 Image(systemName: "forward.fill")
                                     .font(.system(size: 15, weight: .semibold))
                             }

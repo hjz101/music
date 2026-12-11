@@ -138,10 +138,10 @@ public final class AudioPlayerService {
     public var onToggleTrackFavorite: (@MainActor (Track) -> Void)?
 
     public func refreshFavoriteCommandState() {
-        if let track = currentTrack {
-            backend.setLikeCommandState(isActive: isTrackFavoriteProvider?(track) ?? false)
+        if let track = currentTrack, status != .loading {
+            backend.setLikeCommandState(isEnabled: true, isActive: isTrackFavoriteProvider?(track) ?? false)
         } else {
-            backend.setLikeCommandState(isActive: false)
+            backend.setLikeCommandState(isEnabled: false, isActive: false)
         }
     }
 
@@ -181,6 +181,7 @@ public final class AudioPlayerService {
     private var pendingListenSeconds: TimeInterval = 0
     private var abLoopAwaitingReset: Bool = false
     private var abLoopSeekInitiatedAt: Date = .distantPast
+    private var pausedByHeadphoneDisconnect: Bool = false
 
     public init(
         backend: any AudioPlayerBackend,
@@ -233,6 +234,9 @@ public final class AudioPlayerService {
         if queue.isEmpty {
             play(tracks: tracks, startIndex: 0)
             return
+        }
+        if queueEntryIds.count != queue.count {
+            queueEntryIds = queue.map { _ in UUID() }
         }
         let insertIdx = min((currentIndex ?? 0) + 1, queue.count)
         queue.insert(contentsOf: tracks, at: insertIdx)
@@ -333,6 +337,7 @@ public final class AudioPlayerService {
         queueEntryIds = []
         abLoop = nil
         abLoopAwaitingReset = false
+        pausedByHeadphoneDisconnect = false
         currentIndex = nil
         currentTime = 0
         duration = 0
@@ -341,6 +346,7 @@ public final class AudioPlayerService {
         backend.pause()
         lyrics = nil
         lastLoadedTrackKey = nil
+        refreshFavoriteCommandState()
         persistSnapshot()
         onNowPlayingPresentationChanged?()
     }
@@ -350,6 +356,7 @@ public final class AudioPlayerService {
         case .playing:
             pause()
         case .paused:
+            pausedByHeadphoneDisconnect = false
             if let track = currentTrack, lastLoadedTrackKey != trackKey(track) {
                 loadAndPlay(index: currentIndex ?? 0, seekTo: currentTime)
             } else {
@@ -367,6 +374,7 @@ public final class AudioPlayerService {
     }
 
     public func pause() {
+        pausedByHeadphoneDisconnect = false
         flushPendingListenSeconds()
         cancelFadeAndRestoreVolume()
         activeLoadTask?.cancel()
@@ -541,7 +549,9 @@ public final class AudioPlayerService {
         currentTime = max(0, snapshot.positionSeconds)
         duration = currentTrack?.duration ?? 0
         status = currentTrack == nil ? .idle : .paused
+        pausedByHeadphoneDisconnect = false
         lastLoadedTrackKey = nil
+        refreshFavoriteCommandState()
         onNowPlayingPresentationChanged?()
     }
 
@@ -579,9 +589,11 @@ public final class AudioPlayerService {
         activeResolverId = nil
         abLoop = nil
         abLoopAwaitingReset = false
+        pausedByHeadphoneDisconnect = false
         lastPresentationNotifyTime = startPosition
         lyrics = nil
         status = .loading
+        refreshFavoriteCommandState()
         persistSnapshot()
 
         let resolvers = resolversProvider()
@@ -844,8 +856,14 @@ public final class AudioPlayerService {
                 self.pause()
             case .togglePlayPause:
                 self.togglePlayPause()
+            case .headphoneDisconnected:
+                if self.status == .playing {
+                    self.pause()
+                    self.pausedByHeadphoneDisconnect = true
+                }
             case .resumeIfPaused:
-                if self.status == .paused && self.currentTrack != nil {
+                if self.pausedByHeadphoneDisconnect && self.status == .paused && self.currentTrack != nil {
+                    self.pausedByHeadphoneDisconnect = false
                     self.togglePlayPause()
                 }
             case .next:
@@ -855,9 +873,9 @@ public final class AudioPlayerService {
             case .seek(let time):
                 self.seek(to: time)
             case .toggleLike:
-                if let track = self.currentTrack {
+                if let track = self.currentTrack, self.status != .loading {
                     self.onToggleTrackFavorite?(track)
-                    self.backend.setLikeCommandState(isActive: self.isTrackFavoriteProvider?(track) ?? false)
+                    self.refreshFavoriteCommandState()
                 }
             }
         }
@@ -871,9 +889,9 @@ public final class AudioPlayerService {
                 duration: duration,
                 rate: status == .playing ? playbackRate : 0.0
             )
-            backend.setLikeCommandState(isActive: isTrackFavoriteProvider?(track) ?? false)
+            backend.setLikeCommandState(isEnabled: status != .loading, isActive: isTrackFavoriteProvider?(track) ?? false)
         } else {
-            backend.setLikeCommandState(isActive: false)
+            backend.setLikeCommandState(isEnabled: false, isActive: false)
         }
         onNowPlayingPresentationChanged?()
     }

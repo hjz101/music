@@ -54,10 +54,11 @@ struct DrivingModeView: View {
                 }
                 .onEnded { value in
                     let dx = value.translation.width
+                    let dy = value.translation.height
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                         swipeOffsetX = 0
                     }
-                    guard abs(dx) > 90 else { return }
+                    guard abs(dx) > abs(dy), abs(dx) > 90 else { return }
                     let generator = UIImpactFeedbackGenerator(style: .medium)
                     generator.impactOccurred()
                     if dx < 0 {
@@ -121,30 +122,35 @@ struct DrivingModeView: View {
     }
 
     private func portraitContent(player: AudioPlayerService, track: Track?) -> some View {
-        VStack(spacing: 24) {
-            Spacer(minLength: 4)
+        GeometryReader { geo in
+            let compactPortrait = geo.size.height < 620
+            let artSize = min(176, max(108, geo.size.height * 0.24))
+            VStack(spacing: compactPortrait ? 14 : 22) {
+                Spacer(minLength: 2)
 
-            ArtworkView(
-                url: track?.artworkURL,
-                seed: "\(track?.title ?? "drive")-\(track?.artist ?? "")",
-                cornerRadius: 24,
-                icon: "car.fill",
-                iconSize: 54,
-                ambientShadow: true
-            )
-            .frame(width: 176, height: 176)
+                ArtworkView(
+                    url: track?.artworkURL,
+                    seed: "\(track?.title ?? "drive")-\(track?.artist ?? "")",
+                    cornerRadius: 22,
+                    icon: "car.fill",
+                    iconSize: compactPortrait ? 38 : 54,
+                    ambientShadow: true
+                )
+                .frame(width: artSize, height: artSize)
 
-            trackMetaBlock(player: player, track: track, alignment: .center)
+                trackMetaBlock(player: player, track: track, alignment: .center)
 
-            progressBar(player: player)
+                progressBar(player: player)
 
-            transportControls(player: player, track: track, compact: false)
+                transportControls(player: player, track: track, compact: compactPortrait)
 
-            Text("左右滑动切歌 · 大热区防误触")
-                .font(.caption)
-                .foregroundStyle(Color.white.opacity(0.42))
+                Text("左右滑动切歌 · 大热区防误触")
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.42))
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

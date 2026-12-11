@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import MusicCore
 import MusicWidgetShared
 import UIKit
@@ -20,12 +21,15 @@ final class LiveActivityCoordinator {
 
     private var cachedArtworkTrackKey: String?
     private var cachedArtworkFileName: String?
+    private var inFlightArtworkTrackKey: String?
+    private var lastArtworkAttemptAt: Date = .distantPast
     private var artworkFetchTask: Task<Void, Never>?
 
     func sync(from player: AudioPlayerService, force: Bool = false) {
         guard let track = player.currentTrack else {
             artworkFetchTask?.cancel()
             artworkFetchTask = nil
+            inFlightArtworkTrackKey = nil
             cachedArtworkTrackKey = nil
             cachedArtworkFileName = nil
             if lastWidgetFingerprint != "empty" || force {
@@ -41,6 +45,12 @@ final class LiveActivityCoordinator {
         if cachedArtworkTrackKey != trackKey {
             cachedArtworkTrackKey = trackKey
             cachedArtworkFileName = nil
+            fetchArtworkThumbnail(for: track, trackKey: trackKey, player: player)
+        } else if cachedArtworkFileName == nil,
+                  inFlightArtworkTrackKey != trackKey,
+                  track.artworkURL != nil,
+                  Date().timeIntervalSince(lastArtworkAttemptAt) >= 15.0 {
+            // Retry transient network failure for the active track after cooldown.
             fetchArtworkThumbnail(for: track, trackKey: trackKey, player: player)
         }
 
@@ -74,17 +84,30 @@ final class LiveActivityCoordinator {
     private func fetchArtworkThumbnail(for track: Track, trackKey: String, player: AudioPlayerService) {
         artworkFetchTask?.cancel()
         artworkFetchTask = nil
+        inFlightArtworkTrackKey = nil
         guard SharedWidgetStore.isAppGroupAvailable, let url = track.artworkURL else {
             return
         }
 
-        artworkFetchTask = Task { [weak self, weak player] in
+        inFlightArtworkTrackKey = trackKey
+        lastArtworkAttemptAt = Date()
+        artworkFetchTask = Task.detached(priority: .utility) { [weak self, weak player] in
             guard let jpegData = await Self.loadDownscaledJPEG(from: url), !Task.isCancelled else {
+                await MainActor.run { [weak self] in
+                    if self?.inFlightArtworkTrackKey == trackKey {
+                        self?.inFlightArtworkTrackKey = nil
+                    }
+                }
                 return
             }
+            guard !Task.isCancelled else { return }
             let savedFileName = SharedWidgetStore.saveArtworkData(jpegData, forTrackKey: trackKey)
             await MainActor.run { [weak self, weak player] in
-                guard let self, let player, self.cachedArtworkTrackKey == trackKey, let savedFileName else {
+                guard let self else { return }
+                if self.inFlightArtworkTrackKey == trackKey {
+                    self.inFlightArtworkTrackKey = nil
+                }
+                guard let player, self.cachedArtworkTrackKey == trackKey, let savedFileName else {
                     return
                 }
                 self.cachedArtworkFileName = savedFileName
@@ -94,10 +117,16 @@ final class LiveActivityCoordinator {
     }
 
     private nonisolated static func loadDownscaledJPEG(from url: URL) async -> Data? {
-        let image: UIImage?
+        let rawData: Data
         if url.isFileURL {
-            guard isAllowedLocalCoverURL(url) else { return nil }
-            image = UIImage(contentsOfFile: url.path)
+            guard isAllowedLocalCoverURL(url),
+                  let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                  fileSize <= 5 * 1024 * 1024,
+                  let data = try? Data(contentsOf: url),
+                  data.count <= 5 * 1024 * 1024 else {
+                return nil
+            }
+            rawData = data
         } else {
             guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
                 return nil
@@ -108,36 +137,39 @@ final class LiveActivityCoordinator {
             let session = URLSession(configuration: config)
             defer { session.finishTasksAndInvalidate() }
             do {
-                let (data, response) = try await session.data(from: url)
+                let (bytes, response) = try await session.bytes(from: url)
                 guard !Task.isCancelled else { return nil }
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     return nil
                 }
-                guard data.count <= 5 * 1024 * 1024 else { return nil }
-                image = UIImage(data: data)
+                let maxBytes = 5 * 1024 * 1024
+                var collected = Data()
+                collected.reserveCapacity(min(256 * 1024, max(0, Int(response.expectedContentLength))))
+                for try await byte in bytes {
+                    guard !Task.isCancelled else { return nil }
+                    collected.append(byte)
+                    if collected.count > maxBytes {
+                        return nil
+                    }
+                }
+                rawData = collected
             } catch {
                 return nil
             }
         }
 
-        guard let image else { return nil }
-        let targetSide: CGFloat = 160
-        let rendererFormat = UIGraphicsImageRendererFormat()
-        rendererFormat.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: rendererFormat)
-        let scaled = renderer.image { _ in
-            let aspect = image.size.width / max(1, image.size.height)
-            let drawRect: CGRect
-            if aspect >= 1 {
-                let width = targetSide * aspect
-                drawRect = CGRect(x: -(width - targetSide) / 2, y: 0, width: width, height: targetSide)
-            } else {
-                let height = targetSide / max(0.01, aspect)
-                drawRect = CGRect(x: 0, y: -(height - targetSide) / 2, width: targetSide, height: height)
-            }
-            image.draw(in: drawRect)
+        // Decode directly to a <=160px thumbnail via ImageIO without inflating full-res bitmaps into RAM.
+        guard let source = CGImageSourceCreateWithData(rawData as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: false,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 160
+        ]
+        guard let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
         }
-        return scaled.jpegData(compressionQuality: 0.78)
+        return UIImage(cgImage: cgThumb).jpegData(compressionQuality: 0.78)
     }
 
     private nonisolated static func isAllowedLocalCoverURL(_ url: URL) -> Bool {
@@ -170,22 +202,9 @@ final class LiveActivityCoordinator {
             return
         }
 
-        let liveActivities = Activity<MusicPlaybackActivityAttributes>.activities.filter {
-            $0.activityState == .active || $0.activityState == .stale
-        }
-        let liveIds = liveActivities.map(\.id)
-        let primaryId: String?
-        if let activeId = activeActivityId, liveIds.contains(activeId) {
-            primaryId = activeId
-        } else {
-            primaryId = liveIds.first
-            activeActivityId = primaryId
-        }
-        let duplicateIds = liveIds.filter { $0 != primaryId }
-
         let now = Date()
         let isStructuralChange = structuralFingerprint != lastActivityFingerprint
-        if primaryId != nil,
+        if activeActivityId != nil,
            !force,
            !isStructuralChange,
            now.timeIntervalSince(lastActivityProgressUpdateAt) < 15.0 {
@@ -201,27 +220,22 @@ final class LiveActivityCoordinator {
             artworkFileName: snapshot.artworkFileName
         )
         let content = ActivityContent(state: state, staleDate: nil)
+        let preferredId = activeActivityId
+        let shouldRequestIfMissing = snapshot.isPlaying
 
-        if let primaryId {
-            lastActivityFingerprint = structuralFingerprint
-            lastActivityProgressUpdateAt = now
-            enqueueActivityOperation {
-                await Self.performActivityUpdate(id: primaryId, content: content, endExtraIds: duplicateIds)
-            }
-        } else if snapshot.isPlaying {
-            let attributes = MusicPlaybackActivityAttributes(sourceLabel: "Music")
-            do {
-                let activity = try Activity.request(
-                    attributes: attributes,
-                    content: content,
-                    pushType: nil
-                )
-                activeActivityId = activity.id
-                lastActivityFingerprint = structuralFingerprint
-                lastActivityProgressUpdateAt = now
-            } catch {
-                // Gracefully ignore when Live Activities are unavailable (e.g., background start or free signing);
-                // do not commit lastActivityFingerprint so foreground retry succeeds.
+        enqueueActivityOperation { [weak self] in
+            let outcomeId = await Self.performSerializedSync(
+                preferredId: preferredId,
+                content: content,
+                shouldRequestIfMissing: shouldRequestIfMissing
+            )
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.activeActivityId = outcomeId
+                if outcomeId != nil {
+                    self.lastActivityFingerprint = structuralFingerprint
+                    self.lastActivityProgressUpdateAt = now
+                }
             }
         }
         #endif
@@ -231,7 +245,6 @@ final class LiveActivityCoordinator {
         #if canImport(ActivityKit) && os(iOS)
         lastActivityFingerprint = nil
         activeActivityId = nil
-        guard !Activity<MusicPlaybackActivityAttributes>.activities.isEmpty else { return }
         enqueueActivityOperation {
             await Self.performEndAllActivities()
         }
@@ -239,18 +252,35 @@ final class LiveActivityCoordinator {
     }
 
     #if canImport(ActivityKit) && os(iOS)
-    private nonisolated static func performActivityUpdate(
-        id: String,
+    private nonisolated static func performSerializedSync(
+        preferredId: String?,
         content: ActivityContent<MusicPlaybackActivityAttributes.ContentState>,
-        endExtraIds: [String]
-    ) async {
-        let extraSet = Set(endExtraIds)
-        for activity in Activity<MusicPlaybackActivityAttributes>.activities {
-            if activity.id == id {
-                await activity.update(content)
-            } else if extraSet.contains(activity.id) {
-                await activity.end(nil, dismissalPolicy: .immediate)
+        shouldRequestIfMissing: Bool
+    ) async -> String? {
+        let liveActivities = Activity<MusicPlaybackActivityAttributes>.activities.filter {
+            $0.activityState == .active || $0.activityState == .stale
+        }
+        let primary = liveActivities.first(where: { $0.id == preferredId }) ?? liveActivities.first
+
+        if let primary {
+            await primary.update(content)
+            for extra in liveActivities where extra.id != primary.id {
+                await extra.end(nil, dismissalPolicy: .immediate)
             }
+            return primary.id
+        }
+
+        guard shouldRequestIfMissing else { return nil }
+        let attributes = MusicPlaybackActivityAttributes(sourceLabel: "Music")
+        do {
+            let created = try Activity.request(
+                attributes: attributes,
+                content: content,
+                pushType: nil
+            )
+            return created.id
+        } catch {
+            return nil
         }
     }
 

@@ -1,11 +1,18 @@
 import AppIntents
 import Foundation
 import MusicCore
+import MusicWidgetShared
+
+struct MusicAppIntentsPackage: AppIntentsPackage {
+    static var includedPackages: [any AppIntentsPackage.Type] {
+        [MusicWidgetSharedIntentsPackage.self]
+    }
+}
 
 @MainActor
 final class AppCommandCenter {
     static let shared = AppCommandCenter()
-    weak var environment: AppEnvironment?
+    var environment: AppEnvironment?
 }
 
 @MainActor

@@ -22,6 +22,7 @@ public enum RemotePlaybackCommand: Sendable {
     case play
     case pause
     case togglePlayPause
+    case headphoneDisconnected
     case resumeIfPaused
     case next
     case previous
@@ -46,7 +47,7 @@ public protocol AudioPlayerBackend: AnyObject {
     func applyEqualizer(_ settings: EqualizerSettings)
     func setPlaybackRate(_ rate: Float)
     func setVolume(_ volume: Float)
-    func setLikeCommandState(isActive: Bool)
+    func setLikeCommandState(isEnabled: Bool, isActive: Bool)
     func setRoutePolicy(_ policy: AudioRoutePolicy)
 }
 
@@ -58,7 +59,7 @@ public extension AudioPlayerBackend {
     func applyEqualizer(_ settings: EqualizerSettings) {}
     func setPlaybackRate(_ rate: Float) {}
     func setVolume(_ volume: Float) {}
-    func setLikeCommandState(isActive: Bool) {}
+    func setLikeCommandState(isEnabled: Bool, isActive: Bool) {}
     func setRoutePolicy(_ policy: AudioRoutePolicy) {}
 }
 
@@ -74,14 +75,18 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private let streamCacheManager: StreamCacheManager?
     private let equalizerController = EqualizerTapController()
     private var equalizerAttachTask: Task<Void, Never>?
+    private weak var equalizerAttachingItem: AVPlayerItem?
     private let resourceLoaderQueue = DispatchQueue(label: "com.hjz101.music.streamcache.loader")
     private var activeLoaderDelegate: CachingResourceLoaderDelegate?
-    private var timeObserver: Any?
+    private nonisolated(unsafe) var timeObserver: Any?
     private var itemStatusObservation: NSKeyValueObservation?
-    private var endObserver: NSObjectProtocol?
-    private var failObserver: NSObjectProtocol?
-    private var interruptionObserver: NSObjectProtocol?
-    private var routeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var endObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var failObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var interruptionObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var routeObserver: NSObjectProtocol?
+    #if os(iOS)
+    private nonisolated(unsafe) var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
+    #endif
     private var artworkTask: Task<Void, Never>?
     private var cachedArtworkURL: URL?
     private var pendingSeekTime: TimeInterval?
@@ -99,6 +104,18 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         installTimeObserver()
     }
 
+    deinit {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+        #if os(iOS)
+        for (command, target) in remoteCommandTargets {
+            command.removeTarget(target)
+        }
+        #endif
+    }
+
     public func load(source: ResolvedMediaSource) {
         load(source: source, cacheKey: nil)
     }
@@ -107,6 +124,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         cleanupItemObservers()
         equalizerAttachTask?.cancel()
         equalizerAttachTask = nil
+        equalizerAttachingItem = nil
         activeLoaderDelegate = nil
         isCurrentItemReady = false
         pendingSeekTime = nil
@@ -238,6 +256,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         if !settings.isEffectivelyActive {
             equalizerAttachTask?.cancel()
             equalizerAttachTask = nil
+            equalizerAttachingItem = nil
             item.audioMix = nil
         } else if isCurrentItemReady {
             syncEqualizerMixIfNeeded(for: item)
@@ -251,12 +270,19 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             return
         }
         guard item.audioMix == nil else { return }
+        if equalizerAttachTask != nil && equalizerAttachingItem === item {
+            // Avoid cancelling and thrashing an in-flight audioMix attachment while dragging EQ sliders.
+            return
+        }
         equalizerAttachTask?.cancel()
+        equalizerAttachingItem = item
         let controller = equalizerController
         equalizerAttachTask = Task { @MainActor [weak self, weak item] in
             guard let item else { return }
             let mix = await controller.makeAudioMix(for: item.asset)
             guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
+            self.equalizerAttachTask = nil
+            self.equalizerAttachingItem = nil
             if self.equalizerController.currentSettings().isEffectivelyActive {
                 item.audioMix = mix
             } else {
@@ -350,16 +376,18 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         ) { [weak self] note in
             guard let reasonVal = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
-            let hasExternalOutput = Self.hasExternalHeadphoneOutput(in: session.currentRoute)
+            let prevRoute = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let hadExternal = prevRoute.map { Self.hasExternalHeadphoneOutput(in: $0) } ?? false
+            let hasExternal = Self.hasExternalHeadphoneOutput(in: session.currentRoute)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 switch reason {
                 case .oldDeviceUnavailable:
-                    if self.routePolicy.pauseOnHeadphonesDisconnect {
-                        self.onRemoteCommand?(.pause)
+                    if self.routePolicy.pauseOnHeadphonesDisconnect && (prevRoute == nil || (hadExternal && !hasExternal)) {
+                        self.onRemoteCommand?(.headphoneDisconnected)
                     }
                 case .newDeviceAvailable:
-                    if self.routePolicy.resumeOnHeadphonesConnect && hasExternalOutput {
+                    if self.routePolicy.resumeOnHeadphonesConnect && !hadExternal && hasExternal {
                         self.onRemoteCommand?(.resumeIfPaused)
                     }
                 default:
@@ -391,45 +419,47 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private func configureRemoteCommands() {
         #if os(iOS)
         let center = MPRemoteCommandCenter.shared()
-        center.playCommand.addTarget { [weak self] _ in
+        remoteCommandTargets.append((center.playCommand, center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.onRemoteCommand?(.play) }
             return .success
-        }
-        center.pauseCommand.addTarget { [weak self] _ in
+        }))
+        remoteCommandTargets.append((center.pauseCommand, center.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.onRemoteCommand?(.pause) }
             return .success
-        }
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+        }))
+        remoteCommandTargets.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.onRemoteCommand?(.togglePlayPause) }
             return .success
-        }
-        center.nextTrackCommand.addTarget { [weak self] _ in
+        }))
+        remoteCommandTargets.append((center.nextTrackCommand, center.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.onRemoteCommand?(.next) }
             return .success
-        }
-        center.previousTrackCommand.addTarget { [weak self] _ in
+        }))
+        remoteCommandTargets.append((center.previousTrackCommand, center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.onRemoteCommand?(.previous) }
             return .success
-        }
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        }))
+        remoteCommandTargets.append((center.changePlaybackPositionCommand, center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let pos = posEvent.positionTime
             Task { @MainActor [weak self] in self?.onRemoteCommand?(.seek(pos)) }
             return .success
-        }
-        center.likeCommand.isEnabled = true
+        }))
+        center.likeCommand.isEnabled = false
         center.likeCommand.localizedTitle = "我喜欢"
         center.likeCommand.localizedShortTitle = "喜欢"
-        center.likeCommand.addTarget { [weak self] _ in
+        remoteCommandTargets.append((center.likeCommand, center.likeCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in self?.onRemoteCommand?(.toggleLike) }
             return .success
-        }
+        }))
         #endif
     }
 
-    public func setLikeCommandState(isActive: Bool) {
+    public func setLikeCommandState(isEnabled: Bool, isActive: Bool) {
         #if os(iOS)
-        MPRemoteCommandCenter.shared().likeCommand.isActive = isActive
+        let cmd = MPRemoteCommandCenter.shared().likeCommand
+        cmd.isEnabled = isEnabled
+        cmd.isActive = isEnabled ? isActive : false
         #endif
     }
 

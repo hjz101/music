@@ -105,10 +105,21 @@ struct M7AudioEngineTests {
         #expect(player.status == .idle)
         #expect(backend.playCount == 0)
 
-        // Playing -> pause -> resumeIfPaused resumes cleanly
+        // Manual pause: resumeIfPaused MUST NOT auto-resume
         player.play(tracks: [track], startIndex: 0)
         #expect(player.status == .playing)
         player.pause()
+        #expect(player.status == .paused)
+
+        let playsAfterManualPause = backend.playCount
+        backend.onRemoteCommand?(.resumeIfPaused)
+        #expect(player.status == .paused)
+        #expect(backend.playCount == playsAfterManualPause)
+
+        // Playing -> headphone disconnect pause -> reconnect resumeIfPaused resumes cleanly
+        player.togglePlayPause()
+        #expect(player.status == .playing)
+        backend.onRemoteCommand?(.headphoneDisconnected)
         #expect(player.status == .paused)
 
         let playsBefore = backend.playCount

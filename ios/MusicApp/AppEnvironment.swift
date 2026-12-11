@@ -8,6 +8,8 @@ import UIKit
 @Observable
 @MainActor
 final class AppEnvironment {
+    static let shared = AppEnvironment()
+
     let modelContainer: ModelContainer
     let libraryStore: LibraryStore
     let pluginManager: PluginManager
@@ -341,15 +343,19 @@ final class AppEnvironment {
         UIApplication.shared.isIdleTimerDisabled = screenAwakePolicy.shouldDisableIdleTimer
     }
 
-    func handleSceneActiveChanged(_ active: Bool) {
-        isSceneActive = active
-        screenAwakePolicy.isSceneActive = active
+    func handleScenePhaseChanged(isForegroundActive: Bool, isBackground: Bool) {
+        isSceneActive = isForegroundActive
+        screenAwakePolicy.isSceneActive = isForegroundActive
         applyIdleTimerPolicy()
-        if active {
+        if isForegroundActive {
             applyDownloadNetworkPolicy()
-        } else {
+        } else if isBackground {
             downloadManager.pauseAll()
         }
+    }
+
+    func handleSceneActiveChanged(_ active: Bool) {
+        handleScenePhaseChanged(isForegroundActive: active, isBackground: !active)
     }
 
     private func applyDownloadNetworkPolicy() {

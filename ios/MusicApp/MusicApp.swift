@@ -5,7 +5,12 @@ import SwiftUI
 @main
 struct MusicApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var env = AppEnvironment()
+    @State private var env = AppEnvironment.shared
+
+    init() {
+        // Ensure AppEnvironment & WidgetPlaybackBridge are initialized even during headless background AppIntent wakeups.
+        _ = AppEnvironment.shared
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -21,17 +26,19 @@ struct MusicApp: App {
                         await env.handleDeepLink(url)
                     }
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase, initial: true) { _, phase in
                     switch phase {
                     case .active:
-                        env.handleSceneActiveChanged(true)
+                        env.handleScenePhaseChanged(isForegroundActive: true, isBackground: false)
                         env.liveActivityCoordinator.sync(from: env.playerService, force: false)
-                    case .background, .inactive:
+                    case .inactive:
+                        env.handleScenePhaseChanged(isForegroundActive: false, isBackground: false)
                         env.libraryStore.savePlaybackSnapshot(env.playerService.makeSnapshot())
                         env.liveActivityCoordinator.sync(from: env.playerService, force: true)
-                        if phase == .background {
-                            env.handleSceneActiveChanged(false)
-                        }
+                    case .background:
+                        env.handleScenePhaseChanged(isForegroundActive: false, isBackground: true)
+                        env.libraryStore.savePlaybackSnapshot(env.playerService.makeSnapshot())
+                        env.liveActivityCoordinator.sync(from: env.playerService, force: true)
                     @unknown default:
                         break
                     }
