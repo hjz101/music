@@ -5,10 +5,24 @@ import MediaPlayer
 import UIKit
 #endif
 
+public struct AudioRoutePolicy: Codable, Equatable, Sendable {
+    public var pauseOnHeadphonesDisconnect: Bool
+    public var resumeOnHeadphonesConnect: Bool
+
+    public init(
+        pauseOnHeadphonesDisconnect: Bool = true,
+        resumeOnHeadphonesConnect: Bool = false
+    ) {
+        self.pauseOnHeadphonesDisconnect = pauseOnHeadphonesDisconnect
+        self.resumeOnHeadphonesConnect = resumeOnHeadphonesConnect
+    }
+}
+
 public enum RemotePlaybackCommand: Sendable {
     case play
     case pause
     case togglePlayPause
+    case resumeIfPaused
     case next
     case previous
     case seek(TimeInterval)
@@ -33,6 +47,7 @@ public protocol AudioPlayerBackend: AnyObject {
     func setPlaybackRate(_ rate: Float)
     func setVolume(_ volume: Float)
     func setLikeCommandState(isActive: Bool)
+    func setRoutePolicy(_ policy: AudioRoutePolicy)
 }
 
 public extension AudioPlayerBackend {
@@ -44,6 +59,7 @@ public extension AudioPlayerBackend {
     func setPlaybackRate(_ rate: Float) {}
     func setVolume(_ volume: Float) {}
     func setLikeCommandState(isActive: Bool) {}
+    func setRoutePolicy(_ policy: AudioRoutePolicy) {}
 }
 
 @MainActor
@@ -71,6 +87,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private var pendingSeekTime: TimeInterval?
     private var isCurrentItemReady = false
     private var desiredPlaybackRate: Float = 1.0
+    private var routePolicy: AudioRoutePolicy = AudioRoutePolicy()
     #if os(iOS)
     private var cachedArtwork: MPMediaItemArtwork?
     #endif
@@ -332,13 +349,43 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             queue: .main
         ) { [weak self] note in
             guard let reasonVal = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal),
-                  reason == .oldDeviceUnavailable else { return }
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
+            let hasExternalOutput = Self.hasExternalHeadphoneOutput(in: session.currentRoute)
             Task { @MainActor [weak self] in
-                self?.onRemoteCommand?(.pause)
+                guard let self else { return }
+                switch reason {
+                case .oldDeviceUnavailable:
+                    if self.routePolicy.pauseOnHeadphonesDisconnect {
+                        self.onRemoteCommand?(.pause)
+                    }
+                case .newDeviceAvailable:
+                    if self.routePolicy.resumeOnHeadphonesConnect && hasExternalOutput {
+                        self.onRemoteCommand?(.resumeIfPaused)
+                    }
+                default:
+                    break
+                }
             }
         }
         #endif
+    }
+
+    #if os(iOS)
+    private nonisolated static func hasExternalHeadphoneOutput(in route: AVAudioSessionRouteDescription) -> Bool {
+        let externalPorts: Set<AVAudioSession.Port> = [
+            .headphones,
+            .bluetoothA2DP,
+            .bluetoothHFP,
+            .bluetoothLE,
+            .usbAudio,
+            .carAudio
+        ]
+        return route.outputs.contains { externalPorts.contains($0.portType) }
+    }
+    #endif
+
+    public func setRoutePolicy(_ policy: AudioRoutePolicy) {
+        routePolicy = policy
     }
 
     private func configureRemoteCommands() {

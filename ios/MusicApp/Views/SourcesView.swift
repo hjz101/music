@@ -461,6 +461,54 @@ struct SourcesView: View {
             .glassCard(cornerRadius: 20)
 
             VStack(spacing: 12) {
+                Toggle(
+                    isOn: Binding(
+                        get: { env.audioRoutePolicy.pauseOnHeadphonesDisconnect },
+                        set: { enabled in
+                            var next = env.audioRoutePolicy
+                            next.pauseOnHeadphonesDisconnect = enabled
+                            env.audioRoutePolicy = next
+                        }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("耳机/蓝牙断开时自动暂停")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("拔出有线耳机或断开蓝牙音频时避免外放")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+                .tint(AppTheme.accentPrimary)
+
+                Divider().opacity(0.35)
+
+                Toggle(
+                    isOn: Binding(
+                        get: { env.audioRoutePolicy.resumeOnHeadphonesConnect },
+                        set: { enabled in
+                            var next = env.audioRoutePolicy
+                            next.resumeOnHeadphonesConnect = enabled
+                            env.audioRoutePolicy = next
+                        }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("连接耳机/蓝牙时自动续播")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("仅在已有暂停曲目且接入蓝牙/有线耳机或车载音频时自动恢复播放")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+                .tint(AppTheme.accentPrimary)
+            }
+            .padding(14)
+            .glassCard(cornerRadius: 20)
+
+            VStack(spacing: 12) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {

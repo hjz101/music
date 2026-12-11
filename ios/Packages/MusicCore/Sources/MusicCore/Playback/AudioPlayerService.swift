@@ -100,6 +100,9 @@ public final class AudioPlayerService {
     public var equalizerSettings: EqualizerSettings = EqualizerSettings() {
         didSet { backend.applyEqualizer(equalizerSettings) }
     }
+    public var routePolicy: AudioRoutePolicy = AudioRoutePolicy() {
+        didSet { backend.setRoutePolicy(routePolicy) }
+    }
     public var playbackRate: Float = 1.0 {
         didSet {
             let clamped = min(2.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
@@ -796,6 +799,10 @@ public final class AudioPlayerService {
                 self.pause()
             case .togglePlayPause:
                 self.togglePlayPause()
+            case .resumeIfPaused:
+                if self.status == .paused && self.currentTrack != nil {
+                    self.togglePlayPause()
+                }
             case .next:
                 self.next()
             case .previous:

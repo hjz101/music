@@ -49,22 +49,30 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     public static let maxGainDB: Double = 12.0
     public static let minPreampDB: Double = -6.0
     public static let maxPreampDB: Double = 6.0
+    public static let minBalance: Double = -1.0
+    public static let maxBalance: Double = 1.0
 
     public var isEnabled: Bool
     public var preset: EqualizerPreset
     public var bandGainsDB: [Double]
     public var preampGainDB: Double
+    public var balance: Double
+    public var loudnessNormalizationEnabled: Bool
 
     public init(
         isEnabled: Bool = false,
         preset: EqualizerPreset = .flat,
         bandGainsDB: [Double] = [0, 0, 0, 0, 0],
-        preampGainDB: Double = 0
+        preampGainDB: Double = 0,
+        balance: Double = 0,
+        loudnessNormalizationEnabled: Bool = false
     ) {
         self.isEnabled = isEnabled
         self.preset = preset
         self.bandGainsDB = Self.normalizedGains(bandGainsDB)
         self.preampGainDB = Self.normalizedPreamp(preampGainDB)
+        self.balance = Self.normalizedBalance(balance)
+        self.loudnessNormalizationEnabled = loudnessNormalizationEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -75,24 +83,55 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.bandGainsDB = Self.normalizedGains(rawGains)
         let rawPreamp = try container.decodeIfPresent(Double.self, forKey: .preampGainDB) ?? 0
         self.preampGainDB = Self.normalizedPreamp(rawPreamp)
+        let rawBalance = try container.decodeIfPresent(Double.self, forKey: .balance) ?? 0
+        self.balance = Self.normalizedBalance(rawBalance)
+        self.loudnessNormalizationEnabled = try container.decodeIfPresent(Bool.self, forKey: .loudnessNormalizationEnabled) ?? false
+    }
+
+    public var hasNonFlatBands: Bool {
+        bandGainsDB.contains { abs($0) >= 0.05 }
     }
 
     public var isEffectivelyActive: Bool {
-        isEnabled && (abs(preampGainDB) >= 0.05 || bandGainsDB.contains { abs($0) >= 0.05 })
+        isEnabled && (
+            abs(preampGainDB) >= 0.05
+            || abs(balance) >= 0.01
+            || loudnessNormalizationEnabled
+            || hasNonFlatBands
+        )
     }
 
-    public static func preset(_ preset: EqualizerPreset, enabled: Bool = true, preampGainDB: Double = 0) -> EqualizerSettings {
-        EqualizerSettings(
-            isEnabled: enabled && (preset != .flat || abs(preampGainDB) >= 0.05),
+    public static func preset(
+        _ preset: EqualizerPreset,
+        enabled: Bool = true,
+        preampGainDB: Double = 0,
+        balance: Double = 0,
+        loudnessNormalizationEnabled: Bool = false
+    ) -> EqualizerSettings {
+        let shouldEnable = enabled && (
+            preset != .flat
+            || abs(preampGainDB) >= 0.05
+            || abs(balance) >= 0.01
+            || loudnessNormalizationEnabled
+        )
+        return EqualizerSettings(
+            isEnabled: shouldEnable,
             preset: preset,
             bandGainsDB: preset.defaultGainsDB,
-            preampGainDB: preampGainDB
+            preampGainDB: preampGainDB,
+            balance: balance,
+            loudnessNormalizationEnabled: loudnessNormalizationEnabled
         )
     }
 
     public static func normalizedPreamp(_ value: Double) -> Double {
         guard value.isFinite else { return 0 }
         return min(maxPreampDB, max(minPreampDB, value))
+    }
+
+    public static func normalizedBalance(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(maxBalance, max(minBalance, value))
     }
 
     public static func normalizedGains(_ gains: [Double]) -> [Double] {
@@ -110,33 +149,50 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
     let sampleRate: Double
     let setup: vDSP_biquad_Setup?
     let linearPreamp: Float
+    let leftGain: Float
+    let rightGain: Float
+    let loudnessNormalizationEnabled: Bool
     let isBypass: Bool
 
     init(sampleRate: Double, settings: EqualizerSettings) {
         self.sampleRate = max(8000, sampleRate)
         let clampedPreamp = EqualizerSettings.normalizedPreamp(settings.preampGainDB)
         self.linearPreamp = abs(clampedPreamp) >= 0.05 ? Float(pow(10.0, clampedPreamp / 20.0)) : 1.0
+        let clampedBalance = EqualizerSettings.normalizedBalance(settings.balance)
+        self.leftGain = clampedBalance > 0.01 ? Float(1.0 - clampedBalance) : 1.0
+        self.rightGain = clampedBalance < -0.01 ? Float(1.0 + clampedBalance) : 1.0
+        self.loudnessNormalizationEnabled = settings.isEnabled && settings.loudnessNormalizationEnabled
+
         guard settings.isEffectivelyActive else {
             self.setup = nil
             self.isBypass = true
             return
         }
 
-        let sectionCount = EqualizerSettings.bandFrequenciesHz.count
-        var coefficients: [Double] = []
-        coefficients.reserveCapacity(sectionCount * 5)
         let gains = EqualizerSettings.normalizedGains(settings.bandGainsDB)
-        for (idx, freq) in EqualizerSettings.bandFrequenciesHz.enumerated() {
-            coefficients.append(contentsOf: EqualizerDSP.peakingCoefficients(
-                frequency: freq,
-                sampleRate: self.sampleRate,
-                gainDB: gains[idx],
-                q: 1.15
-            ))
+        let needsBiquad = gains.contains { abs($0) >= 0.05 }
+        if needsBiquad {
+            let sectionCount = EqualizerSettings.bandFrequenciesHz.count
+            var coefficients: [Double] = []
+            coefficients.reserveCapacity(sectionCount * 5)
+            for (idx, freq) in EqualizerSettings.bandFrequenciesHz.enumerated() {
+                coefficients.append(contentsOf: EqualizerDSP.peakingCoefficients(
+                    frequency: freq,
+                    sampleRate: self.sampleRate,
+                    gainDB: gains[idx],
+                    q: 1.15
+                ))
+            }
+            self.setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(sectionCount))
+        } else {
+            self.setup = nil
         }
-        let created = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(sectionCount))
-        self.setup = created
-        self.isBypass = (created == nil && abs(self.linearPreamp - 1.0) < 0.001)
+
+        let hasGainStage = abs(self.linearPreamp - 1.0) >= 0.001
+            || abs(self.leftGain - 1.0) >= 0.001
+            || abs(self.rightGain - 1.0) >= 0.001
+            || self.loudnessNormalizationEnabled
+        self.isBypass = (self.setup == nil && !hasGainStage)
     }
 
     deinit {
@@ -146,7 +202,7 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
     }
 }
 
-/// Pure Swift + Accelerate (`vDSP_biquad`) 5-band parametric peaking EQ processor.
+/// Pure Swift + Accelerate (`vDSP_biquad`) 5-band parametric peaking EQ, stereo balance, and RMS loudness processor.
 /// Pre-allocates all delay & scratch buffers in `init` so `process(...)` performs zero heap allocations.
 public final class EqualizerDSP: @unchecked Sendable {
     public let sampleRate: Double
@@ -154,6 +210,15 @@ public final class EqualizerDSP: @unchecked Sendable {
     private var plan: EqualizerBiquadPlan
     private var channelDelays: [[Float]]
     private var scratchBuffer: [Float]
+
+    // Real-time slow-RMS loudness normalizer state (linked across stereo channels via ch 0).
+    private static let targetRMS: Float = 0.1585      // ~ -16 dBFS
+    private static let silenceFloorRMS: Float = 0.0056 // ~ -45 dBFS
+    private static let maxAutoGain: Float = 2.0        // +6 dB
+    private static let minAutoGain: Float = 0.25       // -12 dB
+    private var smoothedRMS: Float = 0.1585
+    private var currentAutoGain: Float = 1.0
+    private var activeBlockAutoGain: Float = 1.0
 
     public init(
         sampleRate: Double,
@@ -187,6 +252,11 @@ public final class EqualizerDSP: @unchecked Sendable {
                 }
             }
         }
+        if !nextPlan.loudnessNormalizationEnabled || previous.isBypass {
+            smoothedRMS = Self.targetRMS
+            currentAutoGain = 1.0
+            activeBlockAutoGain = 1.0
+        }
         return previous
     }
 
@@ -206,9 +276,41 @@ public final class EqualizerDSP: @unchecked Sendable {
                 vDSP_Length(count)
             )
         }
-        if abs(plan.linearPreamp - 1.0) >= 0.001 {
-            var gain = plan.linearPreamp
-            vDSP_vsmul(samples, 1, &gain, samples, 1, vDSP_Length(count))
+
+        if plan.loudnessNormalizationEnabled && channel == 0 {
+            var blockRMS: Float = 0
+            vDSP_rmsqv(samples, 1, &blockRMS, vDSP_Length(count))
+            var blockPeak: Float = 0
+            vDSP_maxmgv(samples, 1, &blockPeak, vDSP_Length(count))
+
+            if blockRMS > Self.silenceFloorRMS {
+                let dt = Double(count) / sampleRate
+                let rmsAlpha = Float(1.0 - exp(-dt / 1.5))
+                smoothedRMS += rmsAlpha * (blockRMS - smoothedRMS)
+                let desiredGain = min(Self.maxAutoGain, max(Self.minAutoGain, Self.targetRMS / max(Self.silenceFloorRMS, smoothedRMS)))
+                let gainAlpha = Float(1.0 - exp(-dt / 0.4))
+                currentAutoGain += gainAlpha * (desiredGain - currentAutoGain)
+            }
+            if blockPeak > 0.001 {
+                let peakLimit = 0.98 / blockPeak
+                activeBlockAutoGain = min(currentAutoGain, peakLimit)
+            } else {
+                activeBlockAutoGain = currentAutoGain
+            }
+        }
+
+        let balanceGain: Float
+        if channel == 0 {
+            balanceGain = plan.leftGain
+        } else if channel == 1 {
+            balanceGain = plan.rightGain
+        } else {
+            balanceGain = 1.0
+        }
+        let autoGain = plan.loudnessNormalizationEnabled ? activeBlockAutoGain : 1.0
+        var totalGain = plan.linearPreamp * balanceGain * autoGain
+        if abs(totalGain - 1.0) >= 0.001 {
+            vDSP_vsmul(samples, 1, &totalGain, samples, 1, vDSP_Length(count))
         }
         var low: Float = -1.0
         var high: Float = 1.0

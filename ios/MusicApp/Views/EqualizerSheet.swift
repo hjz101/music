@@ -29,7 +29,7 @@ struct EqualizerSheet: View {
                                     .foregroundStyle(AppTheme.textPrimary)
                                 Text(
                                     settings.isEffectivelyActive
-                                        ? "当前预设：\(settings.preset.displayName)\(abs(settings.preampGainDB) >= 0.05 ? String(format: " · 前级 %+.1f dB", settings.preampGainDB) : "")"
+                                        ? activeStatusSummary(settings)
                                         : "当前为直通模式（零额外开销）"
                                 )
                                     .font(.caption)
@@ -52,11 +52,15 @@ struct EqualizerSheet: View {
                                         Button {
                                             if preset == .flat {
                                                 let keepPreamp = env.equalizerSettings.preampGainDB
+                                                let keepBalance = env.equalizerSettings.balance
+                                                let keepLoudness = env.equalizerSettings.loudnessNormalizationEnabled
                                                 env.equalizerSettings = EqualizerSettings(
-                                                    isEnabled: abs(keepPreamp) >= 0.05,
+                                                    isEnabled: abs(keepPreamp) >= 0.05 || abs(keepBalance) >= 0.01 || keepLoudness,
                                                     preset: .flat,
                                                     bandGainsDB: EqualizerPreset.flat.defaultGainsDB,
-                                                    preampGainDB: keepPreamp
+                                                    preampGainDB: keepPreamp,
+                                                    balance: keepBalance,
+                                                    loudnessNormalizationEnabled: keepLoudness
                                                 )
                                             } else if preset == .custom {
                                                 var next = env.equalizerSettings
@@ -64,8 +68,14 @@ struct EqualizerSheet: View {
                                                 next.preset = .custom
                                                 env.equalizerSettings = next
                                             } else {
-                                                var next = EqualizerSettings.preset(preset, enabled: true)
-                                                next.preampGainDB = env.equalizerSettings.preampGainDB
+                                                var next = EqualizerSettings.preset(
+                                                    preset,
+                                                    enabled: true,
+                                                    preampGainDB: env.equalizerSettings.preampGainDB,
+                                                    balance: env.equalizerSettings.balance,
+                                                    loudnessNormalizationEnabled: env.equalizerSettings.loudnessNormalizationEnabled
+                                                )
+                                                next.isEnabled = true
                                                 env.equalizerSettings = next
                                             }
                                         } label: {
@@ -167,6 +177,78 @@ struct EqualizerSheet: View {
                         .padding(16)
                         .glassCard(cornerRadius: 22)
 
+                        VStack(alignment: .leading, spacing: 14) {
+                            Toggle(
+                                isOn: Binding(
+                                    get: { env.equalizerSettings.loudnessNormalizationEnabled },
+                                    set: { enabled in
+                                        var next = env.equalizerSettings
+                                        next.loudnessNormalizationEnabled = enabled
+                                        if enabled { next.isEnabled = true }
+                                        env.equalizerSettings = next
+                                    }
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("自动响度均衡（ReplayGain / RMS）")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("实时平滑不同曲目与音源的音量差异，防止切歌忽大忽小")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .tint(AppTheme.accentPrimary)
+
+                            Divider().opacity(0.35)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("左右声道平衡（L / R）")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Spacer()
+                                    Button {
+                                        var next = env.equalizerSettings
+                                        next.balance = 0
+                                        env.equalizerSettings = next
+                                    } label: {
+                                        Text(balanceLabel(settings.balance))
+                                            .font(.caption.monospacedDigit().weight(.semibold))
+                                            .foregroundStyle(abs(settings.balance) < 0.01 ? AppTheme.textTertiary : AppTheme.accentPrimary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                HStack(spacing: 10) {
+                                    Text("L")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                    Slider(
+                                        value: Binding(
+                                            get: { env.equalizerSettings.balance },
+                                            set: { newVal in
+                                                var next = env.equalizerSettings
+                                                let snapped = (newVal * 20).rounded() / 20
+                                                next.balance = abs(snapped) < 0.03 ? 0 : snapped
+                                                if abs(next.balance) >= 0.01 {
+                                                    next.isEnabled = true
+                                                }
+                                                env.equalizerSettings = next
+                                            }
+                                        ),
+                                        in: EqualizerSettings.minBalance...EqualizerSettings.maxBalance
+                                    )
+                                    .tint(AppTheme.accentPrimary)
+                                    Text("R")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                        }
+                        .padding(16)
+                        .glassCard(cornerRadius: 22)
+
                         Text("提示：调节实时生效；AirPlay 隔空播放直传模式下，系统可能会绕过本地音频处理。")
                             .font(.caption2)
                             .foregroundStyle(AppTheme.textTertiary)
@@ -189,6 +271,26 @@ struct EqualizerSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func activeStatusSummary(_ settings: EqualizerSettings) -> String {
+        var parts = ["预设：\(settings.preset.displayName)"]
+        if abs(settings.preampGainDB) >= 0.05 {
+            parts.append(String(format: "前级 %+.1f dB", settings.preampGainDB))
+        }
+        if settings.loudnessNormalizationEnabled {
+            parts.append("响度均衡")
+        }
+        if abs(settings.balance) >= 0.01 {
+            parts.append(balanceLabel(settings.balance))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func balanceLabel(_ balance: Double) -> String {
+        if abs(balance) < 0.01 { return "居中" }
+        let pct = Int((abs(balance) * 100).rounded())
+        return balance < 0 ? "偏左 \(pct)%" : "偏右 \(pct)%"
     }
 }
 

@@ -27,6 +27,7 @@ final class AppEnvironment {
     static let crossfadeDurationKey = "com.hjz101.music.crossfadeDuration"
     static let dataSaverSettingsKey = "com.hjz101.music.dataSaverSettings"
     static let shakeToSkipKey = "com.hjz101.music.shakeToSkipEnabled"
+    static let audioRoutePolicyKey = "com.hjz101.music.audioRoutePolicy"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
@@ -64,6 +65,14 @@ final class AppEnvironment {
     var shakeToSkipEnabled: Bool {
         didSet {
             UserDefaults.standard.set(shakeToSkipEnabled, forKey: Self.shakeToSkipKey)
+        }
+    }
+    var audioRoutePolicy: AudioRoutePolicy {
+        didSet {
+            if let data = try? JSONEncoder().encode(audioRoutePolicy) {
+                UserDefaults.standard.set(data, forKey: Self.audioRoutePolicyKey)
+            }
+            playerService.routePolicy = audioRoutePolicy
         }
     }
     private var lastShakeSkipAt: Date = .distantPast
@@ -177,6 +186,12 @@ final class AppEnvironment {
         self.crossfadeDuration = (savedCrossfade >= 0 && savedCrossfade <= 8.0) ? savedCrossfade : 0.0
         self.dataSaverSettings = savedDataSaver
         self.shakeToSkipEnabled = UserDefaults.standard.bool(forKey: Self.shakeToSkipKey)
+        if let routeData = UserDefaults.standard.data(forKey: Self.audioRoutePolicyKey),
+           let decodedRoute = try? JSONDecoder().decode(AudioRoutePolicy.self, from: routeData) {
+            self.audioRoutePolicy = decodedRoute
+        } else {
+            self.audioRoutePolicy = AudioRoutePolicy()
+        }
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -235,6 +250,7 @@ final class AppEnvironment {
             }
         )
         self.playerService.equalizerSettings = self.equalizerSettings
+        self.playerService.routePolicy = self.audioRoutePolicy
         self.playerService.playbackRate = self.playbackRate
         self.playerService.crossfadeDuration = self.crossfadeDuration
         self.playerService.onNowPlayingPresentationChanged = { [weak self] in
