@@ -177,6 +177,9 @@ public final class AudioPlayerService {
     public var onNowPlayingPresentationChanged: (@MainActor () -> Void)?
     public var isTrackFavoriteProvider: (@MainActor (Track) -> Bool)?
     public var onToggleTrackFavorite: (@MainActor (Track) -> Void)?
+    public var shuffleExcludePredicate: (@MainActor (Track) -> Bool)? {
+        didSet { invalidatePreload() }
+    }
 
     public func currentSpectrumBands(count: Int = 24) -> [Float] {
         guard status == .playing, spectrumVisualizerEnabled else {
@@ -203,6 +206,27 @@ public final class AudioPlayerService {
         }
         guard didChange else { return }
         if affectedCurrent {
+            syncNowPlaying()
+        }
+        persistSnapshot()
+    }
+
+    /// Replaces matching queue items `(oldTrack.sourceId, oldTrack.id)` with a migrated `newTrack`.
+    public func replaceTrack(_ oldTrack: Track, with newTrack: Track) {
+        let oldKey = trackKey(oldTrack)
+        var didChange = false
+        var affectedCurrent = false
+        for idx in queue.indices where trackKey(queue[idx]) == oldKey {
+            queue[idx] = newTrack
+            didChange = true
+            if idx == currentIndex {
+                affectedCurrent = true
+            }
+        }
+        guard didChange else { return }
+        invalidatePreload()
+        if affectedCurrent {
+            lastLoadedTrackKey = nil
             syncNowPlaying()
         }
         persistSnapshot()
@@ -910,7 +934,10 @@ public final class AudioPlayerService {
             loadAndPlay(index: (cur + 1) % queue.count, seekTo: 0)
         case .shuffle:
             let nextIdx: Int
-            if let planned = pendingShuffleNextIndex, queue.indices.contains(planned), planned != cur {
+            if let planned = pendingShuffleNextIndex,
+               queue.indices.contains(planned),
+               planned != cur,
+               !(shuffleExcludePredicate?(queue[planned]) ?? false) {
                 nextIdx = planned
             } else {
                 nextIdx = queue.count > 1 ? randomIndex(excluding: cur) : cur
@@ -932,7 +959,10 @@ public final class AudioPlayerService {
             return queue.count > 1 ? (cur + 1) % queue.count : nil
         case .shuffle:
             guard queue.count > 1 else { return nil }
-            if let existing = pendingShuffleNextIndex, queue.indices.contains(existing), existing != cur {
+            if let existing = pendingShuffleNextIndex,
+               queue.indices.contains(existing),
+               existing != cur,
+               !(shuffleExcludePredicate?(queue[existing]) ?? false) {
                 return existing
             }
             let picked = randomIndex(excluding: cur)
@@ -1056,6 +1086,15 @@ public final class AudioPlayerService {
     }
 
     private func randomIndex(excluding current: Int) -> Int {
+        guard queue.count > 1 else { return current }
+        if let exclude = shuffleExcludePredicate {
+            let eligible = queue.indices.filter { idx in
+                idx != current && !exclude(queue[idx])
+            }
+            if let chosen = eligible.randomElement() {
+                return chosen
+            }
+        }
         var candidate = Int.random(in: 0..<queue.count)
         if candidate == current {
             candidate = (current + 1) % queue.count

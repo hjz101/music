@@ -42,6 +42,7 @@ public struct MusicBackupPayload: Codable, Equatable, Sendable {
     public let pluginSubscriptionURLs: [String]
     public let pluginSourceURLs: [String]
     public let remoteSources: [BackupRemoteSource]
+    public let curation: TrackCurationBackup?
 
     public init(
         schemaVersion: Int = Self.currentSchemaVersion,
@@ -50,7 +51,8 @@ public struct MusicBackupPayload: Codable, Equatable, Sendable {
         playlists: [BackupPlaylist],
         pluginSubscriptionURLs: [String],
         pluginSourceURLs: [String],
-        remoteSources: [BackupRemoteSource]
+        remoteSources: [BackupRemoteSource],
+        curation: TrackCurationBackup? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -59,6 +61,7 @@ public struct MusicBackupPayload: Codable, Equatable, Sendable {
         self.pluginSubscriptionURLs = pluginSubscriptionURLs
         self.pluginSourceURLs = pluginSourceURLs
         self.remoteSources = remoteSources
+        self.curation = curation
     }
 }
 
@@ -68,19 +71,22 @@ public struct BackupImportSummary: Equatable, Sendable {
     public let subscriptionsAdded: Int
     public let remoteSourcesAdded: Int
     public let pluginSourceURLs: [String]
+    public let curationMerge: TrackCurationMergeResult?
 
     public init(
         favoritesAdded: Int,
         playlistsAdded: Int,
         subscriptionsAdded: Int,
         remoteSourcesAdded: Int,
-        pluginSourceURLs: [String]
+        pluginSourceURLs: [String],
+        curationMerge: TrackCurationMergeResult? = nil
     ) {
         self.favoritesAdded = favoritesAdded
         self.playlistsAdded = playlistsAdded
         self.subscriptionsAdded = subscriptionsAdded
         self.remoteSourcesAdded = remoteSourcesAdded
         self.pluginSourceURLs = pluginSourceURLs
+        self.curationMerge = curationMerge
     }
 }
 
@@ -105,7 +111,8 @@ public enum LibraryBackupService {
     public static func exportPayload(
         libraryStore: LibraryStore,
         pluginManager: PluginManager,
-        remoteLibraryManager: RemoteLibraryManager
+        remoteLibraryManager: RemoteLibraryManager,
+        curationStore: TrackCurationStore? = nil
     ) -> MusicBackupPayload {
         let sanitizedFavorites = libraryStore.favorites.map(sanitizeTrackForBackup)
         let sanitizedPlaylists = libraryStore.playlists.map { record in
@@ -134,6 +141,7 @@ public enum LibraryBackupService {
             )
         }
 
+        let curationSnapshot = curationStore?.exportBackup()
         return MusicBackupPayload(
             schemaVersion: MusicBackupPayload.currentSchemaVersion,
             exportedAt: Date(),
@@ -141,19 +149,22 @@ public enum LibraryBackupService {
             playlists: sanitizedPlaylists,
             pluginSubscriptionURLs: Array(Set(subscriptionURLs)).sorted(),
             pluginSourceURLs: Array(Set(pluginURLs)).sorted(),
-            remoteSources: remoteConfigs
+            remoteSources: remoteConfigs,
+            curation: (curationSnapshot?.isEmpty == false) ? curationSnapshot : nil
         )
     }
 
     public static func exportJSON(
         libraryStore: LibraryStore,
         pluginManager: PluginManager,
-        remoteLibraryManager: RemoteLibraryManager
+        remoteLibraryManager: RemoteLibraryManager,
+        curationStore: TrackCurationStore? = nil
     ) throws -> Data {
         let payload = exportPayload(
             libraryStore: libraryStore,
             pluginManager: pluginManager,
-            remoteLibraryManager: remoteLibraryManager
+            remoteLibraryManager: remoteLibraryManager,
+            curationStore: curationStore
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -181,7 +192,8 @@ public enum LibraryBackupService {
         _ data: Data,
         libraryStore: LibraryStore,
         pluginManager: PluginManager,
-        remoteLibraryManager: RemoteLibraryManager
+        remoteLibraryManager: RemoteLibraryManager,
+        curationStore: TrackCurationStore? = nil
     ) throws -> BackupImportSummary {
         let payload = try inspectJSON(data)
 
@@ -241,13 +253,21 @@ public enum LibraryBackupService {
             }
         }
 
+        let curationMerge: TrackCurationMergeResult?
+        if let curationStore, let incoming = payload.curation {
+            curationMerge = curationStore.mergeBackup(incoming)
+        } else {
+            curationMerge = nil
+        }
+
         let safePluginURLs = payload.pluginSourceURLs.filter(isSafeHTTPURLString)
         return BackupImportSummary(
             favoritesAdded: favoritesAdded,
             playlistsAdded: playlistsAdded,
             subscriptionsAdded: subscriptionsAdded,
             remoteSourcesAdded: remoteSourcesAdded,
-            pluginSourceURLs: safePluginURLs
+            pluginSourceURLs: safePluginURLs,
+            curationMerge: curationMerge
         )
     }
 

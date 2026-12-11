@@ -20,6 +20,7 @@ final class AppEnvironment {
     let downloadManager: DownloadManager
     let lyricOverrideStore: LyricOverrideStore
     let localMetadataOverrideStore: LocalMetadataOverrideStore
+    let curationStore: TrackCurationStore
     let playlistCoverStore: PlaylistCoverStore
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
@@ -179,6 +180,7 @@ final class AppEnvironment {
         let downloadsDir = supportDir.appendingPathComponent("Downloads", isDirectory: true)
         let localArtworkDir = supportDir.appendingPathComponent("LocalArtwork", isDirectory: true)
         let localMetadataOverridesDir = supportDir.appendingPathComponent("LocalMetadataOverrides", isDirectory: true)
+        let curationDir = supportDir.appendingPathComponent("TrackCuration", isDirectory: true)
         let customLyricsDir = supportDir.appendingPathComponent("CustomLyrics", isDirectory: true)
         let playlistCoversDir = supportDir.appendingPathComponent("PlaylistCovers", isDirectory: true)
         let streamCacheDir = cachesDir.appendingPathComponent("StreamCache", isDirectory: true)
@@ -289,11 +291,13 @@ final class AppEnvironment {
         self.localLibraryManager = localManager
         self.remoteLibraryManager = remoteManager
         let lrcStore = LyricOverrideStore(directory: customLyricsDir)
+        let curation = TrackCurationStore(directory: curationDir)
         let coverStore = PlaylistCoverStore(directory: playlistCoversDir)
         self.streamCacheManager = cacheManager
         self.downloadManager = dlManager
         self.lyricOverrideStore = lrcStore
         self.localMetadataOverrideStore = metadataOverrideStore
+        self.curationStore = curation
         self.playlistCoverStore = coverStore
         self.networkMonitor = netMonitor
         self.playerService = AudioPlayerService(
@@ -370,6 +374,12 @@ final class AppEnvironment {
         self.playerService.onToggleTrackFavorite = { [weak libStore] track in
             libStore?.toggleFavorite(track)
         }
+        self.playerService.shuffleExcludePredicate = { [weak curation] track in
+            curation?.isExcludedFromShuffle(track) ?? false
+        }
+        curation.onBlacklistChanged = { [weak self] in
+            self?.playerService.invalidatePreload()
+        }
         libStore.onFavoritesChanged = { [weak self] in
             self?.playerService.refreshFavoriteCommandState()
             self?.refreshHomeQuickActions()
@@ -388,6 +398,36 @@ final class AppEnvironment {
         WidgetPlaybackBridge.handler = { [weak self] action in
             await self?.handleWidgetAction(action)
         }
+    }
+
+    /// Deduplicated pool of all tracks across favorites, playlists, local library, downloads, and recent play history.
+    var allCuratableTracks: [Track] {
+        var seen = Set<String>()
+        var result: [Track] = []
+        func append(_ tracks: [Track]) {
+            for track in tracks {
+                let key = "\(track.sourceId)::\(track.id)"
+                if seen.insert(key).inserted {
+                    result.append(track)
+                }
+            }
+        }
+        append(libraryStore.favorites)
+        for playlist in libraryStore.playlists {
+            append(playlist.decodedTracks())
+        }
+        append(localLibraryManager.allTracks)
+        append(downloadManager.downloadedRecords.compactMap { $0.decodedTrack() })
+        append(libraryStore.playHistory)
+        return result
+    }
+
+    @discardableResult
+    func migrateTrack(_ oldTrack: Track, to newTrack: Track) -> Int {
+        let updated = libraryStore.replaceTrack(oldTrack, with: newTrack)
+        curationStore.migrateTrack(from: oldTrack, to: newTrack)
+        playerService.replaceTrack(oldTrack, with: newTrack)
+        return updated
     }
 
     func handleDeepLink(_ url: URL) async {

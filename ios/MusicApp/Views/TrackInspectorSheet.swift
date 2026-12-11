@@ -198,6 +198,8 @@ struct TrackInspectorSheet: View {
                         }
                     }
 
+                    TrackCurationSection(track: activeTrack)
+
                     Section("基础信息") {
                         infoRow("来源类型", value: sourceKindLabel(activeTrack.sourceKind))
                         if let platform = activeTrack.platformCode {

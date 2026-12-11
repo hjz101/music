@@ -284,6 +284,70 @@ public final class LibraryStore {
         }
     }
 
+    /// Replaces `oldTrack` with `newTrack` across favorites and all playlists, preserving order and preventing duplicates.
+    /// Returns the number of collections (favorites + playlists) modified.
+    @discardableResult
+    public func replaceTrack(_ oldTrack: Track, with newTrack: Track) -> Int {
+        let oldKey = Self.trackKey(oldTrack)
+        let newKey = Self.trackKey(newTrack)
+        if oldKey == newKey {
+            updateTrackMetadata(newTrack)
+            return 1
+        }
+        let sanitizedNew = newTrack.sanitizedForPersistence()
+        guard let encodedNew = try? JSONEncoder().encode(sanitizedNew) else { return 0 }
+
+        var collectionsUpdated = 0
+
+        let oldFavDesc = FetchDescriptor<FavoriteTrackRecord>(
+            predicate: #Predicate { $0.trackKey == oldKey }
+        )
+        let newFavDesc = FetchDescriptor<FavoriteTrackRecord>(
+            predicate: #Predicate { $0.trackKey == newKey }
+        )
+        if let oldFavs = try? modelContext.fetch(oldFavDesc), !oldFavs.isEmpty {
+            let earliestAddedAt = oldFavs.map(\.addedAt).min() ?? Date()
+            for rec in oldFavs {
+                modelContext.delete(rec)
+            }
+            let existingNewFav = (try? modelContext.fetch(newFavDesc)) ?? []
+            if existingNewFav.isEmpty {
+                modelContext.insert(
+                    FavoriteTrackRecord(trackKey: newKey, trackJSON: encodedNew, addedAt: earliestAddedAt)
+                )
+            }
+            collectionsUpdated += 1
+        }
+
+        let plDesc = FetchDescriptor<UserPlaylistRecord>()
+        if let plRecords = try? modelContext.fetch(plDesc) {
+            for pl in plRecords {
+                let original = pl.decodedTracks()
+                guard original.contains(where: { Self.trackKey($0) == oldKey }) else { continue }
+                var seen = Set<String>()
+                var rebuilt: [Track] = []
+                for item in original {
+                    let candidate = Self.trackKey(item) == oldKey ? sanitizedNew : item
+                    let k = Self.trackKey(candidate)
+                    if seen.insert(k).inserted {
+                        rebuilt.append(candidate)
+                    }
+                }
+                if let encodedList = try? JSONEncoder().encode(rebuilt) {
+                    pl.tracksJSON = encodedList
+                    pl.updatedAt = Date()
+                    collectionsUpdated += 1
+                }
+            }
+        }
+
+        if collectionsUpdated > 0 {
+            try? modelContext.save()
+            reload()
+        }
+        return collectionsUpdated
+    }
+
     public func toggleFavorite(_ track: Track) {
         let key = Self.trackKey(track)
         let descriptor = FetchDescriptor<FavoriteTrackRecord>(

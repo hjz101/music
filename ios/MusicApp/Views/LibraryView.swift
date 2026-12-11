@@ -67,6 +67,8 @@ struct LibraryView: View {
 
                         bentoGridSection
 
+                        libraryToolsStripSection
+
                         if !env.downloadManager.activeTasks.isEmpty {
                             activeDownloadsSection
                         }
@@ -314,6 +316,38 @@ struct LibraryView: View {
                 }
                 .buttonStyle(TactileScaleButtonStyle())
             }
+        }
+    }
+
+    private var libraryToolsStripSection: some View {
+        let _ = env.curationStore.revision
+        let tagCount = env.curationStore.allTagSummaries.count
+        let ratedCount = env.curationStore.ratingsByTrackKey.count
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                NavigationLink {
+                    TagFilterLibraryView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "tag.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("标签与评分")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("\(tagCount) 标签 · \(ratedCount) 评分")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 16)
+                }
+                .buttonStyle(TactileScaleButtonStyle())
+            }
+            .padding(.vertical, 2)
         }
     }
 

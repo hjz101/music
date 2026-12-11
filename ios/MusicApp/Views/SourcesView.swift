@@ -1276,7 +1276,8 @@ struct SourcesView: View {
             let data = try LibraryBackupService.exportJSON(
                 libraryStore: env.libraryStore,
                 pluginManager: env.pluginManager,
-                remoteLibraryManager: env.remoteLibraryManager
+                remoteLibraryManager: env.remoteLibraryManager,
+                curationStore: env.curationStore
             )
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyyMMdd-HHmmss"
@@ -1299,13 +1300,18 @@ struct SourcesView: View {
                 data,
                 libraryStore: env.libraryStore,
                 pluginManager: env.pluginManager,
-                remoteLibraryManager: env.remoteLibraryManager
+                remoteLibraryManager: env.remoteLibraryManager,
+                curationStore: env.curationStore
             )
             var parts: [String] = []
             parts.append("收藏 +\(summary.favoritesAdded)")
             parts.append("歌单 +\(summary.playlistsAdded)")
             parts.append("订阅 +\(summary.subscriptionsAdded)")
             parts.append("远端源 +\(summary.remoteSourcesAdded)")
+            if let cm = summary.curationMerge, (cm.taggedTracksAdded + cm.ratingsAdded + cm.skippedEntriesAdded) > 0 {
+                parts.append("标签 +\(cm.taggedTracksAdded)")
+                parts.append("评分 +\(cm.ratingsAdded)")
+            }
             var msg = "备份导入完成：" + parts.joined(separator: "、")
             if summary.remoteSourcesAdded > 0 {
                 msg += "。请在远端源卡片长按补充 Keychain 密码。"
@@ -1334,7 +1340,8 @@ struct SourcesView: View {
                 to: provider,
                 libraryStore: env.libraryStore,
                 pluginManager: env.pluginManager,
-                remoteLibraryManager: env.remoteLibraryManager
+                remoteLibraryManager: env.remoteLibraryManager,
+                curationStore: env.curationStore
             )
             let record = WebDAVBackupSyncRecord(
                 sourceId: result.sourceId,
@@ -1376,7 +1383,8 @@ struct SourcesView: View {
                 data: data,
                 libraryStore: env.libraryStore,
                 pluginManager: env.pluginManager,
-                remoteLibraryManager: env.remoteLibraryManager
+                remoteLibraryManager: env.remoteLibraryManager,
+                curationStore: env.curationStore
             )
             let record = WebDAVBackupSyncRecord(
                 sourceId: preview.sourceId,

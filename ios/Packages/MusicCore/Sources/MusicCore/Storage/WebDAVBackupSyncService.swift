@@ -92,12 +92,14 @@ public enum WebDAVBackupSyncService {
         libraryStore: LibraryStore,
         pluginManager: PluginManager,
         remoteLibraryManager: RemoteLibraryManager,
+        curationStore: TrackCurationStore? = nil,
         relativePath: String = defaultRelativePath
     ) async throws -> WebDAVBackupUploadResult {
         let data = try LibraryBackupService.exportJSON(
             libraryStore: libraryStore,
             pluginManager: pluginManager,
-            remoteLibraryManager: remoteLibraryManager
+            remoteLibraryManager: remoteLibraryManager,
+            curationStore: curationStore
         )
         let remotePath = try await provider.uploadFile(
             relativePath: relativePath,
@@ -141,13 +143,15 @@ public enum WebDAVBackupSyncService {
         data: Data,
         libraryStore: LibraryStore,
         pluginManager: PluginManager,
-        remoteLibraryManager: RemoteLibraryManager
+        remoteLibraryManager: RemoteLibraryManager,
+        curationStore: TrackCurationStore? = nil
     ) throws -> BackupImportSummary {
         try LibraryBackupService.importJSON(
             data,
             libraryStore: libraryStore,
             pluginManager: pluginManager,
-            remoteLibraryManager: remoteLibraryManager
+            remoteLibraryManager: remoteLibraryManager,
+            curationStore: curationStore
         )
     }
 

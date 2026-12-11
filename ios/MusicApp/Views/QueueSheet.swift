@@ -7,6 +7,8 @@ struct QueueSheet: View {
     @State private var editMode: EditMode = .inactive
     @State private var searchQuery = ""
     @State private var noticeMessage: String?
+    @State private var showSavePlaylistAlert = false
+    @State private var savePlaylistName = ""
 
     var body: some View {
         let player = env.playerService
@@ -104,6 +106,12 @@ struct QueueSheet: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !player.queue.isEmpty && !editMode.isEditing {
                         Menu {
+                            Button {
+                                savePlaylistName = defaultQueuePlaylistName()
+                                showSavePlaylistAlert = true
+                            } label: {
+                                Label("存为新歌单", systemImage: "text.badge.plus")
+                            }
                             if player.queue.count > 1 {
                                 Button {
                                     let removed = player.deduplicateQueue()
@@ -122,7 +130,25 @@ struct QueueSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+            .alert("当前队列存为歌单", isPresented: $showSavePlaylistAlert) {
+                TextField("歌单名称", text: $savePlaylistName)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    let tracks = player.queue
+                    guard !tracks.isEmpty else { return }
+                    let trimmedName = savePlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let finalName = trimmedName.isEmpty ? defaultQueuePlaylistName() : trimmedName
+                    let created = env.libraryStore.importPlaylist(name: finalName, tracks: tracks)
+                    noticeMessage = "已保存为歌单「\(created.name)」（\(created.decodedTracks().count) 首）"
+                }
+            }
         }
+    }
+
+    private func defaultQueuePlaylistName() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return "队列歌单 \(formatter.string(from: Date()))"
     }
 
     private func queueRow(entry: (id: UUID, index: Int, track: Track), player: AudioPlayerService) -> some View {
