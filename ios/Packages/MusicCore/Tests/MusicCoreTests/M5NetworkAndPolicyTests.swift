@@ -1,0 +1,122 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import MusicCore
+
+private final class M5PolicyBackend: AudioPlayerBackend {
+    var onTimeUpdate: (@MainActor (TimeInterval) -> Void)?
+    var onDurationUpdate: (@MainActor (TimeInterval) -> Void)?
+    var onDidPlayToEnd: (@MainActor () -> Void)?
+    var onPlaybackFailed: (@MainActor (String) -> Void)?
+    var onRemoteCommand: (@MainActor (RemotePlaybackCommand) -> Void)?
+
+    func load(source: ResolvedMediaSource) {}
+    func play() {}
+    func pause() {}
+    func seek(to time: TimeInterval) {}
+    func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float) {}
+}
+
+private final class M5QualityRecordingResolver: MediaURLResolver, @unchecked Sendable {
+    let resolverId = "qrec"
+    let displayName = "Recorder"
+    let supportedQualitiesByPlatform: [PlatformCode: [AudioQuality]] = [
+        .tx: [.q128k, .q320k, .flac, .hires]
+    ]
+    var recordedQualities: [AudioQuality] = []
+
+    func resolveURL(platform: PlatformCode, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+        recordedQualities.append(quality)
+        return ResolvedMediaSource(url: URL(string: "https://cdn.example/\(track.id).mp3")!, quality: quality, resolverId: resolverId)
+    }
+}
+
+private final class M5StubDownloadTransport: FileDownloadTransport, @unchecked Sendable {
+    func download(url: URL, headers: [String: String], onProgress: @escaping @Sendable (Double) -> Void) async throws -> FileDownloadResult {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("m5-dl-\(UUID().uuidString).mp3")
+        try Data("ID3AUDIO".utf8).write(to: tmp)
+        onProgress(1.0)
+        return FileDownloadResult(tempFileURL: tmp, contentType: "audio/mpeg", expectedLength: 8)
+    }
+}
+
+@Suite("M5 Network Policy & Data Saver Tests")
+struct M5NetworkAndPolicyTests {
+    @Test("DataSaverSettings caps cellular quality without upgrading lower preference and leaves Wi-Fi uncapped")
+    func dataSaverQualityCappingLogic() {
+        let settings = DataSaverSettings(cellularQualityCap: .q320k, wifiOnlyDownloads: true)
+        #expect(settings.effectiveQuality(preferred: .flac, isCellular: true) == .q320k)
+        #expect(settings.effectiveQuality(preferred: .hires, isCellular: true) == .q320k)
+        #expect(settings.effectiveQuality(preferred: .q128k, isCellular: true) == .q128k)
+        #expect(settings.effectiveQuality(preferred: .hires, isCellular: false) == .hires)
+        #expect(settings.allowsDownload(isCellular: true) == false)
+        #expect(settings.allowsDownload(isCellular: false) == true)
+
+        let unlimited = DataSaverSettings(cellularQualityCap: nil, wifiOnlyDownloads: false)
+        #expect(unlimited.effectiveQuality(preferred: .master, isCellular: true) == .master)
+        #expect(unlimited.allowsDownload(isCellular: true) == true)
+    }
+
+    @Test("AudioPlayerService resolves streams using effectiveQualityProvider cap")
+    @MainActor
+    func playerServiceUsesEffectiveQualityProvider() async throws {
+        let backend = M5PolicyBackend()
+        let resolver = M5QualityRecordingResolver()
+        let service = AudioPlayerService(
+            backend: backend,
+            playbackResolver: PlaybackResolver(preferExternalResolvers: true),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] },
+            effectiveQualityProvider: { preferred in
+                DataSaverSettings(cellularQualityCap: .q128k).effectiveQuality(preferred: preferred, isCellular: true)
+            }
+        )
+        service.preferredQuality = .flac
+        let track = Track(id: "t1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "T1", artist: "A")
+        service.play(tracks: [track], startIndex: 0)
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while service.status != .playing && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(service.status == .playing)
+        #expect(resolver.recordedQualities == [.q128k])
+        #expect(service.preferredQuality == .flac)
+    }
+
+    @Test("DownloadManager pauses queued downloads when Wi-Fi-only policy blocks cellular and resumes on Wi-Fi")
+    @MainActor
+    func downloadManagerHonorsWiFiOnlyPolicy() async throws {
+        let schema = Schema([DownloadedTrackRecord.self])
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("m5-wifi-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        final class BoolBox: @unchecked Sendable { var value = false }
+        let allowBox = BoolBox()
+        let resolver = M5QualityRecordingResolver()
+        let manager = DownloadManager(
+            modelContext: container.mainContext,
+            downloadsDirectory: dir,
+            transport: M5StubDownloadTransport(),
+            playbackResolver: PlaybackResolver(preferExternalResolvers: true),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] },
+            canDownloadNow: { allowBox.value }
+        )
+
+        let track = Track(id: "dl1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "DL", artist: "A")
+        manager.enqueue(track: track, preferredQuality: .q320k)
+        #expect(manager.isBlockedByNetworkPolicy == true)
+        #expect(manager.taskStatus(for: track) == .paused)
+        #expect(manager.isDownloaded(track) == false)
+
+        allowBox.value = true
+        manager.resumeAll()
+        let deadline = Date().addingTimeInterval(2.0)
+        while !manager.isDownloaded(track) && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(manager.isDownloaded(track) == true)
+    }
+}

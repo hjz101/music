@@ -440,6 +440,85 @@ struct SourcesView: View {
             }
             .padding(14)
             .glassCard(cornerRadius: 20)
+
+            VStack(spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("蜂窝网络音质上限")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            GlassBadge(
+                                text: !env.networkMonitor.isConnected ? "离线" : (env.networkMonitor.isCellular ? "蜂窝" : "Wi-Fi"),
+                                tint: env.networkMonitor.isCellular ? .orange : AppTheme.accentMint
+                            )
+                        }
+                        Text("使用移动数据时自动限档，离线与本地文件不受影响")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    Spacer()
+                    Menu {
+                        Button {
+                            var next = env.dataSaverSettings
+                            next.cellularQualityCap = nil
+                            env.dataSaverSettings = next
+                        } label: {
+                            if env.dataSaverSettings.cellularQualityCap == nil {
+                                Label("不限制", systemImage: "checkmark")
+                            } else {
+                                Text("不限制")
+                            }
+                        }
+                        ForEach([AudioQuality.flac, .q320k, .q128k], id: \.self) { cap in
+                            Button {
+                                var next = env.dataSaverSettings
+                                next.cellularQualityCap = cap
+                                env.dataSaverSettings = next
+                            } label: {
+                                if env.dataSaverSettings.cellularQualityCap == cap {
+                                    Label(cap.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(cap.displayName)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(env.dataSaverSettings.cellularQualityCap?.displayName ?? "不限制")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.surfacePill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                    }
+                }
+
+                Divider().overlay(AppTheme.surfaceSubtle)
+
+                Toggle(
+                    isOn: Binding(
+                        get: { env.dataSaverSettings.wifiOnlyDownloads },
+                        set: { newVal in
+                            var next = env.dataSaverSettings
+                            next.wifiOnlyDownloads = newVal
+                            env.dataSaverSettings = next
+                        }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("仅在 Wi-Fi 下离线下载")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("切换蜂窝网络时自动暂停下载，连接 Wi-Fi 后自动恢复")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+                .tint(AppTheme.accentPrimary)
+            }
+            .padding(14)
+            .glassCard(cornerRadius: 20)
         }
     }
 

@@ -163,6 +163,11 @@ public final class DownloadManager {
     private var playbackResolver: PlaybackResolver
     private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
     private let resolversProvider: @MainActor () -> [any MediaURLResolver]
+    private let canDownloadNow: (@MainActor () -> Bool)?
+
+    public var isBlockedByNetworkPolicy: Bool {
+        !(canDownloadNow?() ?? true)
+    }
 
     private var runningSwiftTasks: [String: Task<Void, Never>] = [:]
     private var runningTaskTokens: [String: UUID] = [:]
@@ -180,7 +185,8 @@ public final class DownloadManager {
         transport: any FileDownloadTransport = URLSessionFileDownloadTransport(),
         playbackResolver: PlaybackResolver = PlaybackResolver(),
         originProviderLookup: @escaping @MainActor (String) -> (any MusicSourceProvider)?,
-        resolversProvider: @escaping @MainActor () -> [any MediaURLResolver]
+        resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
+        canDownloadNow: (@MainActor () -> Bool)? = nil
     ) {
         self.modelContext = modelContext
         self.downloadsDirectory = downloadsDirectory
@@ -189,6 +195,7 @@ public final class DownloadManager {
         self.playbackResolver = playbackResolver
         self.originProviderLookup = originProviderLookup
         self.resolversProvider = resolversProvider
+        self.canDownloadNow = canDownloadNow
         try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
         reloadRecords()
     }
@@ -316,6 +323,12 @@ public final class DownloadManager {
     }
 
     private func pumpQueue() {
+        if let canDownloadNow, !canDownloadNow() {
+            for idx in activeTasks.indices where activeTasks[idx].status == .queued {
+                activeTasks[idx].status = .paused
+            }
+            return
+        }
         while runningSwiftTasks.count < maxConcurrentDownloads,
               let nextIdx = activeTasks.firstIndex(where: { $0.status == .queued }) {
             let item = activeTasks[nextIdx]

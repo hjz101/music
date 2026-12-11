@@ -131,6 +131,7 @@ public final class AudioPlayerService {
     private let localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)?
     private let customLyricsLookup: (@MainActor (Track) -> LyricDocument?)?
     private let cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)?
+    private let effectiveQualityProvider: (@MainActor (AudioQuality) -> AudioQuality)?
     private let onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)?
     private let onTrackStarted: (@MainActor (Track) -> Void)?
     private let onListenSecondsAccumulated: (@MainActor (Track, TimeInterval) -> Void)?
@@ -154,6 +155,7 @@ public final class AudioPlayerService {
         localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)? = nil,
         customLyricsLookup: (@MainActor (Track) -> LyricDocument?)? = nil,
         cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)? = nil,
+        effectiveQualityProvider: (@MainActor (AudioQuality) -> AudioQuality)? = nil,
         onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)? = nil,
         onTrackStarted: (@MainActor (Track) -> Void)? = nil,
         onListenSecondsAccumulated: (@MainActor (Track, TimeInterval) -> Void)? = nil
@@ -166,6 +168,7 @@ public final class AudioPlayerService {
         self.localLyricsLookup = localLyricsLookup
         self.customLyricsLookup = customLyricsLookup
         self.cacheKeyProvider = cacheKeyProvider
+        self.effectiveQualityProvider = effectiveQualityProvider
         self.onSnapshotChanged = onSnapshotChanged
         self.onTrackStarted = onTrackStarted
         self.onListenSecondsAccumulated = onListenSecondsAccumulated
@@ -432,7 +435,7 @@ public final class AudioPlayerService {
 
         let resolvers = resolversProvider()
         let origin = originProviderLookup(track.sourceId)
-        let quality = preferredQuality
+        let quality = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
         let resolverEngine = playbackResolver
         let cachedOrOffline: ResolvedMediaSource?
         do {

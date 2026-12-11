@@ -15,6 +15,7 @@ final class AppEnvironment {
     let downloadManager: DownloadManager
     let lyricOverrideStore: LyricOverrideStore
     let playlistCoverStore: PlaylistCoverStore
+    let networkMonitor: NetworkMonitor
     let playerService: AudioPlayerService
 
     static let streamCacheCapKey = "com.hjz101.music.streamCacheMaxBytes"
@@ -22,6 +23,7 @@ final class AppEnvironment {
     static let equalizerSettingsKey = "com.hjz101.music.equalizerSettings"
     static let playbackRateKey = "com.hjz101.music.playbackRate"
     static let crossfadeDurationKey = "com.hjz101.music.crossfadeDuration"
+    static let dataSaverSettingsKey = "com.hjz101.music.dataSaverSettings"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
@@ -45,6 +47,14 @@ final class AppEnvironment {
         didSet {
             UserDefaults.standard.set(crossfadeDuration, forKey: Self.crossfadeDurationKey)
             playerService.crossfadeDuration = crossfadeDuration
+        }
+    }
+    var dataSaverSettings: DataSaverSettings {
+        didSet {
+            if let data = try? JSONEncoder().encode(dataSaverSettings) {
+                UserDefaults.standard.set(data, forKey: Self.dataSaverSettingsKey)
+            }
+            applyDownloadNetworkPolicy()
         }
     }
     private var hasBootstrapped = false
@@ -110,6 +120,15 @@ final class AppEnvironment {
                 ?? remoteManager.provider(forSourceId: sourceId)
         }
 
+        let netMonitor = NetworkMonitor()
+        let savedDataSaver: DataSaverSettings
+        if let dsData = UserDefaults.standard.data(forKey: Self.dataSaverSettingsKey),
+           let decoded = try? JSONDecoder().decode(DataSaverSettings.self, from: dsData) {
+            savedDataSaver = decoded
+        } else {
+            savedDataSaver = DataSaverSettings()
+        }
+
         let dlManager = DownloadManager(
             modelContext: modelContainer.mainContext,
             downloadsDirectory: downloadsDir,
@@ -119,6 +138,16 @@ final class AppEnvironment {
             originProviderLookup: providerLookup,
             resolversProvider: {
                 plugManager.enabledMediaResolvers()
+            },
+            canDownloadNow: {
+                let currentDS: DataSaverSettings
+                if let dsData = UserDefaults.standard.data(forKey: Self.dataSaverSettingsKey),
+                   let decoded = try? JSONDecoder().decode(DataSaverSettings.self, from: dsData) {
+                    currentDS = decoded
+                } else {
+                    currentDS = DataSaverSettings()
+                }
+                return currentDS.allowsDownload(isCellular: netMonitor.isCellular)
             }
         )
 
@@ -134,6 +163,7 @@ final class AppEnvironment {
         self.playbackRate = (savedRate >= 0.5 && savedRate <= 2.0) ? savedRate : 1.0
         let savedCrossfade = UserDefaults.standard.double(forKey: Self.crossfadeDurationKey)
         self.crossfadeDuration = (savedCrossfade >= 0 && savedCrossfade <= 8.0) ? savedCrossfade : 0.0
+        self.dataSaverSettings = savedDataSaver
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -144,6 +174,7 @@ final class AppEnvironment {
         self.downloadManager = dlManager
         self.lyricOverrideStore = lrcStore
         self.playlistCoverStore = coverStore
+        self.networkMonitor = netMonitor
         self.playerService = AudioPlayerService(
             backend: AVAudioPlayerBackend(streamCacheManager: cacheManager),
             playbackResolver: PlaybackResolver(preferExternalResolvers: true),
@@ -169,6 +200,16 @@ final class AppEnvironment {
             cacheKeyProvider: { track, quality in
                 cacheManager.cacheKey(for: track, quality: quality)
             },
+            effectiveQualityProvider: { preferred in
+                let currentDS: DataSaverSettings
+                if let dsData = UserDefaults.standard.data(forKey: Self.dataSaverSettingsKey),
+                   let decoded = try? JSONDecoder().decode(DataSaverSettings.self, from: dsData) {
+                    currentDS = decoded
+                } else {
+                    currentDS = DataSaverSettings()
+                }
+                return currentDS.effectiveQuality(preferred: preferred, isCellular: netMonitor.isCellular)
+            },
             onSnapshotChanged: { snapshot in
                 libStore.savePlaybackSnapshot(snapshot)
             },
@@ -182,6 +223,18 @@ final class AppEnvironment {
         self.playerService.equalizerSettings = self.equalizerSettings
         self.playerService.playbackRate = self.playbackRate
         self.playerService.crossfadeDuration = self.crossfadeDuration
+        netMonitor.onNetworkChanged = { [weak self] _, _ in
+            self?.applyDownloadNetworkPolicy()
+        }
+        AppCommandCenter.shared.environment = self
+    }
+
+    private func applyDownloadNetworkPolicy() {
+        if dataSaverSettings.allowsDownload(isCellular: networkMonitor.isCellular) {
+            downloadManager.resumeAll()
+        } else {
+            downloadManager.pauseAll()
+        }
     }
 
     func bootstrapIfNeeded() async {

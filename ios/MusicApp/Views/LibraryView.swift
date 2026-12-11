@@ -647,7 +647,7 @@ struct LibraryView: View {
             ProgressView(value: progress)
                 .tint(AppTheme.accentSecondary)
         case .paused:
-            Text("已暂停")
+            Text(env.downloadManager.isBlockedByNetworkPolicy ? "等待 Wi-Fi" : "已暂停")
                 .font(.caption2)
                 .foregroundStyle(.orange)
         case .completed:
