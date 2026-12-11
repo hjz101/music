@@ -102,6 +102,7 @@ struct TrackInspectorSheet: View {
     @State private var techInfo: AudioTechnicalInfo?
     @State private var isLoadingTech = true
     @State private var showMetadataEditor = false
+    @State private var showSourceMigration = false
 
     private var activeTrack: Track {
         displayedTrack ?? track
@@ -159,6 +160,15 @@ struct TrackInspectorSheet: View {
                                         .font(.caption2.bold())
                                         .foregroundStyle(AppTheme.textTertiary)
                                 }
+                            }
+                            .listRowBackground(AppTheme.surfaceRow)
+                        } else {
+                            Button {
+                                showSourceMigration = true
+                            } label: {
+                                Label("跨源换源迁移", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.accentPrimary)
                             }
                             .listRowBackground(AppTheme.surfaceRow)
                         }
@@ -267,6 +277,13 @@ struct TrackInspectorSheet: View {
             .sheet(isPresented: $showMetadataEditor) {
                 LocalTrackMetadataEditorSheet(track: activeTrack) { updated in
                     displayedTrack = updated
+                }
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showSourceMigration) {
+                TrackSourceMigrationSheet(track: activeTrack) { migrated in
+                    displayedTrack = migrated
                 }
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)

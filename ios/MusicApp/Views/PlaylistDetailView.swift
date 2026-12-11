@@ -18,6 +18,7 @@ struct PlaylistDetailView: View {
     @State private var showPhotoPicker = false
     @State private var noticeMessage: String?
     @State private var exportedM3UURL: URL?
+    @State private var showHealthMigration = false
 
     private var playlist: UserPlaylistRecord? {
         env.libraryStore.playlists.first { $0.playlistId == playlistId }
@@ -329,6 +330,11 @@ struct PlaylistDetailView: View {
                     }
                     if !rawTracks.isEmpty {
                         Button {
+                            showHealthMigration = true
+                        } label: {
+                            Label("检测失效并跨源换源", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        Button {
                             exportM3U8(name: playlist?.name ?? "歌单", tracks: rawTracks)
                         } label: {
                             Label("导出 M3U8 歌单", systemImage: "square.and.arrow.up")
@@ -346,6 +352,11 @@ struct PlaylistDetailView: View {
             }
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+        .sheet(isPresented: $showHealthMigration) {
+            PlaylistHealthMigrationSheet(playlistId: playlistId)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
         .onChange(of: selectedPhotoItem) { _, item in
             guard let item else { return }
             Task {

@@ -23,6 +23,7 @@ struct LocalLibraryView: View {
     @State private var isSelecting = false
     @State private var selectedIds: Set<String> = []
     @State private var showBatchPlaylistSheet = false
+    @State private var showFilenameTagSheet = false
 
     var body: some View {
         ZStack {
@@ -328,6 +329,11 @@ struct LocalLibraryView: View {
                     }
                     Divider()
                     Button {
+                        showFilenameTagSheet = true
+                    } label: {
+                        Label("文件名智能反推标签", systemImage: "wand.and.stars")
+                    }
+                    Button {
                         let res = env.localLibraryManager.auditAndCleanSingleTracks()
                         if res.removedMissing == 0 && res.removedDuplicates == 0 {
                             feedbackMessage = "检查完成，未发现失效或重复单曲"
@@ -341,6 +347,11 @@ struct LocalLibraryView: View {
                     Image(systemName: "plus")
                 }
             }
+        }
+        .sheet(isPresented: $showFilenameTagSheet) {
+            BatchFilenameTagSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
         }
         .sheet(item: $activePicker) { mode in
             DocumentPickerSheet(

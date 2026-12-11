@@ -7,6 +7,7 @@ struct LibraryView: View {
     @State private var showImportPlaylist = false
     @State private var showM3UImporter = false
     @State private var showAddRemoteSource = false
+    @State private var showPlaylistSetOps = false
     @State private var newPlaylistName = ""
     @State private var importNotice: String?
 
@@ -142,6 +143,11 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showAddRemoteSource) {
                 AddRemoteSourceSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showPlaylistSetOps) {
+                PlaylistSetOpsSheet()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -337,6 +343,50 @@ struct LibraryView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.textPrimary)
                             Text("\(tagCount) 标签 · \(ratedCount) 评分")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 16)
+                }
+                .buttonStyle(TactileScaleButtonStyle())
+
+                NavigationLink {
+                    DuplicateScannerView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.stack.3d.up.slash")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentSecondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("重复扫描")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("全库查重合并")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 16)
+                }
+                .buttonStyle(TactileScaleButtonStyle())
+
+                Button {
+                    showPlaylistSetOps = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "circle.grid.2x1.left.filled")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentLavender)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("歌单运算")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("合并/交集/差集")
                                 .font(.caption2)
                                 .foregroundStyle(AppTheme.textSecondary)
                         }
