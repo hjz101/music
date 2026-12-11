@@ -86,24 +86,27 @@ public enum ReplayGainReader {
         for format in formats {
             guard let items = try? await asset.loadMetadata(for: format) else { continue }
             for item in items {
-                let keyStr: String?
-                if let key = item.key as? String {
-                    keyStr = key
-                } else if let extra = (try? await item.load(.extraAttributes))?[.info] as? String {
-                    keyStr = extra
-                } else {
-                    keyStr = item.identifier?.rawValue
+                // Collect ALL key identifiers (ID3 TXXX & MP4 ---- store tag name in extraAttributes[.info] / identifier, while key is just "TXXX"/"----").
+                var keyCandidates: [String] = []
+                if let key = item.key as? String, !key.isEmpty {
+                    keyCandidates.append(key)
                 }
-                guard let keyStr else { continue }
+                if let extra = (try? await item.load(.extraAttributes))?[.info] as? String, !extra.isEmpty {
+                    keyCandidates.append(extra)
+                }
+                if let rawId = item.identifier?.rawValue, !rawId.isEmpty {
+                    keyCandidates.append(rawId)
+                }
+                guard !keyCandidates.isEmpty else { continue }
+                let combinedKey = keyCandidates.joined(separator: "|").uppercased()
                 if let val = try? await item.load(.stringValue), !val.isEmpty {
-                    let upperKey = keyStr.uppercased()
-                    if upperKey.contains("REPLAYGAIN_TRACK_GAIN") {
+                    if combinedKey.contains("REPLAYGAIN_TRACK_GAIN") {
                         tagMap["REPLAYGAIN_TRACK_GAIN"] = val
-                    } else if upperKey.contains("REPLAYGAIN_TRACK_PEAK") {
+                    } else if combinedKey.contains("REPLAYGAIN_TRACK_PEAK") {
                         tagMap["REPLAYGAIN_TRACK_PEAK"] = val
-                    } else if upperKey.contains("R128_TRACK_GAIN") {
+                    } else if combinedKey.contains("R128_TRACK_GAIN") {
                         tagMap["R128_TRACK_GAIN"] = val
-                    } else if upperKey.contains("ITUNNORM") {
+                    } else if combinedKey.contains("ITUNNORM") {
                         tagMap["ITUNNORM"] = val
                     }
                 }

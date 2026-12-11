@@ -22,6 +22,8 @@ public struct ListeningHeatmapCell: Identifiable, Equatable, Sendable {
 
 public struct ListeningHeatmapSummary: Equatable, Sendable {
     public let cells: [ListeningHeatmapCell]
+    /// Number of blank leading weekday slots (0 = Sunday .. 6 = Saturday) for calendar row alignment.
+    public let leadingWeekdayOffset: Int
     public let activeDays: Int
     public let currentStreakDays: Int
     public let longestStreakDays: Int
@@ -30,6 +32,7 @@ public struct ListeningHeatmapSummary: Equatable, Sendable {
 
     public init(
         cells: [ListeningHeatmapCell],
+        leadingWeekdayOffset: Int = 0,
         activeDays: Int,
         currentStreakDays: Int,
         longestStreakDays: Int,
@@ -37,6 +40,7 @@ public struct ListeningHeatmapSummary: Equatable, Sendable {
         totalListenSeconds: TimeInterval
     ) {
         self.cells = cells
+        self.leadingWeekdayOffset = max(0, min(6, leadingWeekdayOffset))
         self.activeDays = activeDays
         self.currentStreakDays = currentStreakDays
         self.longestStreakDays = longestStreakDays
@@ -90,7 +94,7 @@ public enum ListeningHeatmapBuilder {
         cells.reserveCapacity(rawDays.count)
 
         for entry in rawDays {
-            let active = entry.plays > 0
+            let active = entry.plays > 0 || entry.seconds > 0
             if active {
                 activeDays += 1
                 runningStreak += 1
@@ -102,16 +106,19 @@ public enum ListeningHeatmapBuilder {
             totalSeconds += entry.seconds
 
             let level: Int
-            if entry.plays == 0 {
+            if !active {
                 level = 0
+            } else if entry.plays == 0 {
+                // Listen-only day (e.g. continuing a track across midnight) still registers as active level 1.
+                level = 1
             } else if maxPlays <= 3 {
                 level = min(4, entry.plays)
             } else {
                 let ratio = Double(entry.plays) / Double(maxPlays)
                 switch ratio {
-                case ..<0.25: level = 1
-                case ..<0.50: level = 2
-                case ..<0.75: level = 3
+                case ...0.25: level = 1
+                case ...0.50: level = 2
+                case ...0.75: level = 3
                 default: level = 4
                 }
             }
@@ -128,17 +135,26 @@ public enum ListeningHeatmapBuilder {
         var currentStreak = 0
         if let last = cells.last {
             var idx = cells.count - 1
-            if last.playCount == 0 && idx > 0 && cells[idx - 1].playCount > 0 {
+            if last.level == 0 && idx > 0 && cells[idx - 1].level > 0 {
                 idx -= 1
             }
-            while idx >= 0 && cells[idx].playCount > 0 {
+            while idx >= 0 && cells[idx].level > 0 {
                 currentStreak += 1
                 idx -= 1
             }
         }
 
+        let leadingOffset: Int
+        if let firstDate = cells.first?.dayStart {
+            // Gregorian weekday: 1 = Sunday ... 7 = Saturday -> 0...6
+            leadingOffset = max(0, (cal.component(.weekday, from: firstDate) - 1) % 7)
+        } else {
+            leadingOffset = 0
+        }
+
         return ListeningHeatmapSummary(
             cells: cells,
+            leadingWeekdayOffset: leadingOffset,
             activeDays: activeDays,
             currentStreakDays: currentStreak,
             longestStreakDays: longestStreak,

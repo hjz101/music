@@ -25,7 +25,7 @@ struct ListeningStatsView: View {
 
                         if currentStats.totalPlays > 0 {
                             summaryGrid(currentStats)
-                            if let heatmap {
+                            if let heatmap, heatmap.activeDays > 0 {
                                 heatmapSection(heatmap)
                             }
                             sourceBreakdownSection(currentStats)
@@ -38,12 +38,15 @@ struct ListeningStatsView: View {
                                 topTracksSection(currentStats.topTracks)
                             }
                         } else {
+                            if let heatmap, heatmap.activeDays > 0 {
+                                heatmapSection(heatmap)
+                            }
                             ContentUnavailableView(
                                 selectedPeriod == .allTime ? "暂无听歌统计" : "\(selectedPeriod.displayName)暂无播放记录",
                                 systemImage: "chart.bar.xaxis",
                                 description: Text("播放歌曲后会自动统计收听时长、最常听歌曲与歌手排行")
                             )
-                            .padding(.top, 44)
+                            .padding(.top, 24)
                         }
                     }
                     .padding(.horizontal, 18)
@@ -89,11 +92,16 @@ struct ListeningStatsView: View {
 
     private func reloadStats() {
         stats = env.libraryStore.computeListeningStats(period: selectedPeriod)
-        heatmap = env.libraryStore.compute365DayHeatmap()
+        let freshHeatmap = env.libraryStore.compute365DayHeatmap()
+        heatmap = freshHeatmap
+        if let prevId = selectedHeatmapCell?.id {
+            selectedHeatmapCell = freshHeatmap.cells.first(where: { $0.id == prevId })
+        }
     }
 
     private func heatmapSection(_ summary: ListeningHeatmapSummary) -> some View {
-        let weekCount = (summary.cells.count + 6) / 7
+        let totalSlots = summary.leadingWeekdayOffset + summary.cells.count
+        let weekCount = (totalSlots + 6) / 7
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("365 天听歌热力图")
@@ -111,8 +119,9 @@ struct ListeningStatsView: View {
                         ForEach(0..<weekCount, id: \.self) { week in
                             VStack(spacing: 3) {
                                 ForEach(0..<7, id: \.self) { day in
-                                    let idx = week * 7 + day
-                                    if idx < summary.cells.count {
+                                    let slot = week * 7 + day
+                                    let idx = slot - summary.leadingWeekdayOffset
+                                    if idx >= 0 && idx < summary.cells.count {
                                         let cell = summary.cells[idx]
                                         RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                                             .fill(heatmapColor(for: cell.level))

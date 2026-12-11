@@ -13,6 +13,7 @@ struct LosslessTranscodeSheet: View {
     }
 
     @State private var candidates: [CandidateItem] = []
+    @State private var isLoadingCandidates = true
     @State private var selectedIds: Set<String> = []
     @State private var replaceOriginalSingle = false
     @State private var isConverting = false
@@ -69,7 +70,15 @@ struct LosslessTranscodeSheet: View {
                     }
 
                     Section("本地无损曲目（\(candidates.count) 首）") {
-                        if candidates.isEmpty {
+                        if isLoadingCandidates {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在扫描本地无损音频...")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+                            .listRowBackground(AppTheme.surfaceRow)
+                        } else if candidates.isEmpty {
                             ContentUnavailableView(
                                 "未发现本地无损单曲",
                                 systemImage: "waveform.badge.checkmark",
@@ -142,8 +151,8 @@ struct LosslessTranscodeSheet: View {
                     .disabled(selectedItems.isEmpty || isConverting)
                 }
             }
-            .onAppear {
-                reloadCandidates()
+            .task {
+                await reloadCandidatesAsync()
             }
             .onDisappear {
                 convertTask?.cancel()
@@ -152,10 +161,14 @@ struct LosslessTranscodeSheet: View {
         }
     }
 
-    private func reloadCandidates() {
-        candidates = env.localLibraryManager.losslessSingleTrackCandidates().map {
+    private func reloadCandidatesAsync() async {
+        isLoadingCandidates = true
+        let found = await env.localLibraryManager.losslessSingleTrackCandidatesAsync()
+        guard !Task.isCancelled else { return }
+        candidates = found.map {
             CandidateItem(track: $0.track, sizeBytes: $0.fileSizeBytes, ext: $0.fileExtension)
         }
+        isLoadingCandidates = false
     }
 
     private func startConversion(items: [CandidateItem]) {
@@ -173,33 +186,44 @@ struct LosslessTranscodeSheet: View {
 
             var succeeded = 0
             var failed = 0
+            var lastErrorMsg: String?
             var totalSaved: Int64 = 0
 
             for item in items {
                 if Task.isCancelled { break }
                 do {
+                    // Migrate references (switching active AVPlayer to .m4a first) BEFORE deleting original single file.
                     let outcome = try await env.localLibraryManager.transcodeLosslessTrackToAAC(
                         item.track,
                         outputDirectory: outputDir,
-                        removeOriginalSingle: shouldReplace
+                        removeOriginalSingle: false
                     )
                     if shouldReplace {
                         env.migrateTrack(item.track, to: outcome.newTrack)
+                        if item.track.sourceId == "local.single" {
+                            try? env.localLibraryManager.removeTrack(id: item.track.id)
+                        }
                     }
                     succeeded += 1
                     totalSaved += outcome.transcodeResult.savedBytes
+                } catch is CancellationError {
+                    break
                 } catch {
                     failed += 1
+                    lastErrorMsg = LogRedactor.redact(error.localizedDescription)
                 }
                 progressCompleted += 1
             }
 
             selectedIds.removeAll()
-            reloadCandidates()
+            await reloadCandidatesAsync()
             let savedStr = ByteCountFormatter.string(fromByteCount: totalSaved, countStyle: .file)
-            statusNotice = failed == 0
-                ? "转换完成：成功 \(succeeded) 首，共节省约 \(savedStr)"
-                : "转换结束：成功 \(succeeded) 首，失败 \(failed) 首，节省约 \(savedStr)"
+            if failed == 0 {
+                statusNotice = "转换完成：成功 \(succeeded) 首，共节省约 \(savedStr)"
+            } else {
+                let errDetail = lastErrorMsg.map { "（\($0)）" } ?? ""
+                statusNotice = "转换结束：成功 \(succeeded) 首，失败 \(failed) 首\(errDetail)，节省约 \(savedStr)"
+            }
         }
     }
 }

@@ -111,32 +111,39 @@ public enum LocalAudioTranscoder {
         outputURL: URL,
         bitrateBps: Int
     ) async throws {
-        try await Task.detached(priority: .utility) {
+        let worker = Task.detached(priority: .utility) {
             let asset = AVURLAsset(url: sourceURL)
             let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
             guard let audioTrack = audioTracks.first else {
                 throw LocalTranscodeError.noAudioTrack
             }
 
-            let commonMetadata = (try? await asset.load(.commonMetadata)) ?? []
+            let sanitizedMetadata = await buildSanitizedM4AMetadata(from: asset)
             var sampleRate: Double = 44100
             var channels: Int = 2
             if let descs = try? await audioTrack.load(.formatDescriptions),
                let first = descs.first,
                let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(first)?.pointee {
-                if asbd.mSampleRate >= 8000 {
+                if asbd.mSampleRate >= 32000 {
                     sampleRate = min(48000, asbd.mSampleRate)
+                } else if asbd.mSampleRate > 0 {
+                    sampleRate = 44100
                 }
                 if asbd.mChannelsPerFrame >= 1 {
                     channels = min(2, Int(asbd.mChannelsPerFrame))
                 }
             }
 
+            var layout = AudioChannelLayout()
+            layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+            let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+
             let reader = try AVAssetReader(asset: asset)
             let pcmSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: sampleRate,
                 AVNumberOfChannelsKey: channels,
+                AVChannelLayoutKey: layoutData,
                 AVLinearPCMBitDepthKey: 16,
                 AVLinearPCMIsFloatKey: false,
                 AVLinearPCMIsBigEndianKey: false,
@@ -150,10 +157,9 @@ public enum LocalAudioTranscoder {
             reader.add(readerOutput)
 
             let writer = try AVAssetWriter(outputURL: outputURL, fileType: .m4a)
-            writer.metadata = commonMetadata
-            var layout = AudioChannelLayout()
-            layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
-            let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+            if !sanitizedMetadata.isEmpty {
+                writer.metadata = sanitizedMetadata
+            }
             let aacSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: sampleRate,
@@ -209,6 +215,46 @@ public enum LocalAudioTranscoder {
             if writer.status != .completed {
                 throw LocalTranscodeError.exportFailed(writer.error?.localizedDescription ?? "AAC 封装失败")
             }
-        }.value
+        }
+        try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    /// Rebuilds safe `.common` `AVMutableMetadataItem`s compatible with `.m4a` containers.
+    private static func buildSanitizedM4AMetadata(from asset: AVURLAsset) async -> [AVMetadataItem] {
+        let common = (try? await asset.load(.commonMetadata)) ?? []
+        var clean: [AVMetadataItem] = []
+
+        func appendString(key: AVMetadataKey, value: String?) {
+            guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return }
+            let item = AVMutableMetadataItem()
+            item.keySpace = .common
+            item.key = key as (NSCopying & NSObjectProtocol)
+            item.value = v as (NSCopying & NSObjectProtocol)
+            clean.append(item)
+        }
+
+        for item in common {
+            guard let key = item.commonKey else { continue }
+            switch key {
+            case .commonKeyTitle, .commonKeyArtist, .commonKeyAlbumName:
+                let str = try? await item.load(.stringValue)
+                appendString(key: key, value: str)
+            case .commonKeyArtwork:
+                if let data = try? await item.load(.dataValue), !data.isEmpty, data.count <= 4 * 1024 * 1024 {
+                    let art = AVMutableMetadataItem()
+                    art.keySpace = .common
+                    art.key = AVMetadataKey.commonKeyArtwork as (NSCopying & NSObjectProtocol)
+                    art.value = data as (NSCopying & NSObjectProtocol)
+                    clean.append(art)
+                }
+            default:
+                break
+            }
+        }
+        return clean
     }
 }

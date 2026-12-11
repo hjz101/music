@@ -245,16 +245,13 @@ struct SelectEqualizerPresetIntent: AppIntent {
         let env = AppCommandCenter.shared.resolveEnvironment()
         await env.bootstrapIfNeeded()
         if let mapped = preset.mappedPreset {
-            let current = env.equalizerSettings
-            // Keep `isEnabled: true` explicitly even for `.flat` so `.flat` stays distinct from `.off`.
-            env.equalizerSettings = EqualizerSettings(
-                isEnabled: true,
-                preset: mapped,
-                bandGainsDB: mapped.defaultGainsDB,
-                preampGainDB: current.preampGainDB,
-                balance: current.balance,
-                loudnessNormalizationEnabled: current.loudnessNormalizationEnabled
-            )
+            // Mutate existing settings so 10-band mode, AutoEQ, stereo width, vocal cut, ReplayGain, and silence skip stay intact.
+            var updated = env.equalizerSettings
+            updated.isEnabled = true
+            updated.preset = mapped
+            updated.bandGainsDB = mapped.defaultGainsDB
+            updated.tenBandGainsDB = mapped.defaultTenBandGainsDB
+            env.equalizerSettings = updated
             return .result(dialog: "已切换均衡器预设：\(mapped.displayName)。")
         } else {
             var updated = env.equalizerSettings

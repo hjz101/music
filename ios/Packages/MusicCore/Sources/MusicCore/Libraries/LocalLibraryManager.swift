@@ -576,27 +576,32 @@ public final class LocalLibraryManager {
         }
     }
 
-    /// Scans local tracks for lossless files eligible for AAC `.m4a` space-saving transcode.
-    public func losslessSingleTrackCandidates() -> [(track: Track, fileSizeBytes: Int64, fileExtension: String)] {
-        var result: [(Track, Int64, String)] = []
-        for track in singleTracks {
-            guard let record = trackRecordsById[track.id],
-                  let resolved = try? Self.resolveBookmark(record.bookmarkData) else {
-                continue
-            }
-            let accessed = resolved.url.startAccessingSecurityScopedResource()
-            defer { if accessed { resolved.url.stopAccessingSecurityScopedResource() } }
-            let ext = resolved.url.pathExtension.lowercased()
-            guard LocalAudioTranscoder.isLosslessExtension(ext) else { continue }
-            let size = Int64((try? resolved.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            if size > 0 {
-                result.append((track, size, ext))
-            }
+    /// Scans local tracks for lossless files off the main actor so large/iCloud libraries never block UI.
+    public func losslessSingleTrackCandidatesAsync() async -> [(track: Track, fileSizeBytes: Int64, fileExtension: String)] {
+        let snapshots: [(track: Track, bookmark: Data)] = singleTracks.compactMap { track in
+            guard let record = trackRecordsById[track.id] else { return nil }
+            return (track, record.bookmarkData)
         }
-        return result.sorted { $0.1 > $1.1 }
+        return await Task.detached(priority: .userInitiated) {
+            var result: [(Track, Int64, String)] = []
+            for item in snapshots {
+                if Task.isCancelled { return [] }
+                guard let resolved = try? Self.resolveBookmark(item.bookmark) else { continue }
+                let accessed = resolved.url.startAccessingSecurityScopedResource()
+                defer { if accessed { resolved.url.stopAccessingSecurityScopedResource() } }
+                let ext = resolved.url.pathExtension.lowercased()
+                guard LocalAudioTranscoder.isLosslessExtension(ext) else { continue }
+                let size = Int64((try? resolved.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                if size > 0 {
+                    result.append((item.track, size, ext))
+                }
+            }
+            return result.sorted { $0.1 > $1.1 }
+        }.value
     }
 
-    /// Transcodes a local lossless track into a compact AAC `.m4a`, imports it into local library, and optionally removes the original single record.
+    /// Transcodes a local lossless track into a compact AAC `.m4a`, imports it, copies metadata & custom cover overrides,
+    /// and returns the effective overridden track. Caller should migrate references BEFORE removing the original track.
     public func transcodeLosslessTrackToAAC(
         _ track: Track,
         outputDirectory: URL,
@@ -609,6 +614,12 @@ public final class LocalLibraryManager {
                 baseFileName: track.title
             )
         }
+        do {
+            try Task.checkCancellation()
+        } catch {
+            Self.cleanupManagedWiFiImport(fileURL: transcodeResult.outputURL)
+            throw error
+        }
         let imported: Track
         do {
             imported = try await importFile(url: transcodeResult.outputURL)
@@ -617,18 +628,26 @@ public final class LocalLibraryManager {
             throw error
         }
         if let oldOverride = metadataOverrideStore?.override(for: track), !oldOverride.isEmpty {
+            let coverData: Data?
+            if let coverURL = metadataOverrideStore?.artworkURL(for: oldOverride) {
+                coverData = try? Data(contentsOf: coverURL)
+            } else {
+                coverData = nil
+            }
             _ = try? metadataOverrideStore?.saveOverride(
                 title: oldOverride.title,
                 artist: oldOverride.artist,
                 album: oldOverride.album,
+                artworkJPEGData: coverData,
                 for: imported
             )
             reapplyMetadataOverrides()
         }
+        let effectiveNewTrack = applyMetadataOverride(imported)
         if removeOriginalSingle && track.sourceId == "local.single" {
             try? removeTrack(id: track.id)
         }
-        return (imported, transcodeResult)
+        return (effectiveNewTrack, transcodeResult)
     }
 
     public func removeFolder(id: String) throws {
@@ -955,7 +974,7 @@ public final class LocalLibraryManager {
         #endif
     }
 
-    private static func resolveBookmark(_ data: Data) throws -> (url: URL, isStale: Bool) {
+    private nonisolated static func resolveBookmark(_ data: Data) throws -> (url: URL, isStale: Bool) {
         var isStale = false
         let url = try URL(
             resolvingBookmarkData: data,

@@ -72,9 +72,10 @@ struct EqualizerSheet: View {
                                             var next = env.equalizerSettings
                                             next.preset = preset
                                             if preset == .flat {
+                                                let wasEnabled = next.isEnabled
                                                 next.bandGainsDB = EqualizerPreset.flat.defaultGainsDB
                                                 next.tenBandGainsDB = EqualizerPreset.flat.defaultTenBandGainsDB
-                                                next.isEnabled = next.isEffectivelyActive || next.silenceSkipEnabled
+                                                next.isEnabled = wasEnabled && (next.isEffectivelyActive || next.silenceSkipEnabled)
                                             } else if preset == .custom {
                                                 next.isEnabled = true
                                             } else {

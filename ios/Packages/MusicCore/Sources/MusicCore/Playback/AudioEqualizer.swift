@@ -219,6 +219,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
             || headphoneProfile != .none
             || loudnessNormalizationEnabled
             || replayGainEnabled
+            || silenceSkipEnabled
         )
         return EqualizerSettings(
             isEnabled: shouldEnable,
@@ -444,6 +445,8 @@ public final class EqualizerDSP: @unchecked Sendable {
                     channelDelays[i][j] = 0
                 }
             }
+        }
+        if !nextPlan.vocalRemovalEnabled || !previous.vocalRemovalEnabled {
             vocalBassLPState = 0
         }
         if !nextPlan.loudnessNormalizationEnabled || previous.isBypass {
@@ -498,7 +501,7 @@ public final class EqualizerDSP: @unchecked Sendable {
         }
     }
 
-    private func applyBiquadAndMeasure(channel: Int, samples: UnsafeMutablePointer<Float>, count: Int) -> (rms: Float, peak: Float) {
+    private func applyBiquad(channel: Int, samples: UnsafeMutablePointer<Float>, count: Int) {
         sanitizeNonFinite(samples, count: count)
         if let setup = plan.setup {
             vDSP_biquad(
@@ -512,6 +515,9 @@ public final class EqualizerDSP: @unchecked Sendable {
             )
             sanitizeNonFinite(samples, count: count)
         }
+    }
+
+    private func measureChannel(samples: UnsafeMutablePointer<Float>, count: Int) -> (rms: Float, peak: Float) {
         guard plan.loudnessNormalizationEnabled else {
             return (0, 0)
         }
@@ -520,6 +526,11 @@ public final class EqualizerDSP: @unchecked Sendable {
         var blockPeak: Float = 0
         vDSP_maxmgv(samples, 1, &blockPeak, vDSP_Length(count))
         return (blockRMS.isFinite ? blockRMS : 0, blockPeak.isFinite ? blockPeak : 0)
+    }
+
+    private func applyBiquadAndMeasure(channel: Int, samples: UnsafeMutablePointer<Float>, count: Int) -> (rms: Float, peak: Float) {
+        applyBiquad(channel: channel, samples: samples, count: count)
+        return measureChannel(samples: samples, count: count)
     }
 
     private func updateLinkedLoudnessGain(maxRMS: Float, maxPeak: Float, frameCount: Int, activeChannels: Int) {
@@ -576,13 +587,15 @@ public final class EqualizerDSP: @unchecked Sendable {
         applyGainAndClip(channel: channel, samples: samples, count: count, activeChannels: activeChannels)
     }
 
-    /// Processes a stereo pair jointly so RMS/peak loudness metering and Mid/Side stereo see both Left and Right channels.
+    /// Processes a stereo pair jointly so Mid/Side stereo runs BEFORE RMS/peak loudness metering & peak limiting.
     public func processStereoPair(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
         guard !plan.isBypass, count > 0, channelDelays.count >= 2 else { return }
-        let m0 = applyBiquadAndMeasure(channel: 0, samples: left, count: count)
-        let m1 = applyBiquadAndMeasure(channel: 1, samples: right, count: count)
+        applyBiquad(channel: 0, samples: left, count: count)
+        applyBiquad(channel: 1, samples: right, count: count)
         applyMidSideStereo(left: left, right: right, count: count)
         if plan.loudnessNormalizationEnabled {
+            let m0 = measureChannel(samples: left, count: count)
+            let m1 = measureChannel(samples: right, count: count)
             updateLinkedLoudnessGain(
                 maxRMS: max(m0.rms, m1.rms),
                 maxPeak: max(m0.peak, m1.peak),
@@ -594,23 +607,18 @@ public final class EqualizerDSP: @unchecked Sendable {
         applyGainAndClip(channel: 1, samples: right, count: count, activeChannels: 2)
     }
 
-    /// Processes all non-interleaved buffers in an `AudioBufferList` in two passes (zero heap allocations).
+    /// Processes all non-interleaved buffers in an `AudioBufferList` (biquad -> Mid/Side -> loudness metering -> gain/clip).
     func processNonInterleaved(bufferList: UnsafeMutableAudioBufferListPointer, frameCount: Int) {
         guard !plan.isBypass, frameCount > 0 else { return }
         let activeChannels = min(bufferList.count, channelDelays.count)
         guard activeChannels > 0 else { return }
 
-        var maxRMS: Float = 0
-        var maxPeak: Float = 0
         for ch in 0..<activeChannels {
             let buffer = bufferList[ch]
             guard let mData = buffer.mData else { continue }
             let count = min(frameCount, Int(buffer.mDataByteSize) / MemoryLayout<Float>.size)
             guard count > 0 else { continue }
-            let ptr = mData.assumingMemoryBound(to: Float.self)
-            let metrics = applyBiquadAndMeasure(channel: ch, samples: ptr, count: count)
-            maxRMS = max(maxRMS, metrics.rms)
-            maxPeak = max(maxPeak, metrics.peak)
+            applyBiquad(channel: ch, samples: mData.assumingMemoryBound(to: Float.self), count: count)
         }
 
         if activeChannels >= 2,
@@ -629,6 +637,17 @@ public final class EqualizerDSP: @unchecked Sendable {
         }
 
         if plan.loudnessNormalizationEnabled {
+            var maxRMS: Float = 0
+            var maxPeak: Float = 0
+            for ch in 0..<activeChannels {
+                let buffer = bufferList[ch]
+                guard let mData = buffer.mData else { continue }
+                let count = min(frameCount, Int(buffer.mDataByteSize) / MemoryLayout<Float>.size)
+                guard count > 0 else { continue }
+                let metrics = measureChannel(samples: mData.assumingMemoryBound(to: Float.self), count: count)
+                maxRMS = max(maxRMS, metrics.rms)
+                maxPeak = max(maxPeak, metrics.peak)
+            }
             updateLinkedLoudnessGain(maxRMS: maxRMS, maxPeak: maxPeak, frameCount: frameCount, activeChannels: activeChannels)
         }
 
@@ -642,7 +661,7 @@ public final class EqualizerDSP: @unchecked Sendable {
         }
     }
 
-    /// Processes interleaved Float32 samples in place using pre-allocated per-channel scratch buffers (two-pass linked metering).
+    /// Processes interleaved Float32 samples in place using pre-allocated per-channel scratch buffers.
     public func processInterleaved(samples: UnsafeMutablePointer<Float>, frames: Int, channels: Int) {
         guard !plan.isBypass, frames > 0, channels > 0 else { return }
         let processChannels = min(channels, min(channelDelays.count, channelScratch.count))
@@ -653,23 +672,18 @@ public final class EqualizerDSP: @unchecked Sendable {
         var offset = 0
         while offset < frames {
             let chunkFrames = min(chunkCap, frames - offset)
-            var maxRMS: Float = 0
-            var maxPeak: Float = 0
 
             for ch in 0..<processChannels {
                 for f in 0..<chunkFrames {
                     channelScratch[ch][f] = samples[(offset + f) * channels + ch]
                 }
-                let metrics = channelScratch[ch].withUnsafeMutableBufferPointer { buf -> (Float, Float) in
-                    guard let base = buf.baseAddress else { return (0, 0) }
-                    return applyBiquadAndMeasure(channel: ch, samples: base, count: chunkFrames)
+                channelScratch[ch].withUnsafeMutableBufferPointer { buf in
+                    guard let base = buf.baseAddress else { return }
+                    applyBiquad(channel: ch, samples: base, count: chunkFrames)
                 }
-                maxRMS = max(maxRMS, metrics.0)
-                maxPeak = max(maxPeak, metrics.1)
             }
 
             if processChannels >= 2 {
-                // Apply Mid/Side stereo using index loops on channelScratch[0]/[1] (zero aliasing violations).
                 if plan.vocalRemovalEnabled {
                     let alpha = vocalBassAlpha
                     var lp = vocalBassLPState
@@ -698,6 +712,16 @@ public final class EqualizerDSP: @unchecked Sendable {
             }
 
             if plan.loudnessNormalizationEnabled {
+                var maxRMS: Float = 0
+                var maxPeak: Float = 0
+                for ch in 0..<processChannels {
+                    let metrics = channelScratch[ch].withUnsafeMutableBufferPointer { buf -> (Float, Float) in
+                        guard let base = buf.baseAddress else { return (0, 0) }
+                        return measureChannel(samples: base, count: chunkFrames)
+                    }
+                    maxRMS = max(maxRMS, metrics.0)
+                    maxPeak = max(maxPeak, metrics.1)
+                }
                 updateLinkedLoudnessGain(maxRMS: maxRMS, maxPeak: maxPeak, frameCount: chunkFrames, activeChannels: processChannels)
             }
 
@@ -814,8 +838,9 @@ final class EqualizerTapInstance: @unchecked Sendable {
         os_unfair_lock_unlock(lockPtr)
         _ = oldDSP
         _ = oldSpectrum
-        if let latest = controller?.registerAndFetchSettings(instance: self), latest != settings {
-            let refreshedPlan = EqualizerBiquadPlan(sampleRate: sr, settings: latest)
+        if let (latestSettings, latestRgDB) = controller?.registerAndFetchSettingsAndReplayGain(instance: self),
+           latestSettings != settings || abs(latestRgDB - rgDB) >= 0.05 {
+            let refreshedPlan = EqualizerBiquadPlan(sampleRate: sr, settings: latestSettings, trackReplayGainDB: latestRgDB)
             applyPlan(refreshedPlan)
         }
     }
@@ -956,12 +981,12 @@ final class EqualizerTapController: @unchecked Sendable {
         return (settings, trackReplayGainDB)
     }
 
-    fileprivate func registerAndFetchSettings(instance: EqualizerTapInstance) -> EqualizerSettings {
+    fileprivate func registerAndFetchSettingsAndReplayGain(instance: EqualizerTapInstance) -> (EqualizerSettings, Double) {
         os_unfair_lock_lock(lockPtr)
         defer { os_unfair_lock_unlock(lockPtr) }
         activeInstances.removeAll { $0.value == nil || $0.value === instance }
         activeInstances.append(WeakTap(value: instance))
-        return settings
+        return (settings, trackReplayGainDB)
     }
 
     fileprivate func register(instance: EqualizerTapInstance) {

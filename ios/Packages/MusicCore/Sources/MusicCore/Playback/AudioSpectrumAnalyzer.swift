@@ -12,6 +12,7 @@ public struct AudioVisualizerSnapshot: Equatable, Sendable {
     public let leftPeak: Float
     public let rightPeak: Float
     public let isSilent: Bool
+    public let hasFreshSignal: Bool
 
     public init(
         bands: [Float],
@@ -20,7 +21,8 @@ public struct AudioVisualizerSnapshot: Equatable, Sendable {
         rightLevel: Float,
         leftPeak: Float,
         rightPeak: Float,
-        isSilent: Bool
+        isSilent: Bool,
+        hasFreshSignal: Bool = false
     ) {
         self.bands = bands
         self.waveform = waveform
@@ -29,6 +31,7 @@ public struct AudioVisualizerSnapshot: Equatable, Sendable {
         self.leftPeak = leftPeak
         self.rightPeak = rightPeak
         self.isSilent = isSilent
+        self.hasFreshSignal = hasFreshSignal
     }
 
     public static func silent(bandCount: Int = 24, waveformCount: Int = 48) -> AudioVisualizerSnapshot {
@@ -39,7 +42,8 @@ public struct AudioVisualizerSnapshot: Equatable, Sendable {
             rightLevel: 0,
             leftPeak: 0,
             rightPeak: 0,
-            isSilent: true
+            isSilent: true,
+            hasFreshSignal: false
         )
     }
 }
@@ -213,7 +217,8 @@ public final class AudioSpectrumSink: @unchecked Sendable {
             rightLevel: rLvl,
             leftPeak: lPeak,
             rightPeak: rPeak,
-            isSilent: silent
+            isSilent: silent,
+            hasFreshSignal: isFresh
         )
     }
 }

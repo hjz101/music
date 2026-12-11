@@ -115,7 +115,12 @@ public final class AudioPlayerService {
         }
     }
     public var equalizerSettings: EqualizerSettings = EqualizerSettings() {
-        didSet { backend.applyEqualizer(equalizerSettings) }
+        didSet {
+            if !equalizerSettings.isEnabled || !equalizerSettings.silenceSkipEnabled {
+                silenceDetectedSince = nil
+            }
+            backend.applyEqualizer(equalizerSettings)
+        }
     }
     public var spectrumVisualizerEnabled: Bool = true {
         didSet { backend.setSpectrumEnabled(spectrumVisualizerEnabled) }
@@ -302,6 +307,10 @@ public final class AudioPlayerService {
             flushPendingListenSeconds()
             activeLoadTask?.cancel()
             activeLyricTask?.cancel()
+            activeReplayGainTask?.cancel()
+            backend.setTrackReplayGainDB(0)
+            silenceDetectedSince = nil
+            trackLoadGeneration &+= 1
             playbackGeneration &+= 1
             lastLoadedTrackKey = nil
 
@@ -375,11 +384,12 @@ public final class AudioPlayerService {
     private static let preloadLeadSeconds: TimeInterval = 20.0
 
     private var playbackGeneration: UInt64 = 0
+    private var trackLoadGeneration: UInt64 = 0
     private var activeLoadTask: Task<Void, Never>?
     private var activeLyricTask: Task<Void, Never>?
     private var activeReplayGainTask: Task<Void, Never>?
     private var silenceDetectedSince: Date?
-    private var lastSilenceSkipAt: Date = .distantPast
+    private var lastSilenceCheckTime: TimeInterval?
     private var preloadTask: Task<Void, Never>?
     private var preloadInFlightKey: String?
     private var preloadedNextTrack: PreloadedNextTrack?
@@ -560,6 +570,11 @@ public final class AudioPlayerService {
         invalidatePreload()
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
+        activeReplayGainTask?.cancel()
+        backend.setTrackReplayGainDB(0)
+        silenceDetectedSince = nil
+        lastSilenceCheckTime = nil
+        trackLoadGeneration &+= 1
         playbackGeneration &+= 1
         queue = []
         queueEntryIds = []
@@ -606,10 +621,17 @@ public final class AudioPlayerService {
 
     public func pause() {
         pausedByHeadphoneDisconnect = false
+        silenceDetectedSince = nil
+        lastSilenceCheckTime = nil
         checkpointLongAudioProgress(forceFlush: true)
         flushPendingListenSeconds()
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
+        activeReplayGainTask?.cancel()
+        backend.setTrackReplayGainDB(0)
+        silenceDetectedSince = nil
+        lastSilenceCheckTime = nil
+        trackLoadGeneration &+= 1
         playbackGeneration &+= 1
         // Pause AVPlayer BEFORE restoring volume to 1.0 to avoid an audible volume burst during sleep fade-out.
         backend.pause()
@@ -651,6 +673,8 @@ public final class AudioPlayerService {
         if !isLoopJump {
             didApplyAutoResumeForCurrentGeneration = true
             pendingInitialSeekTarget = nil
+            silenceDetectedSince = nil
+            lastSilenceCheckTime = nil
             abLoopAwaitingReset = false
             if let loop = abLoop, let end = loop.end, clamped >= end {
                 abLoop = nil
@@ -857,6 +881,9 @@ public final class AudioPlayerService {
         activeReplayGainTask?.cancel()
         backend.setTrackReplayGainDB(0)
         silenceDetectedSince = nil
+        lastSilenceCheckTime = nil
+        trackLoadGeneration &+= 1
+        let trackGen = trackLoadGeneration
         playbackGeneration &+= 1
         let generation = playbackGeneration
 
@@ -975,7 +1002,7 @@ public final class AudioPlayerService {
                 guard !Task.isCancelled else { return }
                 let gainDB = rg?.effectiveSafeGainDB ?? 0
                 await MainActor.run { [weak self] in
-                    guard let self, self.playbackGeneration == generation else { return }
+                    guard let self, self.trackLoadGeneration == trackGen else { return }
                     self.backend.setTrackReplayGainDB(gainDB)
                 }
             }
@@ -1424,15 +1451,28 @@ public final class AudioPlayerService {
               currentSeconds > 1.0,
               currentSeconds < duration - 1.5 else {
             silenceDetectedSince = nil
+            lastSilenceCheckTime = nil
             return
         }
+        // Only evaluate silence while audio is actually advancing (ignores buffering stalls).
+        if let prev = lastSilenceCheckTime, currentSeconds <= prev + 0.01 {
+            silenceDetectedSince = nil
+            return
+        }
+        lastSilenceCheckTime = currentSeconds
+
         let snap = backend.readVisualizerSnapshot()
+        // Never skip unless the real-time audio tap has written a fresh frame (prevents AirPlay / non-Float32 false skips).
+        guard snap.hasFreshSignal else {
+            silenceDetectedSince = nil
+            return
+        }
         let now = Date()
         if snap.isSilent {
             if let since = silenceDetectedSince {
-                if now.timeIntervalSince(since) >= 1.6 && now.timeIntervalSince(lastSilenceSkipAt) >= 0.8 {
-                    lastSilenceSkipAt = now
-                    silenceDetectedSince = now
+                if now.timeIntervalSince(since) >= 1.6 {
+                    silenceDetectedSince = nil
+                    lastSilenceCheckTime = nil
                     let nextPos = min(duration - 0.5, currentSeconds + 1.2)
                     if nextPos > currentSeconds + 0.2 {
                         performSeek(to: nextPos, isLoopJump: false)

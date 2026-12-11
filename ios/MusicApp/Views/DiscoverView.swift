@@ -119,21 +119,26 @@ struct DiscoverView: View {
             .navigationTitle("发现")
             .toolbarBackground(.hidden, for: .navigationBar)
             .task(id: "\(activeProvider?.sourceId ?? "")-\(effectiveTab.rawValue)") {
-                refreshForgottenPicks()
                 await loadContent(reset: true)
             }
-            .onChange(of: env.libraryStore.historyRevision) { _, _ in
-                refreshForgottenPicks()
-            }
-            .onChange(of: env.libraryStore.favorites.count) { _, _ in
+            .task(id: forgottenPicksFingerprint) {
                 refreshForgottenPicks()
             }
         }
     }
 
+    private var forgottenPicksFingerprint: String {
+        let favHead = env.libraryStore.favorites.first.map { "\($0.sourceId)::\($0.id)" } ?? ""
+        let plMod = env.libraryStore.playlists.map(\.updatedAt.timeIntervalSinceReferenceDate).reduce(0, +)
+        return "\(env.libraryStore.historyRevision)|\(env.libraryStore.favorites.count)|\(favHead)|\(env.libraryStore.playlists.count)|\(plMod)|\(env.localLibraryManager.allTracks.count)|\(env.curationStore.revision)"
+    }
+
     private func refreshForgottenPicks() {
         let meta = env.libraryStore.fetchPlayHistoryMetadata()
-        let pool = env.libraryStore.favorites + env.localLibraryManager.allTracks
+        let pool = (env.libraryStore.favorites
+            + env.libraryStore.playlists.flatMap { $0.decodedTracks() }
+            + env.localLibraryManager.allTracks)
+            .filter { !env.curationStore.isExcludedFromShuffle($0) }
         forgottenPicks = ForgottenTracksRecommender.recommend(
             candidates: pool,
             lastPlayedAtByKey: meta.lastPlayedByKey,
