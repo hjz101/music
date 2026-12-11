@@ -264,15 +264,15 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .transition(.opacity)
         } else {
-            VStack {
+            VStack(spacing: isCompact ? 10 : 16) {
                 if !isCompact { Spacer(minLength: 4) }
-                let artSize: CGFloat = isCompact ? 186 : 314
+                let artSize: CGFloat = isCompact ? 172 : 300
                 ArtworkView(
                     url: track?.artworkURL,
                     seed: "\(track?.title ?? "music")-\(track?.artist ?? "")",
                     cornerRadius: isCompact ? 22 : 26,
                     icon: "music.note",
-                    iconSize: isCompact ? 48 : 70,
+                    iconSize: isCompact ? 46 : 68,
                     ambientShadow: true
                 )
                 .frame(width: artSize, height: artSize)
@@ -284,6 +284,19 @@ struct NowPlayingView: View {
                     }
                 }
                 .transition(.opacity)
+
+                if env.spectrumVisualizerEnabled {
+                    AudioSpectrumView(
+                        player: player,
+                        isActive: player.status == .playing && env.isSceneActive && !showLyrics,
+                        barCount: 24,
+                        height: isCompact ? 18 : 26,
+                        luminous: false
+                    )
+                    .frame(maxWidth: artSize)
+                    .padding(.horizontal, 8)
+                }
+
                 if !isCompact { Spacer(minLength: 4) }
             }
         }

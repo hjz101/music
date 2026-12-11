@@ -48,6 +48,7 @@ final class AppEnvironment {
     static let sleepTimerFadeOutKey = "com.hjz101.music.sleepTimerFadeOutEnabled"
     static let sleepTimerFinishTrackKey = "com.hjz101.music.sleepTimerFinishCurrentTrack"
     static let nextTrackPreloadKey = "com.hjz101.music.nextTrackPreloadEnabled"
+    static let spectrumVisualizerKey = "com.hjz101.music.spectrumVisualizerEnabled"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
@@ -118,6 +119,12 @@ final class AppEnvironment {
         didSet {
             UserDefaults.standard.set(nextTrackPreloadEnabled, forKey: Self.nextTrackPreloadKey)
             playerService.nextTrackPreloadEnabled = nextTrackPreloadEnabled
+        }
+    }
+    var spectrumVisualizerEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(spectrumVisualizerEnabled, forKey: Self.spectrumVisualizerKey)
+            playerService.spectrumVisualizerEnabled = spectrumVisualizerEnabled && isSceneActive
         }
     }
     private var screenAwakePolicy: ScreenAwakePolicy
@@ -253,6 +260,11 @@ final class AppEnvironment {
         } else {
             self.nextTrackPreloadEnabled = true
         }
+        if UserDefaults.standard.object(forKey: Self.spectrumVisualizerKey) != nil {
+            self.spectrumVisualizerEnabled = UserDefaults.standard.bool(forKey: Self.spectrumVisualizerKey)
+        } else {
+            self.spectrumVisualizerEnabled = true
+        }
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -317,6 +329,7 @@ final class AppEnvironment {
         self.playerService.sleepTimerFadeOutSeconds = self.sleepTimerFadeOutEnabled ? 15.0 : 0.0
         self.playerService.sleepTimerFinishCurrentTrack = self.sleepTimerFinishCurrentTrack
         self.playerService.nextTrackPreloadEnabled = self.nextTrackPreloadEnabled
+        self.playerService.spectrumVisualizerEnabled = false
         self.playerService.onNowPlayingPresentationChanged = { [weak self] in
             guard let self else { return }
             self.liveActivityCoordinator.sync(from: self.playerService)
@@ -434,6 +447,7 @@ final class AppEnvironment {
         isSceneActive = isForegroundActive
         screenAwakePolicy.isSceneActive = isForegroundActive
         applyIdleTimerPolicy()
+        playerService.spectrumVisualizerEnabled = spectrumVisualizerEnabled && isForegroundActive
         if isForegroundActive {
             applyDownloadNetworkPolicy()
         } else if isBackground {

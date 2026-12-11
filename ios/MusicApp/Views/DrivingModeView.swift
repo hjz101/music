@@ -204,6 +204,18 @@ struct DrivingModeView: View {
                     .lineLimit(2)
                     .padding(.top, 4)
             }
+
+            if env.spectrumVisualizerEnabled {
+                AudioSpectrumView(
+                    player: player,
+                    isActive: player.status == .playing && env.isSceneActive,
+                    barCount: 24,
+                    height: 24,
+                    luminous: true
+                )
+                .frame(maxWidth: alignment == .center ? 280 : 320)
+                .padding(.top, 6)
+            }
         }
     }
 

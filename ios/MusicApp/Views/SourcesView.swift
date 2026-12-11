@@ -500,6 +500,25 @@ struct SourcesView: View {
 
             Toggle(
                 isOn: Binding(
+                    get: { env.spectrumVisualizerEnabled },
+                    set: { env.spectrumVisualizerEnabled = $0 }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("实时音频频谱可视化")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("基于 Accelerate FFT 实时驱动播放页与驾驶模式频谱条（退后台自动休眠）")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+            .padding(14)
+            .glassCard(cornerRadius: 20)
+
+            Toggle(
+                isOn: Binding(
                     get: { env.shakeToSkipEnabled },
                     set: { env.shakeToSkipEnabled = $0 }
                 )

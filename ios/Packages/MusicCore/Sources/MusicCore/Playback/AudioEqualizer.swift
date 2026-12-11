@@ -479,6 +479,7 @@ final class EqualizerTapInstance: @unchecked Sendable {
     private weak var controller: EqualizerTapController?
     private var lock = os_unfair_lock_s()
     private var dsp: EqualizerDSP?
+    private var spectrumAnalyzer: AudioSpectrumAnalyzer?
     private var format: AudioStreamBasicDescription?
     private var sampleRate: Double = 0
 
@@ -514,14 +515,23 @@ final class EqualizerTapInstance: @unchecked Sendable {
             channelCount: channels,
             maxFrames: max(256, Int(maxFrames))
         )
+        let builtSpectrum = AudioSpectrumAnalyzer(
+            sampleRate: sr,
+            bandCount: controller?.spectrumSink.bandCount ?? 24,
+            sink: controller?.spectrumSink
+        )
         var oldDSP: EqualizerDSP?
+        var oldSpectrum: AudioSpectrumAnalyzer?
         os_unfair_lock_lock(&lock)
         oldDSP = self.dsp
+        oldSpectrum = self.spectrumAnalyzer
         self.format = format
         self.sampleRate = sr
         self.dsp = builtDSP
+        self.spectrumAnalyzer = builtSpectrum
         os_unfair_lock_unlock(&lock)
         _ = oldDSP
+        _ = oldSpectrum
         if let latest = controller?.registerAndFetchSettings(instance: self), latest != settings {
             let refreshedPlan = EqualizerBiquadPlan(sampleRate: sr, settings: latest)
             applyPlan(refreshedPlan)
@@ -531,13 +541,17 @@ final class EqualizerTapInstance: @unchecked Sendable {
     func unprepare() {
         controller?.unregister(instance: self)
         var oldDSP: EqualizerDSP?
+        var oldSpectrum: AudioSpectrumAnalyzer?
         os_unfair_lock_lock(&lock)
         oldDSP = self.dsp
+        oldSpectrum = self.spectrumAnalyzer
         self.dsp = nil
+        self.spectrumAnalyzer = nil
         self.format = nil
         self.sampleRate = 0
         os_unfair_lock_unlock(&lock)
         _ = oldDSP // Destroyed off-lock
+        _ = oldSpectrum
     }
 
     func process(bufferList: UnsafeMutableAudioBufferListPointer, frameCount: CMItemCount) {
@@ -547,9 +561,13 @@ final class EqualizerTapInstance: @unchecked Sendable {
         let isFloat32 = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0 && format.mBitsPerChannel == 32
         guard isFloat32 else { return }
 
+        let captureSpectrum = controller?.isSpectrumEnabledFast() ?? false
         let isNonInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
         if isNonInterleaved {
             dsp.processNonInterleaved(bufferList: bufferList, frameCount: Int(frameCount))
+            if captureSpectrum {
+                spectrumAnalyzer?.processNonInterleaved(bufferList: bufferList, frameCount: Int(frameCount))
+            }
         } else if let first = bufferList.first, let mData = first.mData {
             let channels = max(1, Int(first.mNumberChannels))
             let totalSamples = Int(first.mDataByteSize) / MemoryLayout<Float>.size
@@ -557,6 +575,9 @@ final class EqualizerTapInstance: @unchecked Sendable {
             guard frames > 0 else { return }
             let interleaved = mData.assumingMemoryBound(to: Float.self)
             dsp.processInterleaved(samples: interleaved, frames: frames, channels: channels)
+            if captureSpectrum {
+                spectrumAnalyzer?.processInterleaved(samples: interleaved, frames: frames, channels: channels)
+            }
         }
     }
 }
@@ -567,9 +588,33 @@ final class EqualizerTapController: @unchecked Sendable {
         weak var value: EqualizerTapInstance?
     }
 
+    let spectrumSink = AudioSpectrumSink(bandCount: 24)
     private var lock = os_unfair_lock_s()
     private var settings: EqualizerSettings = EqualizerSettings()
+    private var spectrumEnabled: Bool = false
     private var activeInstances: [WeakTap] = []
+
+    func setSpectrumEnabled(_ enabled: Bool) {
+        os_unfair_lock_lock(&lock)
+        spectrumEnabled = enabled
+        os_unfair_lock_unlock(&lock)
+        if !enabled {
+            spectrumSink.reset()
+        }
+    }
+
+    func isSpectrumEnabledFast() -> Bool {
+        guard os_unfair_lock_trylock(&lock) else { return false }
+        let enabled = spectrumEnabled
+        os_unfair_lock_unlock(&lock)
+        return enabled
+    }
+
+    var needsAudioTap: Bool {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return settings.isEffectivelyActive || spectrumEnabled
+    }
 
     func update(settings: EqualizerSettings) {
         let liveInstances: [EqualizerTapInstance]

@@ -117,6 +117,9 @@ public final class AudioPlayerService {
     public var equalizerSettings: EqualizerSettings = EqualizerSettings() {
         didSet { backend.applyEqualizer(equalizerSettings) }
     }
+    public var spectrumVisualizerEnabled: Bool = true {
+        didSet { backend.setSpectrumEnabled(spectrumVisualizerEnabled) }
+    }
     public var routePolicy: AudioRoutePolicy = AudioRoutePolicy() {
         didSet { backend.setRoutePolicy(routePolicy) }
     }
@@ -174,6 +177,17 @@ public final class AudioPlayerService {
     public var onNowPlayingPresentationChanged: (@MainActor () -> Void)?
     public var isTrackFavoriteProvider: (@MainActor (Track) -> Bool)?
     public var onToggleTrackFavorite: (@MainActor (Track) -> Void)?
+
+    public func currentSpectrumBands(count: Int = 24) -> [Float] {
+        guard status == .playing, spectrumVisualizerEnabled else {
+            return Array(repeating: 0, count: count)
+        }
+        let bands = backend.readSpectrumBands()
+        if bands.count == count {
+            return bands
+        }
+        return Array(repeating: 0, count: count)
+    }
 
     public func refreshFavoriteCommandState() {
         if let track = currentTrack, status != .loading {

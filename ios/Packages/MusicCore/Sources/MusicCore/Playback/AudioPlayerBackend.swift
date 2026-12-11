@@ -47,6 +47,8 @@ public protocol AudioPlayerBackend: AnyObject {
     func seek(to time: TimeInterval)
     func updateNowPlaying(track: Track, elapsed: TimeInterval, duration: TimeInterval, rate: Float)
     func applyEqualizer(_ settings: EqualizerSettings)
+    func setSpectrumEnabled(_ enabled: Bool)
+    func readSpectrumBands() -> [Float]
     func setPlaybackRate(_ rate: Float)
     func setVolume(_ volume: Float)
     func setLikeCommandState(isEnabled: Bool, isActive: Bool)
@@ -61,6 +63,8 @@ public extension AudioPlayerBackend {
     func preload(source: ResolvedMediaSource, cacheKey: String?) {}
     func clearPreload() {}
     func applyEqualizer(_ settings: EqualizerSettings) {}
+    func setSpectrumEnabled(_ enabled: Bool) {}
+    func readSpectrumBands() -> [Float] { [] }
     func setPlaybackRate(_ rate: Float) {}
     func setVolume(_ volume: Float) {}
     func setLikeCommandState(isEnabled: Bool, isActive: Bool) {}
@@ -311,6 +315,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     public func pause() {
         player.pause()
+        equalizerController.spectrumSink.reset()
     }
 
     public func seek(to time: TimeInterval) {
@@ -325,8 +330,21 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     public func applyEqualizer(_ settings: EqualizerSettings) {
         equalizerController.update(settings: settings)
+        updateAudioTapAttachment()
+    }
+
+    public func setSpectrumEnabled(_ enabled: Bool) {
+        equalizerController.setSpectrumEnabled(enabled)
+        updateAudioTapAttachment()
+    }
+
+    public func readSpectrumBands() -> [Float] {
+        equalizerController.spectrumSink.snapshot()
+    }
+
+    private func updateAudioTapAttachment() {
         guard let item = player.currentItem else { return }
-        if !settings.isEffectivelyActive {
+        if !equalizerController.needsAudioTap {
             equalizerAttachTask?.cancel()
             equalizerAttachTask = nil
             equalizerAttachingItem = nil
@@ -337,8 +355,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     }
 
     private func syncEqualizerMixIfNeeded(for item: AVPlayerItem) {
-        let current = equalizerController.currentSettings()
-        guard current.isEffectivelyActive else {
+        guard equalizerController.needsAudioTap else {
             item.audioMix = nil
             return
         }
@@ -356,7 +373,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
             self.equalizerAttachTask = nil
             self.equalizerAttachingItem = nil
-            if self.equalizerController.currentSettings().isEffectivelyActive {
+            if self.equalizerController.needsAudioTap {
                 item.audioMix = mix
             } else {
                 item.audioMix = nil
