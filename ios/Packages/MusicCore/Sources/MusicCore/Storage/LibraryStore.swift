@@ -341,8 +341,80 @@ public final class LibraryStore {
             }
         }
 
-        if collectionsUpdated > 0 {
+        var historyUpdated = false
+        if hasPlayHistoryEntity {
+            let oldHistDesc = FetchDescriptor<PlayHistoryRecord>(
+                predicate: #Predicate { $0.trackKey == oldKey }
+            )
+            let newHistDesc = FetchDescriptor<PlayHistoryRecord>(
+                predicate: #Predicate { $0.trackKey == newKey }
+            )
+            if let oldHists = try? modelContext.fetch(oldHistDesc), !oldHists.isEmpty {
+                let mergedPlays = oldHists.reduce(0) { $0 + $1.playCount }
+                let mergedSeconds = oldHists.reduce(0.0) { $0 + $1.totalListenSeconds }
+                let latestPlayedAt = oldHists.map(\.playedAt).max() ?? Date()
+                for rec in oldHists {
+                    modelContext.delete(rec)
+                }
+                if let existingNew = (try? modelContext.fetch(newHistDesc))?.first {
+                    existingNew.playCount += mergedPlays
+                    existingNew.totalListenSeconds += mergedSeconds
+                    existingNew.playedAt = max(existingNew.playedAt, latestPlayedAt)
+                    existingNew.trackJSON = encodedNew
+                } else {
+                    modelContext.insert(
+                        PlayHistoryRecord(
+                            trackKey: newKey,
+                            trackJSON: encodedNew,
+                            playedAt: latestPlayedAt,
+                            playCount: max(1, mergedPlays),
+                            totalListenSeconds: mergedSeconds
+                        )
+                    )
+                }
+                historyUpdated = true
+                collectionsUpdated += 1
+            }
+        }
+
+        if hasDailyListenEntity {
+            let oldDailyDesc = FetchDescriptor<DailyListenRecord>(
+                predicate: #Predicate { $0.trackKey == oldKey }
+            )
+            if let oldDaily = try? modelContext.fetch(oldDailyDesc), !oldDaily.isEmpty {
+                for row in oldDaily {
+                    let dayInfo = Self.utcDayBucket(for: row.dayStart)
+                    let targetBucketKey = "\(dayInfo.dayKey)|\(newKey)"
+                    let existingDesc = FetchDescriptor<DailyListenRecord>(
+                        predicate: #Predicate { $0.bucketKey == targetBucketKey }
+                    )
+                    if let target = (try? modelContext.fetch(existingDesc))?.first {
+                        target.playCount += row.playCount
+                        target.listenSeconds += row.listenSeconds
+                        target.trackJSON = encodedNew
+                    } else {
+                        modelContext.insert(
+                            DailyListenRecord(
+                                bucketKey: targetBucketKey,
+                                dayStart: dayInfo.dayStart,
+                                trackKey: newKey,
+                                trackJSON: encodedNew,
+                                playCount: row.playCount,
+                                listenSeconds: row.listenSeconds
+                            )
+                        )
+                    }
+                    modelContext.delete(row)
+                }
+                historyUpdated = true
+            }
+        }
+
+        if collectionsUpdated > 0 || historyUpdated {
             try? modelContext.save()
+            if historyUpdated {
+                historyRevision &+= 1
+            }
             reload()
         }
         return collectionsUpdated

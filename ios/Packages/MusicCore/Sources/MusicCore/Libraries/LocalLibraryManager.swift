@@ -538,13 +538,38 @@ public final class LocalLibraryManager {
     public func removeTrack(id: String) throws {
         guard let record = trackRecordsById[id] else { return }
         let base = makeBaseSingleTrack(from: record)
+        let managedWiFiFileURL = Self.managedWiFiImportURL(forBookmark: record.bookmarkData)
         if let fileName = record.artworkFileName {
             try? FileManager.default.removeItem(at: artworkDirectory.appendingPathComponent(fileName))
         }
         modelContext.delete(record)
         try modelContext.save()
         metadataOverrideStore?.removeOverride(for: base)
+        if let managedURL = managedWiFiFileURL {
+            Self.cleanupManagedWiFiImport(fileURL: managedURL)
+        }
         reloadRecords()
+    }
+
+    private static func managedWiFiImportURL(forBookmark bookmarkData: Data) -> URL? {
+        guard let resolved = try? resolveBookmark(bookmarkData).url.standardizedFileURL,
+              let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let wifiRoot = supportDir.appendingPathComponent("WiFiImports", isDirectory: true).standardizedFileURL.path
+        let prefix = wifiRoot.hasSuffix("/") ? wifiRoot : wifiRoot + "/"
+        guard resolved.path.hasPrefix(prefix) else { return nil }
+        return resolved
+    }
+
+    private static func cleanupManagedWiFiImport(fileURL: URL) {
+        try? FileManager.default.removeItem(at: fileURL)
+        let parent = fileURL.deletingLastPathComponent()
+        if parent.lastPathComponent != "WiFiImports",
+           let contents = try? FileManager.default.contentsOfDirectory(atPath: parent.path),
+           contents.isEmpty {
+            try? FileManager.default.removeItem(at: parent)
+        }
     }
 
     public func removeFolder(id: String) throws {

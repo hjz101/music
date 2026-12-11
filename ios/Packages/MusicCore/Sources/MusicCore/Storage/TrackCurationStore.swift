@@ -101,7 +101,7 @@ public final class TrackCurationStore {
         guard !trimmed.isEmpty else { return [] }
         let normalized = trimmed
             .replacingOccurrences(of: "(?i)\\s+(?:feat\\.?|ft\\.?|featuring)\\s+", with: "|", options: .regularExpression)
-            .replacingOccurrences(of: "[/、,，&;×]", with: "|", options: .regularExpression)
+            .replacingOccurrences(of: "[/、,，&＆;×]", with: "|", options: .regularExpression)
         let parts = normalized
             .split(separator: "|")
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -192,7 +192,8 @@ public final class TrackCurationStore {
     @discardableResult
     public func renameTag(from oldTag: String, to newTag: String) -> Int {
         guard let cleanOld = Self.normalizeTag(oldTag),
-              let cleanNew = Self.normalizeTag(newTag) else {
+              let cleanNew = Self.normalizeTag(newTag),
+              cleanOld != cleanNew else {
             return 0
         }
         var updatedCount = 0
@@ -200,11 +201,13 @@ public final class TrackCurationStore {
             guard list.contains(where: { $0.caseInsensitiveCompare(cleanOld) == .orderedSame }) else {
                 continue
             }
-            let replaced = list.map { item in
+            let replaced = sanitizeTagList(list.map { item in
                 item.caseInsensitiveCompare(cleanOld) == .orderedSame ? cleanNew : item
+            })
+            if replaced != list {
+                tagsByTrackKey[key] = replaced
+                updatedCount += 1
             }
-            tagsByTrackKey[key] = sanitizeTagList(replaced)
-            updatedCount += 1
         }
         if updatedCount > 0 {
             commitMutation()

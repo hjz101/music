@@ -22,7 +22,7 @@ public enum WiFiTransferPolicy {
 
     public static func sanitizeFileName(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 255 else { return nil }
+        guard !trimmed.isEmpty else { return nil }
         // Take last path component across both POSIX and Windows separators.
         let lastPart = trimmed
             .replacingOccurrences(of: "\\", with: "/")
@@ -35,9 +35,9 @@ public enum WiFiTransferPolicy {
         let clean = String(String.UnicodeScalarView(cleanedScalars))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty,
+              clean.utf8.count <= 255,
               clean != ".",
               clean != "..",
-              !clean.contains(".."),
               !clean.hasPrefix(".") else {
             return nil
         }
@@ -115,6 +115,63 @@ public enum WiFiTransferPolicy {
             return false
         }
     }
+
+    /// Blocks DNS rebinding by requiring an explicit numeric private-LAN (or localhost) `Host` header.
+    public static func isAllowedHostHeader(_ rawHostHeader: String?, expectedPort: UInt16?) -> Bool {
+        guard let raw = rawHostHeader?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !raw.contains("/"),
+              !raw.contains("@") else {
+            return false
+        }
+
+        let hostOnly: String
+        let parsedPort: UInt16?
+        if raw.hasPrefix("[") {
+            guard let closeIdx = raw.firstIndex(of: "]") else { return false }
+            hostOnly = String(raw[raw.index(after: raw.startIndex)..<closeIdx])
+            let remainder = raw[raw.index(after: closeIdx)...]
+            if remainder.isEmpty {
+                parsedPort = nil
+            } else if remainder.hasPrefix(":"), let port = UInt16(remainder.dropFirst()) {
+                parsedPort = port
+            } else {
+                return false
+            }
+        } else if let colonIdx = raw.lastIndex(of: ":"), raw.firstIndex(of: ":") == colonIdx {
+            hostOnly = String(raw[..<colonIdx])
+            guard let port = UInt16(raw[raw.index(after: colonIdx)...]) else { return false }
+            parsedPort = port
+        } else {
+            hostOnly = raw
+            parsedPort = nil
+        }
+
+        if let expectedPort, let parsedPort, parsedPort != expectedPort {
+            return false
+        }
+        return isPrivateLANHost(hostOnly)
+    }
+
+    /// Blocks cross-site browser requests (CSRF / DNS rebinding) via `Origin` and `Sec-Fetch-Site`.
+    public static func isAllowedOriginAndFetchSite(origin: String?, secFetchSite: String?) -> Bool {
+        if let fetchSite = secFetchSite?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !fetchSite.isEmpty,
+           fetchSite != "same-origin" && fetchSite != "none" {
+            return false
+        }
+        if let origin = origin?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !origin.isEmpty {
+            guard let url = URL(string: origin),
+                  let scheme = url.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  let host = url.host,
+                  isPrivateLANHost(host) else {
+                return false
+            }
+        }
+        return true
+    }
 }
 
 public struct WiFiHTTPRequestHead: Equatable, Sendable {
@@ -122,6 +179,12 @@ public struct WiFiHTTPRequestHead: Equatable, Sendable {
     public let path: String
     public let headers: [String: String]
     public let bodyOffset: Int
+    public let hasTransferEncoding: Bool
+    public let hasDuplicateContentLength: Bool
+
+    public var hasContentLengthHeader: Bool {
+        headers["content-length"] != nil
+    }
 
     public var contentLength: Int64? {
         guard let raw = headers["content-length"], let value = Int64(raw), value >= 0 else {
@@ -161,11 +224,20 @@ public struct WiFiHTTPRequestHead: Equatable, Sendable {
         let path = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
 
         var headers: [String: String] = [:]
+        var hasTransferEncoding = false
+        var hasDuplicateContentLength = false
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            if !key.isEmpty {
+            guard !key.isEmpty else { continue }
+            if key == "transfer-encoding" {
+                hasTransferEncoding = true
+            }
+            if key == "content-length" && headers["content-length"] != nil {
+                hasDuplicateContentLength = true
+            }
+            if headers[key] == nil {
                 headers[key] = val
             }
         }
@@ -173,7 +245,9 @@ public struct WiFiHTTPRequestHead: Equatable, Sendable {
             method: method,
             path: path,
             headers: headers,
-            bodyOffset: range.upperBound - buffer.startIndex
+            bodyOffset: range.upperBound - buffer.startIndex,
+            hasTransferEncoding: hasTransferEncoding,
+            hasDuplicateContentLength: hasDuplicateContentLength
         )
     }
 }
@@ -183,23 +257,39 @@ public enum WiFiHTTPResponseBuilder {
         status: Int,
         reason: String,
         contentType: String,
-        body: Data
+        body: Data,
+        extraHeaders: [(String, String)] = []
     ) -> Data {
         var header = "HTTP/1.1 \(status) \(reason)\r\n"
         header += "Content-Type: \(contentType)\r\n"
         header += "Content-Length: \(body.count)\r\n"
         header += "Cache-Control: no-store\r\n"
         header += "X-Content-Type-Options: nosniff\r\n"
+        for (k, v) in extraHeaders {
+            header += "\(k): \(v)\r\n"
+        }
         header += "Connection: close\r\n\r\n"
         var out = Data(header.utf8)
         out.append(body)
         return out
     }
 
-    public static func json(status: Int, reason: String, ok: Bool, message: String) -> Data {
+    public static func json(
+        status: Int,
+        reason: String,
+        ok: Bool,
+        message: String,
+        extraHeaders: [(String, String)] = []
+    ) -> Data {
         let payload: [String: Any] = ["ok": ok, "message": message]
         let body = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"ok\":false}".utf8)
-        return make(status: status, reason: reason, contentType: "application/json; charset=utf-8", body: body)
+        return make(
+            status: status,
+            reason: reason,
+            contentType: "application/json; charset=utf-8",
+            body: body,
+            extraHeaders: extraHeaders
+        )
     }
 
     public static func uploadPageHTML(allowPluginScripts: Bool) -> Data {

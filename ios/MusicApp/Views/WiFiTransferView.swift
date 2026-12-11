@@ -165,7 +165,9 @@ struct WiFiTransferView: View {
             }
         }
         .onDisappear {
-            if server.isRunning {
+            // Stop listener unconditionally (including .setup/.waiting) when popping back,
+            // unless user only opened a full-screen cover (e.g. NowPlaying) over this view.
+            if env.activeCover == nil {
                 server.stop()
             }
         }

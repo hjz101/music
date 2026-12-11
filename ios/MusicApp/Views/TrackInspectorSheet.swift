@@ -284,6 +284,8 @@ struct TrackInspectorSheet: View {
             .sheet(isPresented: $showSourceMigration) {
                 TrackSourceMigrationSheet(track: activeTrack) { migrated in
                     displayedTrack = migrated
+                    techInfo = nil
+                    Task { await loadTechnicalInfo() }
                 }
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
@@ -396,13 +398,14 @@ struct LocalTrackMetadataEditorSheet: View {
                             .frame(width: 72, height: 72)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
+                            let photoBusy = isLoadingPhoto
                             VStack(alignment: .leading, spacing: 8) {
                                 PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                                    Label(isLoadingPhoto ? "正在处理封面..." : "从相册选择封面", systemImage: "photo.on.rectangle")
+                                    Label(photoBusy ? "正在处理封面..." : "从相册选择封面", systemImage: "photo.on.rectangle")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(AppTheme.accentPrimary)
                                 }
-                                .disabled(isLoadingPhoto)
+                                .disabled(photoBusy)
                                 if pickedPreviewImage != nil || env.localMetadataOverrideStore.override(for: track)?.artworkFileName != nil {
                                     Button("移除自定义封面", role: .destructive) {
                                         photoLoadTask?.cancel()

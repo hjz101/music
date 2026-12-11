@@ -106,6 +106,20 @@ public final class LyricOverrideStore: @unchecked Sendable {
         }
     }
 
+    public func migrateLyric(from oldTrack: Track, to newTrack: Track) {
+        let oldURL = fileURL(for: oldTrack)
+        let newURL = fileURL(for: newTrack)
+        guard oldURL != newURL,
+              FileManager.default.fileExists(atPath: oldURL.path) else {
+            return
+        }
+        if FileManager.default.fileExists(atPath: newURL.path) {
+            try? FileManager.default.removeItem(at: oldURL)
+        } else {
+            try? FileManager.default.moveItem(at: oldURL, to: newURL)
+        }
+    }
+
     private func fileURL(for track: Track) -> URL {
         let key = "\(track.sourceId)::\(track.id)"
         let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()

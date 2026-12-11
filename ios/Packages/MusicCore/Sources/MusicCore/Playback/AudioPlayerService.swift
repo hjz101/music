@@ -211,25 +211,80 @@ public final class AudioPlayerService {
         persistSnapshot()
     }
 
-    /// Replaces matching queue items `(oldTrack.sourceId, oldTrack.id)` with a migrated `newTrack`.
+    /// Replaces matching queue items `(oldTrack.sourceId, oldTrack.id)` with a migrated `newTrack`,
+    /// deduplicating queue collisions and reloading the active track when currently playing/loading/failed.
     public func replaceTrack(_ oldTrack: Track, with newTrack: Track) {
         let oldKey = trackKey(oldTrack)
-        var didChange = false
+        let newKey = trackKey(newTrack)
+        guard oldKey != newKey else {
+            updateTrackMetadata(newTrack)
+            return
+        }
+        guard queue.contains(where: { trackKey($0) == oldKey }) else { return }
+
+        let oldCurrentIndex = currentIndex
         var affectedCurrent = false
-        for idx in queue.indices where trackKey(queue[idx]) == oldKey {
-            queue[idx] = newTrack
-            didChange = true
-            if idx == currentIndex {
+        var newQueue: [Track] = []
+        var newEntryIds: [UUID] = []
+        var seenIndexByKey: [String: Int] = [:]
+        var mappedCurrentIndex: Int?
+
+        for idx in queue.indices {
+            let isOld = trackKey(queue[idx]) == oldKey
+            let candidate = isOld ? newTrack : queue[idx]
+            let key = trackKey(candidate)
+            let entryId = queueEntryIds.indices.contains(idx) ? queueEntryIds[idx] : UUID()
+
+            if isOld && idx == oldCurrentIndex {
                 affectedCurrent = true
             }
+
+            if let existingIdx = seenIndexByKey[key] {
+                if idx == oldCurrentIndex {
+                    mappedCurrentIndex = existingIdx
+                }
+            } else {
+                let targetIdx = newQueue.count
+                seenIndexByKey[key] = targetIdx
+                newQueue.append(candidate)
+                newEntryIds.append(entryId)
+                if idx == oldCurrentIndex {
+                    mappedCurrentIndex = targetIdx
+                }
+            }
         }
-        guard didChange else { return }
+
+        queue = newQueue
+        queueEntryIds = newEntryIds
+        currentIndex = mappedCurrentIndex
         invalidatePreload()
-        if affectedCurrent {
+
+        if affectedCurrent, let idx = currentIndex, queue.indices.contains(idx) {
+            let previousStatus = status
+            flushPendingListenSeconds()
+            activeLoadTask?.cancel()
+            activeLyricTask?.cancel()
+            playbackGeneration &+= 1
             lastLoadedTrackKey = nil
-            syncNowPlaying()
+
+            switch previousStatus {
+            case .playing, .loading:
+                loadAndPlay(index: idx, seekTo: 0)
+            case .failed:
+                backend.pause()
+                status = .paused
+                currentTime = 0
+                duration = newTrack.duration ?? 0
+                syncNowPlaying()
+                persistSnapshot()
+            case .paused, .idle:
+                duration = newTrack.duration ?? 0
+                syncNowPlaying()
+                persistSnapshot()
+            }
+        } else {
+            persistSnapshot()
         }
-        persistSnapshot()
     }
 
     public func refreshFavoriteCommandState() {

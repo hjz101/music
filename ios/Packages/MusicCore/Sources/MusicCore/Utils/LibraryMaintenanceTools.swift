@@ -117,7 +117,14 @@ public enum LibraryDuplicateScanner {
         }
 
         var groups: [DuplicateTrackGroup] = []
-        for (sig, buckets) in bySignature where buckets.count >= 2 {
+        for (sig, rawBuckets) in bySignature where rawBuckets.count >= 2 {
+            // Sort deterministically (known durations first, then track key) so clustering never depends on Dictionary hash seed.
+            let buckets = rawBuckets.sorted { lhs, rhs in
+                let lHasDur = (lhs.track.duration ?? 0) > 0
+                let rHasDur = (rhs.track.duration ?? 0) > 0
+                if lHasDur != rHasDur { return lHasDur }
+                return "\(lhs.track.sourceId)::\(lhs.track.id)" < "\(rhs.track.sourceId)::\(rhs.track.id)"
+            }
             // Sub-cluster by duration tolerance when durations are known, avoiding intro/full-song collisions.
             var clusters: [[TrackBucket]] = []
             for bucket in buckets {
@@ -307,10 +314,19 @@ public struct ParsedFilenameMetadata: Equatable, Sendable {
 }
 
 public enum FilenameMetadataParser {
+    private static let strippableExtensions: Set<String> = LocalLibraryManager.supportedExtensions
+        .union(["lrc", "ogg", "opus", "wma", "ape", "dsf", "dff"])
+
     public static func parse(filename: String, swapArtistTitle: Bool = false) -> ParsedFilenameMetadata? {
         let lastComponent = (filename as NSString).lastPathComponent
-        var stem = (lastComponent as NSString).deletingPathExtension
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let ext = (lastComponent as NSString).pathExtension.lowercased()
+        var stem: String
+        if !ext.isEmpty && strippableExtensions.contains(ext) {
+            stem = (lastComponent as NSString).deletingPathExtension
+        } else {
+            stem = lastComponent
+        }
+        stem = stem.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !stem.isEmpty else { return nil }
 
         // Strip trailing audio quality / format badges.

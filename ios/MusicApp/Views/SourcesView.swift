@@ -1309,8 +1309,9 @@ struct SourcesView: View {
             parts.append("订阅 +\(summary.subscriptionsAdded)")
             parts.append("远端源 +\(summary.remoteSourcesAdded)")
             if let cm = summary.curationMerge, (cm.taggedTracksAdded + cm.ratingsAdded + cm.skippedEntriesAdded) > 0 {
-                parts.append("标签 +\(cm.taggedTracksAdded)")
-                parts.append("评分 +\(cm.ratingsAdded)")
+                if cm.taggedTracksAdded > 0 { parts.append("标签 +\(cm.taggedTracksAdded)") }
+                if cm.ratingsAdded > 0 { parts.append("评分 +\(cm.ratingsAdded)") }
+                if cm.skippedEntriesAdded > 0 { parts.append("黑名单 +\(cm.skippedEntriesAdded)") }
             }
             var msg = "备份导入完成：" + parts.joined(separator: "、")
             if summary.remoteSourcesAdded > 0 {

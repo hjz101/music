@@ -24,6 +24,7 @@ struct LocalLibraryView: View {
     @State private var selectedIds: Set<String> = []
     @State private var showBatchPlaylistSheet = false
     @State private var showFilenameTagSheet = false
+    @State private var showWiFiTransfer = false
 
     var body: some View {
         ZStack {
@@ -327,8 +328,8 @@ struct LocalLibraryView: View {
                     } label: {
                         Label("关联音乐文件夹", systemImage: "folder.badge.plus")
                     }
-                    NavigationLink {
-                        WiFiTransferView()
+                    Button {
+                        showWiFiTransfer = true
                     } label: {
                         Label("Wi-Fi 局域网传歌", systemImage: "wifi")
                     }
@@ -357,6 +358,9 @@ struct LocalLibraryView: View {
             BatchFilenameTagSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .navigationDestination(isPresented: $showWiFiTransfer) {
+            WiFiTransferView()
         }
         .sheet(item: $activePicker) { mode in
             DocumentPickerSheet(

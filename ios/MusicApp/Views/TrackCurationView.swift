@@ -162,12 +162,12 @@ struct TagFilterLibraryView: View {
     @State private var renamingTag: String?
     @State private var renameDraft = ""
     @State private var showBlacklistSheet = false
+    @State private var cachedPool: [Track] = []
 
     var body: some View {
         let _ = env.curationStore.revision
         let summaries = env.curationStore.allTagSummaries
-        let pool = env.allCuratableTracks
-        let filteredTracks = computeFilteredTracks(pool: pool)
+        let filteredTracks = computeFilteredTracks(pool: cachedPool)
 
         ZStack {
             PastelMeshBackground(artworkURL: env.playerService.currentTrack?.artworkURL, artworkOpacity: 0.14)
@@ -287,9 +287,11 @@ struct TagFilterLibraryView: View {
                         )
                         .listRowBackground(Color.clear)
                     } else {
-                        ForEach(Array(filteredTracks.enumerated()), id: \.offset) { idx, track in
+                        ForEach(filteredTracks, id: \.self) { track in
                             Button {
-                                env.playerService.play(tracks: filteredTracks, startIndex: idx)
+                                if let idx = filteredTracks.firstIndex(of: track) {
+                                    env.playerService.play(tracks: filteredTracks, startIndex: idx)
+                                }
                             } label: {
                                 HStack(spacing: 8) {
                                     TrackRowContent(
@@ -316,6 +318,18 @@ struct TagFilterLibraryView: View {
         }
         .navigationTitle("标签与评分")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            cachedPool = env.allCuratableTracks
+        }
+        .onChange(of: env.curationStore.revision) { _, _ in
+            cachedPool = env.allCuratableTracks
+        }
+        .onChange(of: env.libraryStore.favorites.count) { _, _ in
+            cachedPool = env.allCuratableTracks
+        }
+        .onChange(of: env.libraryStore.playlists.count) { _, _ in
+            cachedPool = env.allCuratableTracks
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

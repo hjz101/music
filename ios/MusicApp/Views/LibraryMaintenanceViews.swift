@@ -7,6 +7,7 @@ struct DuplicateScannerView: View {
     @Environment(AppEnvironment.self) private var env
     @State private var groups: [DuplicateTrackGroup] = []
     @State private var selectedPrimaryByGroupId: [String: String] = [:]
+    @State private var mergedGroupIds: Set<String> = []
     @State private var noticeMessage: String?
     @State private var hasScanned = false
 
@@ -113,7 +114,10 @@ struct DuplicateScannerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("重新扫描") { runScan() }
+                Button("重新扫描") {
+                    mergedGroupIds.removeAll()
+                    runScan()
+                }
             }
         }
         .onAppear {
@@ -129,7 +133,7 @@ struct DuplicateScannerView: View {
             playlists: playlistTuples,
             localTracks: env.localLibraryManager.allTracks,
             downloadedKeys: downloadedKeys
-        )
+        ).filter { !mergedGroupIds.contains($0.id) }
         groups = found
         selectedPrimaryByGroupId = Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0.recommendedPrimaryId) })
         hasScanned = true
@@ -138,12 +142,15 @@ struct DuplicateScannerView: View {
     private func mergeGroup(_ group: DuplicateTrackGroup, primaryId: String) {
         guard let primary = group.items.first(where: { $0.id == primaryId })?.track else { return }
         var replacedCount = 0
+        let hasLocalNonPrimary = group.items.contains { $0.id != primaryId && $0.track.sourceKind == .local }
         for item in group.items where item.id != primaryId {
             let changed = env.migrateTrack(item.track, to: primary)
             if changed > 0 { replacedCount += 1 }
         }
+        mergedGroupIds.insert(group.id)
         runScan()
-        noticeMessage = "已合并「\(primary.title)」（更新 \(replacedCount) 处重复引用，标签与评分已同步合并）"
+        let localNote = hasLocalNonPrimary ? "；本地原始音频文件已保留" : ""
+        noticeMessage = "已合并「\(primary.title)」（同步更新 \(replacedCount) 处引用及历史/标签/评分\(localNote)）"
     }
 
     private func mergeAllGroups() {
@@ -155,10 +162,11 @@ struct DuplicateScannerView: View {
             for item in group.items where item.id != primaryId {
                 env.migrateTrack(item.track, to: primary)
             }
+            mergedGroupIds.insert(group.id)
             mergedGroups += 1
         }
         runScan()
-        noticeMessage = "已完成全部 \(mergedGroups) 组重复合并，仅更新收藏与歌单引用，不会删除本地原始音频文件。"
+        noticeMessage = "已完成全部 \(mergedGroups) 组重复合并（收藏、歌单、听歌记录与标签已统一，本地原始音频文件已保留）。"
     }
 
     private func sourceBadge(_ track: Track) -> String {
@@ -314,7 +322,7 @@ struct PlaylistSetOpsSheet: View {
                             }
                             .listRowBackground(Color.clear)
 
-                            ForEach(Array(previewTracks.prefix(15).enumerated()), id: \.offset) { _, track in
+                            ForEach(Array(previewTracks.prefix(15)), id: \.self) { track in
                                 TrackRowContent(
                                     track: track,
                                     isPlaying: false,
@@ -480,18 +488,19 @@ struct BatchFilenameTagSheet: View {
         var applied = 0
         for item in items {
             let base = env.localLibraryManager.baseTrack(for: item.track)
-            let nextTitle = item.parsed.title != base.title ? item.parsed.title : nil
+            let existing = env.localMetadataOverrideStore.override(for: base)
+            let nextTitle: String? = item.parsed.title != base.title ? item.parsed.title : existing?.title
             let nextArtist: String?
-            if let parsedArtist = item.parsed.artist, parsedArtist != base.artist {
-                nextArtist = parsedArtist
+            if let parsedArtist = item.parsed.artist {
+                nextArtist = parsedArtist != base.artist ? parsedArtist : existing?.artist
             } else {
-                nextArtist = nil
+                nextArtist = existing?.artist
             }
             let nextAlbum: String?
-            if let parsedAlbum = item.parsed.album, parsedAlbum != base.album {
-                nextAlbum = parsedAlbum
+            if let parsedAlbum = item.parsed.album {
+                nextAlbum = parsedAlbum != base.album ? parsedAlbum : existing?.album
             } else {
-                nextAlbum = nil
+                nextAlbum = existing?.album
             }
             if (try? env.localMetadataOverrideStore.saveOverride(
                 title: nextTitle,
@@ -506,7 +515,7 @@ struct BatchFilenameTagSheet: View {
             }
         }
         env.localLibraryManager.reapplyMetadataOverrides()
-        noticeMessage = "已批量应用 \(applied) 首本地曲目标签（可随时在歌曲详情中恢复原标签）。"
+        noticeMessage = "已批量应用 \(applied) 首本地曲目标签（已保留原有未覆盖字段，可随时恢复原标签）。"
     }
 }
 
@@ -521,7 +530,7 @@ struct TrackSourceMigrationSheet: View {
 
     @State private var candidates: [TrackMigrationCandidate] = []
     @State private var isSearching = false
-    @State private var statusMessage: String?
+    @State private var searchTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -538,15 +547,6 @@ struct TrackSourceMigrationSheet: View {
                                 .foregroundStyle(AppTheme.textSecondary)
                         }
                         .listRowBackground(AppTheme.surfaceRow)
-                    }
-
-                    if let statusMessage {
-                        Section {
-                            Text(statusMessage)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(AppTheme.accentPrimary)
-                                .listRowBackground(AppTheme.surfaceRowActive)
-                        }
                     }
 
                     Section("可用替代音源（\(candidates.count)）") {
@@ -576,8 +576,7 @@ struct TrackSourceMigrationSheet: View {
                                             .font(.caption2.bold().monospacedDigit())
                                             .foregroundStyle(candidate.confidenceScore >= 80 ? .green : .orange)
                                         Button("换源") {
-                                            let count = env.migrateTrack(track, to: candidate.track)
-                                            statusMessage = "已迁移到「\(candidate.providerName)」（同步更新 \(count) 处收藏/歌单及标签评分）"
+                                            env.migrateTrack(track, to: candidate.track)
                                             onMigrated?(candidate.track)
                                             dismiss()
                                         }
@@ -601,22 +600,33 @@ struct TrackSourceMigrationSheet: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("重新搜索") {
-                        Task { await runSearch() }
+                        startSearch()
                     }
                     .disabled(isSearching)
                 }
             }
-            .task {
-                await runSearch()
+            .onAppear {
+                if candidates.isEmpty && !isSearching {
+                    startSearch()
+                }
+            }
+            .onDisappear {
+                searchTask?.cancel()
+                searchTask = nil
             }
         }
     }
 
-    private func runSearch() async {
-        isSearching = true
-        defer { isSearching = false }
-        let providers = env.pluginManager.enabledCatalogProviders().filter { $0.capabilities.contains(.search) }
-        candidates = await TrackSourceMigrator.findAlternatives(for: track, providers: providers)
+    private func startSearch() {
+        searchTask?.cancel()
+        searchTask = Task {
+            isSearching = true
+            defer { isSearching = false }
+            let providers = env.pluginManager.enabledCatalogProviders().filter { $0.capabilities.contains(.search) }
+            let found = await TrackSourceMigrator.findAlternatives(for: track, providers: providers)
+            guard !Task.isCancelled else { return }
+            candidates = found
+        }
     }
 }
 
@@ -628,6 +638,7 @@ struct PlaylistHealthMigrationSheet: View {
     @State private var unavailableTracks: [Track] = []
     @State private var bestCandidatesByKey: [String: TrackMigrationCandidate] = [:]
     @State private var isScanning = false
+    @State private var scanTask: Task<Void, Never>?
     @State private var noticeMessage: String?
     @State private var trackForManualMigration: Track?
 
@@ -657,7 +668,7 @@ struct PlaylistHealthMigrationSheet: View {
                         Section {
                             HStack(spacing: 10) {
                                 Button {
-                                    Task { await searchAlternativesForAll() }
+                                    startBatchSearch()
                                 } label: {
                                     Label(isScanning ? "检索中..." : "批量匹配替代源", systemImage: "magnifyingglass")
                                         .font(.subheadline.weight(.semibold))
@@ -731,6 +742,10 @@ struct PlaylistHealthMigrationSheet: View {
                 }
             }
             .onAppear { refreshUnavailable() }
+            .onDisappear {
+                scanTask?.cancel()
+                scanTask = nil
+            }
             .sheet(item: $trackForManualMigration) { track in
                 TrackSourceMigrationSheet(track: track) { _ in
                     refreshUnavailable()
@@ -750,19 +765,26 @@ struct PlaylistHealthMigrationSheet: View {
         }
     }
 
-    private func searchAlternativesForAll() async {
-        isScanning = true
-        defer { isScanning = false }
-        let providers = env.pluginManager.enabledCatalogProviders().filter { $0.capabilities.contains(.search) }
-        var matched: [String: TrackMigrationCandidate] = [:]
-        for track in unavailableTracks {
-            let candidates = await TrackSourceMigrator.findAlternatives(for: track, providers: providers, maxPerProvider: 4)
-            if let best = candidates.first {
-                matched["\(track.sourceId)::\(track.id)"] = best
+    private func startBatchSearch() {
+        scanTask?.cancel()
+        scanTask = Task {
+            isScanning = true
+            defer { isScanning = false }
+            let providers = env.pluginManager.enabledCatalogProviders().filter { $0.capabilities.contains(.search) }
+            let snapshot = unavailableTracks
+            var matched: [String: TrackMigrationCandidate] = [:]
+            for track in snapshot {
+                if Task.isCancelled { return }
+                let candidates = await TrackSourceMigrator.findAlternatives(for: track, providers: providers, maxPerProvider: 4)
+                if Task.isCancelled { return }
+                if let best = candidates.first {
+                    matched["\(track.sourceId)::\(track.id)"] = best
+                }
             }
+            guard !Task.isCancelled else { return }
+            bestCandidatesByKey = matched
+            noticeMessage = "已为 \(matched.count)/\(snapshot.count) 首失效曲目找到替代音源。"
         }
-        bestCandidatesByKey = matched
-        noticeMessage = "已为 \(matched.count)/\(unavailableTracks.count) 首失效曲目找到替代音源。"
     }
 
     private func autoMigrateHighConfidence() {

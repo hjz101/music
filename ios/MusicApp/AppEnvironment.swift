@@ -427,6 +427,7 @@ final class AppEnvironment {
     func migrateTrack(_ oldTrack: Track, to newTrack: Track) -> Int {
         let updated = libraryStore.replaceTrack(oldTrack, with: newTrack)
         curationStore.migrateTrack(from: oldTrack, to: newTrack)
+        lyricOverrideStore.migrateLyric(from: oldTrack, to: newTrack)
         playerService.replaceTrack(oldTrack, with: newTrack)
         return updated
     }
@@ -718,7 +719,8 @@ final class AppEnvironment {
             let pool = !libraryStore.favorites.isEmpty ? libraryStore.favorites : localLibraryManager.allTracks
             if !pool.isEmpty {
                 playerService.playMode = .shuffle
-                let startIndex = Int.random(in: 0..<pool.count)
+                let eligible = pool.indices.filter { !curationStore.isExcludedFromShuffle(pool[$0]) }
+                let startIndex = eligible.randomElement() ?? Int.random(in: 0..<pool.count)
                 playerService.play(tracks: pool, startIndex: startIndex)
                 openNowPlaying()
             } else {

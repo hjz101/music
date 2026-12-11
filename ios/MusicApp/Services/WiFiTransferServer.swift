@@ -14,7 +14,7 @@ struct WiFiTransferLogItem: Identifiable, Sendable {
 }
 
 /// Lightweight local-network-only HTTP upload server powered by `Network.framework` (`NWListener`).
-/// Streams uploaded payloads directly to disk to keep memory bounded even for large lossless FLAC/WAV files.
+/// Streams uploaded payloads directly to disk with DNS-rebinding defense, PIN rate-limiting, and idle watchdogs.
 @Observable
 @MainActor
 final class WiFiTransferServer {
@@ -37,18 +37,32 @@ final class WiFiTransferServer {
     private let queue = DispatchQueue(label: "com.hjz101.music.wifi-transfer", qos: .userInitiated)
     private let configBox = ServerConfigBox()
     private var listener: NWListener?
+    private var didFallbackToEphemeralPort = false
+    private var serverGeneration: UInt64 = 0
     private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     private weak var environment: AppEnvironment?
+
+    private enum PinCheckResult {
+        case valid
+        case invalid
+        case locked(retryAfterSeconds: Int)
+        case rotatedAndLocked(retryAfterSeconds: Int)
+    }
 
     private final class ServerConfigBox: @unchecked Sendable {
         private let lock = NSLock()
         private var pin: String = ""
         private var allowPlugins: Bool = false
+        private var port: UInt16?
+        private var consecutiveFailures: Int = 0
+        private var lockedUntil: Date?
 
         func update(pin: String, allowPlugins: Bool) {
             lock.withLock {
                 self.pin = pin
                 self.allowPlugins = allowPlugins
+                self.consecutiveFailures = 0
+                self.lockedUntil = nil
             }
         }
 
@@ -56,37 +70,104 @@ final class WiFiTransferServer {
             lock.withLock { self.allowPlugins = allow }
         }
 
-        func snapshot() -> (pin: String, allowPlugins: Bool) {
-            lock.withLock { (pin, allowPlugins) }
+        func updatePort(_ port: UInt16?) {
+            lock.withLock { self.port = port }
         }
-    }
 
-    func start(environment: AppEnvironment) {
-        guard !isRunning else { return }
-        self.environment = environment
-        statusError = nil
-        regeneratePIN()
-        lanAddress = Self.resolveWiFiIPv4Address()
+        func snapshot() -> (pin: String, allowPlugins: Bool, port: UInt16?) {
+            lock.withLock { (pin, allowPlugins, port) }
+        }
 
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        params.acceptLocalOnly = true
-
-        do {
-            let port = NWEndpoint.Port(rawValue: preferredPort)
-            let created = try NWListener(using: params, on: port ?? .any)
-            attachListener(created)
-        } catch {
-            do {
-                let fallback = try NWListener(using: params, on: .any)
-                attachListener(fallback)
-            } catch {
-                statusError = "无法启动局域网服务：\(error.localizedDescription)"
+        func verifyPin(_ candidate: String?) -> PinCheckResult {
+            lock.withLock {
+                let now = Date()
+                if let lockedUntil, lockedUntil > now {
+                    let remaining = max(1, Int(ceil(lockedUntil.timeIntervalSince(now))))
+                    return .locked(retryAfterSeconds: remaining)
+                }
+                if let candidate, WiFiTransferPolicy.constantTimeEquals(candidate, pin) {
+                    consecutiveFailures = 0
+                    lockedUntil = nil
+                    return .valid
+                }
+                consecutiveFailures += 1
+                if consecutiveFailures >= 10 {
+                    consecutiveFailures = 0
+                    lockedUntil = now.addingTimeInterval(30)
+                    return .rotatedAndLocked(retryAfterSeconds: 30)
+                }
+                if consecutiveFailures >= 5 {
+                    lockedUntil = now.addingTimeInterval(30)
+                    return .locked(retryAfterSeconds: 30)
+                }
+                return .invalid
             }
         }
     }
 
+    /// Queue-confined mutable state for a single HTTP connection (eliminates non-Sendable `FileHandle` capture races).
+    private final class UploadConnectionContext: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastActivityAt: Date = Date()
+        private var completed = false
+        var headerBuffer = Data()
+        var fileHandle: FileHandle?
+        var tempURL: URL?
+        var safeName: String = ""
+        var uploadKind: WiFiUploadKind?
+        var receivedBytes: Int64 = 0
+        var expectedBytes: Int64 = 0
+
+        func touch() {
+            lock.withLock { lastActivityAt = Date() }
+        }
+
+        func idleSeconds(now: Date = Date()) -> TimeInterval {
+            lock.withLock { now.timeIntervalSince(lastActivityAt) }
+        }
+
+        func markCompleted() -> Bool {
+            lock.withLock {
+                if completed { return false }
+                completed = true
+                return true
+            }
+        }
+
+        var isCompleted: Bool {
+            lock.withLock { completed }
+        }
+
+        func closeAndDeleteTemp() {
+            try? fileHandle?.close()
+            fileHandle = nil
+            if let url = tempURL {
+                try? FileManager.default.removeItem(at: url)
+                tempURL = nil
+            }
+        }
+
+        func takeTempURLAfterClose() -> URL? {
+            try? fileHandle?.close()
+            fileHandle = nil
+            let url = tempURL
+            tempURL = nil
+            return url
+        }
+    }
+
+    func start(environment: AppEnvironment) {
+        stop()
+        self.environment = environment
+        didFallbackToEphemeralPort = false
+        statusError = nil
+        regeneratePIN()
+        lanAddress = Self.resolveWiFiIPv4Address()
+        startListener(port: NWEndpoint.Port(rawValue: preferredPort))
+    }
+
     func stop() {
+        serverGeneration &+= 1
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()
@@ -98,6 +179,7 @@ final class WiFiTransferServer {
         activeConnections.removeAll()
         isRunning = false
         boundPort = nil
+        configBox.updatePort(nil)
     }
 
     func regeneratePIN() {
@@ -120,23 +202,56 @@ final class WiFiTransferServer {
 
     // MARK: - Listener Setup
 
+    private func startListener(port: NWEndpoint.Port?) {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.acceptLocalOnly = true
+
+        do {
+            let created = try NWListener(using: params, on: port ?? .any)
+            attachListener(created)
+        } catch {
+            if !didFallbackToEphemeralPort && port != nil {
+                didFallbackToEphemeralPort = true
+                startListener(port: nil)
+            } else {
+                statusError = "无法启动局域网服务：\(error.localizedDescription)"
+            }
+        }
+    }
+
     private func attachListener(_ created: NWListener) {
+        let generation = serverGeneration
         listener = created
         created.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.listener === created, self.serverGeneration == generation else { return }
                 switch state {
                 case .ready:
-                    self.boundPort = created.port?.rawValue
+                    let actualPort = created.port?.rawValue
+                    self.boundPort = actualPort
+                    self.configBox.updatePort(actualPort)
                     self.lanAddress = Self.resolveWiFiIPv4Address()
                     self.isRunning = true
                     self.statusError = nil
+                case .waiting(let error):
+                    self.statusError = "等待本地网络权限或 Wi-Fi 就绪：\(error.localizedDescription)"
                 case .failed(let error):
-                    self.statusError = "服务启动失败：\(error.localizedDescription)"
-                    self.stop()
+                    if !self.isRunning && !self.didFallbackToEphemeralPort {
+                        self.didFallbackToEphemeralPort = true
+                        created.stateUpdateHandler = nil
+                        created.newConnectionHandler = nil
+                        created.cancel()
+                        self.listener = nil
+                        self.startListener(port: nil)
+                    } else {
+                        self.statusError = "服务启动失败：\(error.localizedDescription)"
+                        self.stop()
+                    }
                 case .cancelled:
                     self.isRunning = false
                     self.boundPort = nil
+                    self.configBox.updatePort(nil)
                 default:
                     break
                 }
@@ -144,39 +259,46 @@ final class WiFiTransferServer {
         }
         created.newConnectionHandler = { [weak self] connection in
             Task { @MainActor [weak self] in
-                self?.accept(connection)
+                guard let self, self.listener === created, self.serverGeneration == generation else {
+                    connection.cancel()
+                    return
+                }
+                self.accept(connection, generation: generation)
             }
         }
         created.start(queue: queue)
     }
 
-    private func accept(_ connection: NWConnection) {
-        guard activeConnections.count < 4 else {
-            sendAndClose(
-                connection,
-                data: WiFiHTTPResponseBuilder.json(status: 503, reason: "Service Unavailable", ok: false, message: "并发上传连接已满，请稍后重试")
-            )
+    private func accept(_ connection: NWConnection, generation: UInt64) {
+        // Fail closed: require an explicit private LAN / loopback hostPort peer.
+        guard case .hostPort(let host, _) = connection.endpoint,
+              WiFiTransferPolicy.isPrivateLANHost("\(host)") else {
+            connection.cancel()
             return
         }
 
-        if case .hostPort(let host, _) = connection.endpoint {
-            let hostStr = "\(host)"
-            if !WiFiTransferPolicy.isPrivateLANHost(hostStr) {
-                connection.cancel()
-                return
-            }
+        // Never send on an unstarted `.setup` connection when at capacity.
+        guard activeConnections.count < 4 else {
+            connection.cancel()
+            return
         }
 
         let connId = ObjectIdentifier(connection)
+        let ctx = UploadConnectionContext()
         activeConnections[connId] = connection
 
-        let timeoutTask = Task { [weak self, weak connection] in
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                if let connection {
-                    connection.cancel()
-                    self?.activeConnections.removeValue(forKey: connId)
+        let watchdogTask = Task { [weak self, weak connection] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled else { return }
+                if ctx.isCompleted { return }
+                if ctx.idleSeconds() >= 20.0 {
+                    let timedOutConn = connection
+                    self?.queue.async {
+                        ctx.closeAndDeleteTemp()
+                        timedOutConn?.cancel()
+                    }
+                    return
                 }
             }
         }
@@ -184,7 +306,11 @@ final class WiFiTransferServer {
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .failed, .cancelled:
-                timeoutTask.cancel()
+                _ = ctx.markCompleted()
+                watchdogTask.cancel()
+                self?.queue.async {
+                    ctx.closeAndDeleteTemp()
+                }
                 Task { @MainActor [weak self] in
                     self?.activeConnections.removeValue(forKey: connId)
                 }
@@ -193,46 +319,57 @@ final class WiFiTransferServer {
             }
         }
         connection.start(queue: queue)
-        receiveHeaders(on: connection, connId: connId, buffer: Data(), timeoutTask: timeoutTask)
+        receiveHeaders(on: connection, ctx: ctx, generation: generation, watchdogTask: watchdogTask)
     }
 
     // MARK: - HTTP Request Streaming
 
     private nonisolated func receiveHeaders(
         on connection: NWConnection,
-        connId: ObjectIdentifier,
-        buffer: Data,
-        timeoutTask: Task<Void, Never>
+        ctx: UploadConnectionContext,
+        generation: UInt64,
+        watchdogTask: Task<Void, Never>
     ) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else {
-                timeoutTask.cancel()
+                ctx.closeAndDeleteTemp()
+                watchdogTask.cancel()
                 connection.cancel()
                 return
             }
             if error != nil {
-                timeoutTask.cancel()
+                ctx.closeAndDeleteTemp()
+                watchdogTask.cancel()
                 connection.cancel()
                 return
             }
-            var nextBuf = buffer
             if let data, !data.isEmpty {
-                nextBuf.append(data)
+                ctx.touch()
+                ctx.headerBuffer.append(data)
             }
-            if let head = WiFiHTTPRequestHead.parse(from: nextBuf) {
-                let trailingBody = nextBuf.subdata(in: head.bodyOffset..<nextBuf.endIndex)
-                self.routeRequest(head: head, initialBody: trailingBody, connection: connection, connId: connId, timeoutTask: timeoutTask)
+            if let head = WiFiHTTPRequestHead.parse(from: ctx.headerBuffer) {
+                let trailingBody = ctx.headerBuffer.subdata(in: head.bodyOffset..<ctx.headerBuffer.endIndex)
+                ctx.headerBuffer = Data()
+                self.routeRequest(
+                    head: head,
+                    initialBody: trailingBody,
+                    connection: connection,
+                    ctx: ctx,
+                    generation: generation,
+                    watchdogTask: watchdogTask
+                )
                 return
             }
-            if nextBuf.count > WiFiTransferPolicy.maxHeaderBytes || isComplete {
-                timeoutTask.cancel()
+            if ctx.headerBuffer.count > WiFiTransferPolicy.maxHeaderBytes || isComplete {
                 self.sendAndClose(
                     connection,
+                    ctx: ctx,
+                    watchdogTask: watchdogTask,
                     data: WiFiHTTPResponseBuilder.json(status: 400, reason: "Bad Request", ok: false, message: "无效的 HTTP 请求头")
                 )
                 return
             }
-            self.receiveHeaders(on: connection, connId: connId, buffer: nextBuf, timeoutTask: timeoutTask)
+            self.receiveHeaders(on: connection, ctx: ctx, generation: generation, watchdogTask: watchdogTask)
         }
     }
 
@@ -240,33 +377,94 @@ final class WiFiTransferServer {
         head: WiFiHTTPRequestHead,
         initialBody: Data,
         connection: NWConnection,
-        connId: ObjectIdentifier,
-        timeoutTask: Task<Void, Never>
+        ctx: UploadConnectionContext,
+        generation: UInt64,
+        watchdogTask: Task<Void, Never>
     ) {
         let cfg = configBox.snapshot()
 
+        // Defense against DNS rebinding & cross-site CSRF.
+        guard WiFiTransferPolicy.isAllowedHostHeader(head.headers["host"], expectedPort: cfg.port),
+              WiFiTransferPolicy.isAllowedOriginAndFetchSite(
+                  origin: head.headers["origin"],
+                  secFetchSite: head.headers["sec-fetch-site"]
+              ) else {
+            sendAndClose(
+                connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
+                data: WiFiHTTPResponseBuilder.json(status: 403, reason: "Forbidden", ok: false, message: "已拒绝非局域网 Host 或跨站请求")
+            )
+            return
+        }
+
+        guard !head.hasTransferEncoding, !head.hasDuplicateContentLength else {
+            sendAndClose(
+                connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
+                data: WiFiHTTPResponseBuilder.json(status: 400, reason: "Bad Request", ok: false, message: "不支持分块编码或重复的 Content-Length")
+            )
+            return
+        }
+
         if head.method == "GET" && (head.path == "/" || head.path == "/index.html") {
-            timeoutTask.cancel()
             let html = WiFiHTTPResponseBuilder.uploadPageHTML(allowPluginScripts: cfg.allowPlugins)
-            sendAndClose(connection, data: html)
+            sendAndClose(connection, ctx: ctx, watchdogTask: watchdogTask, data: html)
             return
         }
 
         guard head.method == "POST" && head.path == "/upload" else {
-            timeoutTask.cancel()
             sendAndClose(
                 connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
                 data: WiFiHTTPResponseBuilder.json(status: 404, reason: "Not Found", ok: false, message: "接口不存在")
             )
             return
         }
 
-        guard let providedPin = head.transferPin,
-              WiFiTransferPolicy.constantTimeEquals(providedPin, cfg.pin) else {
-            timeoutTask.cancel()
+        switch configBox.verifyPin(head.transferPin) {
+        case .valid:
+            break
+        case .invalid:
             sendAndClose(
                 connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
                 data: WiFiHTTPResponseBuilder.json(status: 401, reason: "Unauthorized", ok: false, message: "PIN 码错误，请核对手机端 6 位 PIN 码")
+            )
+            return
+        case .locked(let retry):
+            sendAndClose(
+                connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
+                data: WiFiHTTPResponseBuilder.json(
+                    status: 429,
+                    reason: "Too Many Requests",
+                    ok: false,
+                    message: "PIN 码连续错误次数过多，请 \(retry) 秒后再试",
+                    extraHeaders: [("Retry-After", "\(retry)")]
+                )
+            )
+            return
+        case .rotatedAndLocked(let retry):
+            Task { @MainActor [weak self] in
+                guard let self, self.serverGeneration == generation else { return }
+                self.regeneratePIN()
+            }
+            sendAndClose(
+                connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
+                data: WiFiHTTPResponseBuilder.json(
+                    status: 429,
+                    reason: "Too Many Requests",
+                    ok: false,
+                    message: "PIN 码错误过多，手机端已自动刷新新 PIN 码，请 \(retry) 秒后再试",
+                    extraHeaders: [("Retry-After", "\(retry)")]
+                )
             )
             return
         }
@@ -274,43 +472,74 @@ final class WiFiTransferServer {
         guard let rawName = head.decodedFileName,
               let safeName = WiFiTransferPolicy.sanitizeFileName(rawName),
               let kind = WiFiTransferPolicy.classifyUpload(fileName: safeName, allowPluginScripts: cfg.allowPlugins) else {
-            timeoutTask.cancel()
             sendAndClose(
                 connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
                 data: WiFiHTTPResponseBuilder.json(status: 415, reason: "Unsupported Media Type", ok: false, message: "不支持的文件类型（或未开启 .js 插件接收开关）")
             )
             return
         }
 
-        guard let expectedLength = head.contentLength, expectedLength > 0 else {
-            timeoutTask.cancel()
+        guard head.hasContentLengthHeader else {
             sendAndClose(
                 connection,
-                data: WiFiHTTPResponseBuilder.json(status: 411, reason: "Length Required", ok: false, message: "缺少有效的 Content-Length")
+                ctx: ctx,
+                watchdogTask: watchdogTask,
+                data: WiFiHTTPResponseBuilder.json(status: 411, reason: "Length Required", ok: false, message: "缺少 Content-Length 请求头")
+            )
+            return
+        }
+
+        guard let expectedLength = head.contentLength, expectedLength > 0 else {
+            sendAndClose(
+                connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
+                data: WiFiHTTPResponseBuilder.json(status: 400, reason: "Bad Request", ok: false, message: "上传文件不能为空")
             )
             return
         }
 
         guard expectedLength <= kind.maxAllowedBytes else {
-            timeoutTask.cancel()
             sendAndClose(
                 connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
                 data: WiFiHTTPResponseBuilder.json(status: 413, reason: "Payload Too Large", ok: false, message: "文件超过大小上限")
             )
             return
         }
 
+        // Fixed-length temp filename avoids POSIX NAME_MAX (255 bytes) overflow on long CJK filenames.
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("wifi-upload-\(UUID().uuidString)-\(safeName)")
-        guard FileManager.default.createFile(atPath: tempURL.path, contents: nil),
-              let handle = try? FileHandle(forWritingTo: tempURL) else {
-            timeoutTask.cancel()
+            .appendingPathComponent("wifi-upload-\(UUID().uuidString).part")
+        guard FileManager.default.createFile(atPath: tempURL.path, contents: nil) else {
             sendAndClose(
                 connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
                 data: WiFiHTTPResponseBuilder.json(status: 500, reason: "Internal Server Error", ok: false, message: "无法创建临时存储文件")
             )
             return
         }
+        guard let handle = try? FileHandle(forWritingTo: tempURL) else {
+            try? FileManager.default.removeItem(at: tempURL)
+            sendAndClose(
+                connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
+                data: WiFiHTTPResponseBuilder.json(status: 500, reason: "Internal Server Error", ok: false, message: "无法打开临时存储文件")
+            )
+            return
+        }
+
+        ctx.tempURL = tempURL
+        ctx.fileHandle = handle
+        ctx.safeName = safeName
+        ctx.uploadKind = kind
+        ctx.expectedBytes = expectedLength
+        ctx.receivedBytes = 0
 
         let initialSlice = initialBody.count > Int(expectedLength)
             ? initialBody.prefix(Int(expectedLength))
@@ -318,123 +547,118 @@ final class WiFiTransferServer {
         if !initialSlice.isEmpty {
             do {
                 try handle.write(contentsOf: initialSlice)
+                ctx.receivedBytes = Int64(initialSlice.count)
+                ctx.touch()
             } catch {
-                try? handle.close()
-                try? FileManager.default.removeItem(at: tempURL)
-                timeoutTask.cancel()
+                ctx.closeAndDeleteTemp()
                 sendAndClose(
                     connection,
+                    ctx: ctx,
+                    watchdogTask: watchdogTask,
                     data: WiFiHTTPResponseBuilder.json(status: 500, reason: "Internal Server Error", ok: false, message: "写入临时文件失败")
                 )
                 return
             }
         }
 
-        let received = Int64(initialSlice.count)
-        if received >= expectedLength {
-            try? handle.close()
-            finalizeUpload(tempURL: tempURL, safeName: safeName, kind: kind, connection: connection, timeoutTask: timeoutTask)
+        if ctx.receivedBytes >= expectedLength {
+            finalizeUpload(connection: connection, ctx: ctx, generation: generation, watchdogTask: watchdogTask)
             return
         }
 
-        streamBody(
-            on: connection,
-            handle: handle,
-            tempURL: tempURL,
-            safeName: safeName,
-            kind: kind,
-            received: received,
-            expected: expectedLength,
-            timeoutTask: timeoutTask
-        )
+        streamBody(on: connection, ctx: ctx, generation: generation, watchdogTask: watchdogTask)
     }
 
     private nonisolated func streamBody(
         on connection: NWConnection,
-        handle: FileHandle,
-        tempURL: URL,
-        safeName: String,
-        kind: WiFiUploadKind,
-        received: Int64,
-        expected: Int64,
-        timeoutTask: Task<Void, Never>
+        ctx: UploadConnectionContext,
+        generation: UInt64,
+        watchdogTask: Task<Void, Never>
     ) {
-        let remaining = expected - received
-        let chunkLimit = Int(min(Int64(64 * 1024), remaining))
-        connection.receive(minimumIncompleteLength: 1, maximumLength: max(1, chunkLimit)) { [weak self] data, _, isComplete, error in
+        let remaining = ctx.expectedBytes - ctx.receivedBytes
+        let chunkLimit = Int(min(Int64(64 * 1024), max(1, remaining)))
+        connection.receive(minimumIncompleteLength: 1, maximumLength: chunkLimit) { [weak self] data, _, isComplete, error in
             guard let self else {
-                try? handle.close()
-                try? FileManager.default.removeItem(at: tempURL)
-                timeoutTask.cancel()
+                ctx.closeAndDeleteTemp()
+                watchdogTask.cancel()
                 connection.cancel()
                 return
             }
             if error != nil {
-                try? handle.close()
-                try? FileManager.default.removeItem(at: tempURL)
-                timeoutTask.cancel()
+                ctx.closeAndDeleteTemp()
+                watchdogTask.cancel()
                 connection.cancel()
                 return
             }
-            var nextReceived = received
             if let data, !data.isEmpty {
-                let toWrite = Int64(data.count) > remaining ? data.prefix(Int(remaining)) : data
+                ctx.touch()
+                let rem = ctx.expectedBytes - ctx.receivedBytes
+                let toWrite = Int64(data.count) > rem ? data.prefix(Int(rem)) : data
                 do {
-                    try handle.write(contentsOf: toWrite)
-                    nextReceived += Int64(toWrite.count)
+                    try ctx.fileHandle?.write(contentsOf: toWrite)
+                    ctx.receivedBytes += Int64(toWrite.count)
                 } catch {
-                    try? handle.close()
-                    try? FileManager.default.removeItem(at: tempURL)
-                    timeoutTask.cancel()
+                    ctx.closeAndDeleteTemp()
                     self.sendAndClose(
                         connection,
+                        ctx: ctx,
+                        watchdogTask: watchdogTask,
                         data: WiFiHTTPResponseBuilder.json(status: 500, reason: "Internal Server Error", ok: false, message: "磁盘写入失败")
                     )
                     return
                 }
             }
 
-            if nextReceived >= expected {
-                try? handle.close()
-                self.finalizeUpload(tempURL: tempURL, safeName: safeName, kind: kind, connection: connection, timeoutTask: timeoutTask)
+            if ctx.receivedBytes >= ctx.expectedBytes {
+                self.finalizeUpload(connection: connection, ctx: ctx, generation: generation, watchdogTask: watchdogTask)
             } else if isComplete {
-                try? handle.close()
-                try? FileManager.default.removeItem(at: tempURL)
-                timeoutTask.cancel()
+                ctx.closeAndDeleteTemp()
                 self.sendAndClose(
                     connection,
+                    ctx: ctx,
+                    watchdogTask: watchdogTask,
                     data: WiFiHTTPResponseBuilder.json(status: 400, reason: "Bad Request", ok: false, message: "上传数据不完整")
                 )
             } else {
-                self.streamBody(
-                    on: connection,
-                    handle: handle,
-                    tempURL: tempURL,
-                    safeName: safeName,
-                    kind: kind,
-                    received: nextReceived,
-                    expected: expected,
-                    timeoutTask: timeoutTask
-                )
+                self.streamBody(on: connection, ctx: ctx, generation: generation, watchdogTask: watchdogTask)
             }
         }
     }
 
     private nonisolated func finalizeUpload(
-        tempURL: URL,
-        safeName: String,
-        kind: WiFiUploadKind,
         connection: NWConnection,
-        timeoutTask: Task<Void, Never>
+        ctx: UploadConnectionContext,
+        generation: UInt64,
+        watchdogTask: Task<Void, Never>
     ) {
+        guard let tempURL = ctx.takeTempURLAfterClose(),
+              let kind = ctx.uploadKind else {
+            ctx.closeAndDeleteTemp()
+            sendAndClose(
+                connection,
+                ctx: ctx,
+                watchdogTask: watchdogTask,
+                data: WiFiHTTPResponseBuilder.json(status: 500, reason: "Internal Server Error", ok: false, message: "上传上下文状态异常")
+            )
+            return
+        }
+        let safeName = ctx.safeName
+        watchdogTask.cancel()
+
         Task { @MainActor [weak self] in
-            timeoutTask.cancel()
-            guard let self, let env = self.environment else {
+            guard let self,
+                  self.serverGeneration == generation,
+                  self.isRunning,
+                  let env = self.environment else {
                 try? FileManager.default.removeItem(at: tempURL)
                 connection.cancel()
                 return
             }
             let result = await self.importUploadedFile(tempURL: tempURL, safeName: safeName, kind: kind, env: env)
+            guard self.serverGeneration == generation else {
+                connection.cancel()
+                return
+            }
             self.logs.insert(
                 WiFiTransferLogItem(timestamp: Date(), fileName: safeName, succeeded: result.ok, message: result.message),
                 at: 0
@@ -448,7 +672,7 @@ final class WiFiTransferServer {
                 ok: result.ok,
                 message: result.message
             )
-            self.sendAndClose(connection, data: response)
+            self.sendAndClose(connection, ctx: ctx, watchdogTask: watchdogTask, data: response)
         }
     }
 
@@ -466,26 +690,24 @@ final class WiFiTransferServer {
 
         switch kind {
         case .audio:
+            // Preserve the clean original filename inside a per-upload subdirectory so embedded/inferred tags stay clean.
+            let batchDir = importsDir.appendingPathComponent(UUID().uuidString.prefix(8).lowercased(), isDirectory: true)
+            let destURL = batchDir.appendingPathComponent(safeName)
             do {
-                try FileManager.default.createDirectory(at: importsDir, withIntermediateDirectories: true)
-                let uniqueName = "\(UUID().uuidString.prefix(8).lowercased())-\(safeName)"
-                let destURL = importsDir.appendingPathComponent(uniqueName)
+                try FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
                 try FileManager.default.moveItem(at: tempURL, to: destURL)
                 let track = try await env.localLibraryManager.importFile(url: destURL)
                 return (true, "已导入本地曲库：\(track.title)")
             } catch {
+                try? FileManager.default.removeItem(at: destURL)
+                try? FileManager.default.removeItem(at: batchDir)
                 return (false, "音频导入失败：\(LogRedactor.redact(error.localizedDescription))")
             }
 
         case .lyric:
             do {
-                let stem = (safeName as NSString).deletingPathExtension
-                let normalizedStem = TrackNormalization.normalizeTitle(stem)
                 let candidateTracks = env.localLibraryManager.allTracks + env.libraryStore.favorites
-                if let matched = candidateTracks.first(where: { track in
-                    let normTitle = TrackNormalization.normalizeTitle(track.title)
-                    return !normTitle.isEmpty && (normTitle == normalizedStem || normalizedStem.contains(normTitle))
-                }) {
+                if let matched = Self.matchLyricTrack(fileName: safeName, in: candidateTracks) {
                     _ = try env.lyricOverrideStore.saveLyric(fromFileURL: tempURL, for: matched)
                     if env.playerService.currentTrack?.id == matched.id,
                        env.playerService.currentTrack?.sourceId == matched.sourceId {
@@ -523,8 +745,53 @@ final class WiFiTransferServer {
         }
     }
 
-    private nonisolated func sendAndClose(_ connection: NWConnection, data: Data) {
+    /// Two-pass conservative lyric matching: exact normalized title/parsed-title first,
+    /// falling back to substring match only for titles with >= 4 normalized characters.
+    static func matchLyricTrack(fileName: String, in tracks: [Track]) -> Track? {
+        let stem = (fileName as NSString).deletingPathExtension
+        let normalizedStem = TrackNormalization.normalizeTitle(stem)
+        let parsed = FilenameMetadataParser.parse(filename: fileName)
+        let parsedTitle = parsed.map { TrackNormalization.normalizeTitle($0.title) } ?? ""
+        let parsedArtist = parsed?.artist.map(TrackNormalization.normalizePrimaryArtist) ?? ""
+
+        // Pass 1: exact title (+ artist preference if filename includes artist)
+        if !parsedTitle.isEmpty, !parsedArtist.isEmpty,
+           let exactWithArtist = tracks.first(where: { track in
+               TrackNormalization.normalizeTitle(track.title) == parsedTitle
+                   && TrackNormalization.normalizePrimaryArtist(track.artist) == parsedArtist
+           }) {
+            return exactWithArtist
+        }
+        if let exact = tracks.first(where: { track in
+            let normTitle = TrackNormalization.normalizeTitle(track.title)
+            guard !normTitle.isEmpty else { return false }
+            return normTitle == normalizedStem || (!parsedTitle.isEmpty && normTitle == parsedTitle)
+        }) {
+            return exact
+        }
+
+        // Pass 2: long-title substring fallback (>= 4 chars prevents 1-2 char title hijacking)
+        return tracks.first(where: { track in
+            let normTitle = TrackNormalization.normalizeTitle(track.title)
+            return normTitle.count >= 4 && normalizedStem.contains(normTitle)
+        })
+    }
+
+    private nonisolated func sendAndClose(
+        _ connection: NWConnection,
+        ctx: UploadConnectionContext,
+        watchdogTask: Task<Void, Never>,
+        data: Data
+    ) {
+        _ = ctx.markCompleted()
+        watchdogTask.cancel()
+        let sendDeadline = Task { [weak connection] in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard !Task.isCancelled else { return }
+            connection?.cancel()
+        }
         connection.send(content: data, completion: .contentProcessed { _ in
+            sendDeadline.cancel()
             connection.cancel()
         })
     }
