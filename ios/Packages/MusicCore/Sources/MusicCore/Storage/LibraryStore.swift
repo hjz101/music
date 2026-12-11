@@ -873,6 +873,29 @@ public final class LibraryStore {
         )
     }
 
+    public func compute365DayHeatmap(relativeTo now: Date = Date()) -> ListeningHeatmapSummary {
+        if hasDailyListenEntity {
+            let desc = FetchDescriptor<DailyListenRecord>()
+            let rows = (try? modelContext.fetch(desc)) ?? []
+            let entries = rows.map { ($0.dayStart, $0.playCount, $0.listenSeconds) }
+            return ListeningHeatmapBuilder.build365DayHeatmap(dailyEntries: entries, relativeTo: now)
+        }
+        return ListeningHeatmapBuilder.build365DayHeatmap(dailyEntries: [], relativeTo: now)
+    }
+
+    public func fetchPlayHistoryMetadata() -> (lastPlayedByKey: [String: Date], playCountByKey: [String: Int]) {
+        guard hasPlayHistoryEntity else { return ([:], [:]) }
+        let desc = FetchDescriptor<PlayHistoryRecord>()
+        let records = (try? modelContext.fetch(desc)) ?? []
+        var lastPlayed: [String: Date] = [:]
+        var counts: [String: Int] = [:]
+        for rec in records {
+            lastPlayed[rec.trackKey] = rec.playedAt
+            counts[rec.trackKey] = rec.playCount
+        }
+        return (lastPlayed, counts)
+    }
+
     private func pruneOldDailyListenRecords(relativeTo now: Date) {
         let retentionCutoff = Self.utcDayBucket(for: now.addingTimeInterval(-365 * 24 * 3600)).dayStart
         let desc = FetchDescriptor<DailyListenRecord>()

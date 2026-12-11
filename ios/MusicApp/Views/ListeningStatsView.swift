@@ -5,6 +5,8 @@ struct ListeningStatsView: View {
     @Environment(AppEnvironment.self) private var env
     @State private var selectedPeriod: ListeningStatsPeriod = .allTime
     @State private var stats: ListeningStats?
+    @State private var heatmap: ListeningHeatmapSummary?
+    @State private var selectedHeatmapCell: ListeningHeatmapCell?
     @State private var showRecapPoster = false
 
     var body: some View {
@@ -23,6 +25,9 @@ struct ListeningStatsView: View {
 
                         if currentStats.totalPlays > 0 {
                             summaryGrid(currentStats)
+                            if let heatmap {
+                                heatmapSection(heatmap)
+                            }
                             sourceBreakdownSection(currentStats)
 
                             if !currentStats.topArtists.isEmpty {
@@ -84,6 +89,100 @@ struct ListeningStatsView: View {
 
     private func reloadStats() {
         stats = env.libraryStore.computeListeningStats(period: selectedPeriod)
+        heatmap = env.libraryStore.compute365DayHeatmap()
+    }
+
+    private func heatmapSection(_ summary: ListeningHeatmapSummary) -> some View {
+        let weekCount = (summary.cells.count + 6) / 7
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("365 天听歌热力图")
+                    .font(.headline)
+                    .foregroundStyle(AppTheme.textPrimary)
+                Spacer()
+                Text("活跃 \(summary.activeDays) 天 · 最长连续 \(summary.longestStreakDays) 天")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 3) {
+                        ForEach(0..<weekCount, id: \.self) { week in
+                            VStack(spacing: 3) {
+                                ForEach(0..<7, id: \.self) { day in
+                                    let idx = week * 7 + day
+                                    if idx < summary.cells.count {
+                                        let cell = summary.cells[idx]
+                                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                            .fill(heatmapColor(for: cell.level))
+                                            .frame(width: 11, height: 11)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                                    .strokeBorder(
+                                                        selectedHeatmapCell?.id == cell.id ? AppTheme.textPrimary : .clear,
+                                                        lineWidth: 1
+                                                    )
+                                            )
+                                            .onTapGesture {
+                                                selectedHeatmapCell = cell
+                                            }
+                                    } else {
+                                        Color.clear.frame(width: 11, height: 11)
+                                    }
+                                }
+                            }
+                            .id(week)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .onAppear {
+                    if weekCount > 0 {
+                        proxy.scrollTo(weekCount - 1, anchor: .trailing)
+                    }
+                }
+            }
+
+            HStack {
+                if let cell = selectedHeatmapCell {
+                    let mins = Int((cell.listenSeconds / 60.0).rounded())
+                    Text("\(cell.id) · 播放 \(cell.playCount) 次 · \(mins) 分钟")
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                } else {
+                    Text("当前连续 \(summary.currentStreakDays) 天 · 轻点任意方格查看当日详情")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                Spacer()
+                HStack(spacing: 3) {
+                    Text("少")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textTertiary)
+                    ForEach(0...4, id: \.self) { lvl in
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(heatmapColor(for: lvl))
+                            .frame(width: 9, height: 9)
+                    }
+                    Text("多")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+            }
+        }
+        .padding(16)
+        .glassCard(cornerRadius: 22)
+    }
+
+    private func heatmapColor(for level: Int) -> Color {
+        switch level {
+        case 1: return AppTheme.accentPrimary.opacity(0.28)
+        case 2: return AppTheme.accentPrimary.opacity(0.50)
+        case 3: return AppTheme.accentPrimary.opacity(0.76)
+        case 4: return AppTheme.accentPrimary
+        default: return AppTheme.surfaceRowActive
+        }
     }
 
     private func summaryGrid(_ stats: ListeningStats) -> some View {

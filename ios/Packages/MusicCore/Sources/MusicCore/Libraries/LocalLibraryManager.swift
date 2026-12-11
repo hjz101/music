@@ -556,20 +556,79 @@ public final class LocalLibraryManager {
               let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
-        let wifiRoot = supportDir.appendingPathComponent("WiFiImports", isDirectory: true).standardizedFileURL.path
-        let prefix = wifiRoot.hasSuffix("/") ? wifiRoot : wifiRoot + "/"
-        guard resolved.path.hasPrefix(prefix) else { return nil }
-        return resolved
+        for folderName in ["WiFiImports", "TranscodedAAC"] {
+            let root = supportDir.appendingPathComponent(folderName, isDirectory: true).standardizedFileURL.path
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            if resolved.path.hasPrefix(prefix) {
+                return resolved
+            }
+        }
+        return nil
     }
 
     private static func cleanupManagedWiFiImport(fileURL: URL) {
         try? FileManager.default.removeItem(at: fileURL)
         let parent = fileURL.deletingLastPathComponent()
-        if parent.lastPathComponent != "WiFiImports",
+        if parent.lastPathComponent != "WiFiImports" && parent.lastPathComponent != "TranscodedAAC",
            let contents = try? FileManager.default.contentsOfDirectory(atPath: parent.path),
            contents.isEmpty {
             try? FileManager.default.removeItem(at: parent)
         }
+    }
+
+    /// Scans local tracks for lossless files eligible for AAC `.m4a` space-saving transcode.
+    public func losslessSingleTrackCandidates() -> [(track: Track, fileSizeBytes: Int64, fileExtension: String)] {
+        var result: [(Track, Int64, String)] = []
+        for track in singleTracks {
+            guard let record = trackRecordsById[track.id],
+                  let resolved = try? Self.resolveBookmark(record.bookmarkData) else {
+                continue
+            }
+            let accessed = resolved.url.startAccessingSecurityScopedResource()
+            defer { if accessed { resolved.url.stopAccessingSecurityScopedResource() } }
+            let ext = resolved.url.pathExtension.lowercased()
+            guard LocalAudioTranscoder.isLosslessExtension(ext) else { continue }
+            let size = Int64((try? resolved.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            if size > 0 {
+                result.append((track, size, ext))
+            }
+        }
+        return result.sorted { $0.1 > $1.1 }
+    }
+
+    /// Transcodes a local lossless track into a compact AAC `.m4a`, imports it into local library, and optionally removes the original single record.
+    public func transcodeLosslessTrackToAAC(
+        _ track: Track,
+        outputDirectory: URL,
+        removeOriginalSingle: Bool = false
+    ) async throws -> (newTrack: Track, transcodeResult: LocalTranscodeResult) {
+        let transcodeResult: LocalTranscodeResult = try await withTransientLocalURL(for: track) { url in
+            try await LocalAudioTranscoder.transcodeToM4A(
+                sourceURL: url,
+                outputDirectory: outputDirectory,
+                baseFileName: track.title
+            )
+        }
+        let imported: Track
+        do {
+            imported = try await importFile(url: transcodeResult.outputURL)
+        } catch {
+            Self.cleanupManagedWiFiImport(fileURL: transcodeResult.outputURL)
+            throw error
+        }
+        if let oldOverride = metadataOverrideStore?.override(for: track), !oldOverride.isEmpty {
+            _ = try? metadataOverrideStore?.saveOverride(
+                title: oldOverride.title,
+                artist: oldOverride.artist,
+                album: oldOverride.album,
+                for: imported
+            )
+            reapplyMetadataOverrides()
+        }
+        if removeOriginalSingle && track.sourceId == "local.single" {
+            try? removeTrack(id: track.id)
+        }
+        return (imported, transcodeResult)
     }
 
     public func removeFolder(id: String) throws {

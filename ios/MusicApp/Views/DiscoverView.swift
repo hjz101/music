@@ -18,6 +18,7 @@ struct DiscoverView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var loadGeneration: UInt64 = 0
+    @State private var forgottenPicks: [ForgottenTrackPick] = []
 
     private var discoverProviders: [any MusicSourceProvider] {
         env.pluginManager.enabledCatalogProviders().filter {
@@ -41,24 +42,37 @@ struct DiscoverView: View {
                 )
 
                 if discoverProviders.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 46))
-                            .foregroundStyle(AppTheme.primaryGradient)
-                        Text("暂无支持榜单或推荐的插件")
-                            .font(.title3.bold())
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text("前往「源管理」导入支持排行榜（getTopLists）或推荐歌单（getRecommendSheetsByTag）的 MusicFree 插件后即可在此发现新歌。")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .multilineTextAlignment(.center)
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 18) {
+                            if !forgottenPicks.isEmpty {
+                                forgottenTracksSection
+                            }
+                            VStack(spacing: 14) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 46))
+                                    .foregroundStyle(AppTheme.primaryGradient)
+                                Text("暂无支持榜单或推荐的插件")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Text("前往「源管理」导入支持排行榜（getTopLists）或推荐歌单（getRecommendSheetsByTag）的 MusicFree 插件后即可在此发现新歌。")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .padding(28)
+                            .glassCard(cornerRadius: 24)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.top, 12)
+                        .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                     }
-                    .padding(28)
-                    .glassCard(cornerRadius: 24)
-                    .padding(.horizontal, 24)
                 } else {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 18) {
+                            if !forgottenPicks.isEmpty {
+                                forgottenTracksSection
+                            }
+
                             sourceSelectorStrip
 
                             if let provider = activeProvider,
@@ -105,9 +119,80 @@ struct DiscoverView: View {
             .navigationTitle("发现")
             .toolbarBackground(.hidden, for: .navigationBar)
             .task(id: "\(activeProvider?.sourceId ?? "")-\(effectiveTab.rawValue)") {
+                refreshForgottenPicks()
                 await loadContent(reset: true)
             }
+            .onChange(of: env.libraryStore.historyRevision) { _, _ in
+                refreshForgottenPicks()
+            }
+            .onChange(of: env.libraryStore.favorites.count) { _, _ in
+                refreshForgottenPicks()
+            }
         }
+    }
+
+    private func refreshForgottenPicks() {
+        let meta = env.libraryStore.fetchPlayHistoryMetadata()
+        let pool = env.libraryStore.favorites + env.localLibraryManager.allTracks
+        forgottenPicks = ForgottenTracksRecommender.recommend(
+            candidates: pool,
+            lastPlayedAtByKey: meta.lastPlayedByKey,
+            playCountByKey: meta.playCountByKey,
+            ratingByKey: env.curationStore.ratingsByTrackKey,
+            minDormantDays: 30,
+            limit: 6
+        )
+    }
+
+    private var forgottenTracksSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("尘封老歌 · 每日重温", systemImage: "clock.arrow.circlepath")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                Spacer()
+                Button {
+                    env.playerService.play(tracks: forgottenPicks.map(\.track), startIndex: 0)
+                } label: {
+                    Text("重温全部")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(Array(forgottenPicks.enumerated()), id: \.element.id) { idx, pick in
+                        Button {
+                            env.playerService.play(tracks: forgottenPicks.map(\.track), startIndex: idx)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ArtworkView(
+                                    url: pick.track.artworkURL,
+                                    seed: "\(pick.track.title)-\(pick.track.artist)",
+                                    cornerRadius: 12,
+                                    iconSize: 20
+                                )
+                                .frame(width: 112, height: 112)
+                                Text(pick.track.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                    .lineLimit(1)
+                                Text(pick.reasonText)
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 112)
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 20)
     }
 
     private var effectiveTab: DiscoverTab {

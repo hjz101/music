@@ -25,6 +25,7 @@ struct LocalLibraryView: View {
     @State private var showBatchPlaylistSheet = false
     @State private var showFilenameTagSheet = false
     @State private var showWiFiTransfer = false
+    @State private var showLosslessTranscoder = false
 
     var body: some View {
         ZStack {
@@ -340,6 +341,11 @@ struct LocalLibraryView: View {
                         Label("文件名智能反推标签", systemImage: "wand.and.stars")
                     }
                     Button {
+                        showLosslessTranscoder = true
+                    } label: {
+                        Label("无损转 AAC 瘦身", systemImage: "arrow.down.right.and.arrow.up.left")
+                    }
+                    Button {
                         let res = env.localLibraryManager.auditAndCleanSingleTracks()
                         if res.removedMissing == 0 && res.removedDuplicates == 0 {
                             feedbackMessage = "检查完成，未发现失效或重复单曲"
@@ -356,6 +362,11 @@ struct LocalLibraryView: View {
         }
         .sheet(isPresented: $showFilenameTagSheet) {
             BatchFilenameTagSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showLosslessTranscoder) {
+            LosslessTranscodeSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
