@@ -4,6 +4,7 @@ import Foundation
 public struct LocalTrackMetadataOverride: Codable, Equatable, Sendable {
     public let title: String?
     public let artist: String?
+    /// `nil` means unmodified (keep embedded album); `""` means explicitly cleared to no album.
     public let album: String?
     public let artworkFileName: String?
     public let updatedAt: Date
@@ -80,7 +81,12 @@ public final class LocalMetadataOverrideStore: @unchecked Sendable {
         }
         let resolvedTitle = ov.title ?? track.title
         let resolvedArtist = ov.artist ?? track.artist
-        let resolvedAlbum = ov.album ?? track.album
+        let resolvedAlbum: String?
+        if let ovAlbum = ov.album {
+            resolvedAlbum = ovAlbum.isEmpty ? nil : ovAlbum
+        } else {
+            resolvedAlbum = track.album
+        }
         let resolvedArtwork = artworkURL(for: ov) ?? track.artworkURL
 
         return Track(
@@ -97,6 +103,8 @@ public final class LocalMetadataOverrideStore: @unchecked Sendable {
         )
     }
 
+    /// Saves metadata overrides atomically: persists index before mutating in-memory map or deleting old covers.
+    /// Pass `album: ""` to explicitly clear an existing embedded album tag; pass `album: nil` to leave unmodified.
     @discardableResult
     public func saveOverride(
         title: String?,
@@ -111,9 +119,10 @@ public final class LocalMetadataOverrideStore: @unchecked Sendable {
         }
 
         let key = Self.trackKey(track)
-        let cleanTitle = Self.cleanField(title)
-        let cleanArtist = Self.cleanField(artist)
-        let cleanAlbum = Self.cleanField(album)
+        let cleanTitle = Self.cleanNonEmptyField(title)
+        let cleanArtist = Self.cleanNonEmptyField(artist)
+        // Preserve explicit empty string ("") on album so callers can clear an embedded album tag.
+        let cleanAlbum = album?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let artworkJPEGData, (artworkJPEGData.isEmpty || artworkJPEGData.count > Self.maxCoverBytes) {
             throw LocalMetadataOverrideError.invalidArtworkData
@@ -123,23 +132,18 @@ public final class LocalMetadataOverrideStore: @unchecked Sendable {
 
         return try lock.withLock {
             let existing = overridesByKey[key]
-            var nextArtworkFileName = existing?.artworkFileName
-
-            if clearCustomArtwork {
-                if let old = nextArtworkFileName, Self.isSafeArtworkFileName(old) {
-                    try? FileManager.default.removeItem(at: directory.appendingPathComponent(old))
-                }
-                nextArtworkFileName = nil
-            }
+            var nextArtworkFileName = clearCustomArtwork ? nil : existing?.artworkFileName
+            var newlyWrittenCoverURL: URL?
+            var supersededCoverFileName: String? = clearCustomArtwork ? existing?.artworkFileName : nil
 
             if let artworkJPEGData {
-                let oldFile = nextArtworkFileName
-                let stamp = Int(Date().timeIntervalSince1970 * 1000)
-                let fileName = "cover-\(Self.hashedPrefix(for: key))-\(stamp).jpg"
+                let uniqueSuffix = UUID().uuidString.prefix(8).lowercased()
+                let fileName = "cover-\(Self.hashedPrefix(for: key))-\(uniqueSuffix).jpg"
                 let destURL = directory.appendingPathComponent(fileName)
                 try artworkJPEGData.write(to: destURL, options: .atomic)
-                if let oldFile, oldFile != fileName, Self.isSafeArtworkFileName(oldFile) {
-                    try? FileManager.default.removeItem(at: directory.appendingPathComponent(oldFile))
+                newlyWrittenCoverURL = destURL
+                if let old = existing?.artworkFileName, old != fileName {
+                    supersededCoverFileName = old
                 }
                 nextArtworkFileName = fileName
             }
@@ -152,12 +156,28 @@ public final class LocalMetadataOverrideStore: @unchecked Sendable {
                 updatedAt: Date()
             )
 
+            var nextMap = overridesByKey
             if record.isEmpty {
-                overridesByKey.removeValue(forKey: key)
+                nextMap.removeValue(forKey: key)
             } else {
-                overridesByKey[key] = record
+                nextMap[key] = record
             }
-            try persistIndexLocked()
+
+            do {
+                try persistIndexLocked(nextMap)
+            } catch {
+                if let newlyWrittenCoverURL {
+                    try? FileManager.default.removeItem(at: newlyWrittenCoverURL)
+                }
+                throw error
+            }
+
+            overridesByKey = nextMap
+            if let oldFile = supersededCoverFileName,
+               oldFile != nextArtworkFileName,
+               Self.isSafeArtworkFileName(oldFile) {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(oldFile))
+            }
             return record
         }
     }
@@ -165,12 +185,56 @@ public final class LocalMetadataOverrideStore: @unchecked Sendable {
     public func removeOverride(for track: Track) {
         let key = Self.trackKey(track)
         lock.withLock {
-            if let existing = overridesByKey.removeValue(forKey: key),
-               let fileName = existing.artworkFileName,
-               Self.isSafeArtworkFileName(fileName) {
+            guard let existing = overridesByKey[key] else { return }
+            var nextMap = overridesByKey
+            nextMap.removeValue(forKey: key)
+            guard (try? persistIndexLocked(nextMap)) != nil else { return }
+            overridesByKey = nextMap
+            if let fileName = existing.artworkFileName, Self.isSafeArtworkFileName(fileName) {
                 try? FileManager.default.removeItem(at: directory.appendingPathComponent(fileName))
             }
-            try? persistIndexLocked()
+        }
+    }
+
+    public func removeOverrides(forSourceId sourceId: String) {
+        let prefix = "\(sourceId)::"
+        lock.withLock {
+            let removed = overridesByKey.filter { $0.key.hasPrefix(prefix) }
+            guard !removed.isEmpty else { return }
+            var nextMap = overridesByKey
+            for key in removed.keys {
+                nextMap.removeValue(forKey: key)
+            }
+            guard (try? persistIndexLocked(nextMap)) != nil else { return }
+            overridesByKey = nextMap
+            for record in removed.values {
+                if let fileName = record.artworkFileName, Self.isSafeArtworkFileName(fileName) {
+                    try? FileManager.default.removeItem(at: directory.appendingPathComponent(fileName))
+                }
+            }
+        }
+    }
+
+    public func pruneOverrides(forSourceId sourceId: String, keepingTrackIds validTrackIds: Set<String>) {
+        let prefix = "\(sourceId)::"
+        lock.withLock {
+            let stale = overridesByKey.filter { key, _ in
+                guard key.hasPrefix(prefix) else { return false }
+                let trackId = String(key.dropFirst(prefix.count))
+                return !validTrackIds.contains(trackId)
+            }
+            guard !stale.isEmpty else { return }
+            var nextMap = overridesByKey
+            for key in stale.keys {
+                nextMap.removeValue(forKey: key)
+            }
+            guard (try? persistIndexLocked(nextMap)) != nil else { return }
+            overridesByKey = nextMap
+            for record in stale.values {
+                if let fileName = record.artworkFileName, Self.isSafeArtworkFileName(fileName) {
+                    try? FileManager.default.removeItem(at: directory.appendingPathComponent(fileName))
+                }
+            }
         }
     }
 
@@ -188,11 +252,11 @@ public final class LocalMetadataOverrideStore: @unchecked Sendable {
         return true
     }
 
-    private func persistIndexLocked() throws {
+    private func persistIndexLocked(_ map: [String: LocalTrackMetadataOverride]) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(overridesByKey)
+        let data = try encoder.encode(map)
         try data.write(to: indexURL, options: .atomic)
     }
 
@@ -203,7 +267,7 @@ public final class LocalMetadataOverrideStore: @unchecked Sendable {
         return (try? decoder.decode([String: LocalTrackMetadataOverride].self, from: data)) ?? [:]
     }
 
-    private static func cleanField(_ raw: String?) -> String? {
+    private static func cleanNonEmptyField(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }

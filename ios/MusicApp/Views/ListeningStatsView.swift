@@ -22,12 +22,6 @@ struct ListeningStatsView: View {
                         .pickerStyle(.segmented)
 
                         if currentStats.totalPlays > 0 {
-                            if selectedPeriod != .allTime {
-                                Text("展示「\(selectedPeriod.displayName)」内收听过曲目的累计播放统计")
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.textSecondary)
-                            }
-
                             summaryGrid(currentStats)
                             sourceBreakdownSection(currentStats)
 
@@ -62,15 +56,14 @@ struct ListeningStatsView: View {
         .navigationTitle("听歌统计")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            if let currentStats = stats, currentStats.totalPlays > 0 {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showRecapPoster = true
-                    } label: {
-                        Label("回顾海报", systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.semibold))
-                    }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showRecapPoster = true
+                } label: {
+                    Label("回顾海报", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold))
                 }
+                .disabled((stats?.totalPlays ?? 0) == 0)
             }
         }
         .sheet(isPresented: $showRecapPoster) {
@@ -173,50 +166,63 @@ struct ListeningStatsView: View {
             GlassSectionHeader(title: "最常听歌手")
             VStack(spacing: 12) {
                 ForEach(Array(artists.enumerated()), id: \.element.id) { idx, item in
-                    NavigationLink {
-                        EntityDetailView(
-                            query: MusicEntityQuery(
-                                kind: .artist,
-                                name: EntityDetailAggregator.primaryArtistName(from: item.artist)
-                            )
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            Text("\(idx + 1)")
-                                .font(.caption.bold().monospacedDigit())
-                                .foregroundStyle(idx == 0 ? AppTheme.accentPrimary : AppTheme.textTertiary)
-                                .frame(width: 20)
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(item.artist)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.textPrimary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text("\(item.playCount) 次")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(AppTheme.textSecondary)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(AppTheme.textTertiary)
-                                }
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(AppTheme.surfaceSubtle)
-                                        Capsule()
-                                            .fill(AppTheme.primaryGradient)
-                                            .frame(width: max(8, geo.size.width * (Double(item.playCount) / Double(maxPlays))))
-                                    }
-                                }
-                                .frame(height: 5)
+                    let isNavigable = EntityDetailAggregator.isMeaningfulName(item.artist)
+                    Group {
+                        if isNavigable {
+                            NavigationLink {
+                                EntityDetailView(
+                                    query: MusicEntityQuery(
+                                        kind: .artist,
+                                        name: EntityDetailAggregator.primaryArtistName(from: item.artist)
+                                    )
+                                )
+                            } label: {
+                                topArtistRowContent(idx: idx, item: item, maxPlays: maxPlays, showChevron: true)
                             }
+                            .buttonStyle(.plain)
+                        } else {
+                            topArtistRowContent(idx: idx, item: item, maxPlays: maxPlays, showChevron: false)
                         }
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(14)
             .glassCard(cornerRadius: 20)
+        }
+    }
+
+    private func topArtistRowContent(idx: Int, item: TopArtistStat, maxPlays: Int, showChevron: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text("\(idx + 1)")
+                .font(.caption.bold().monospacedDigit())
+                .foregroundStyle(idx == 0 ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(item.artist)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("\(item.playCount) 次")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(AppTheme.textSecondary)
+                    if showChevron {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.bold())
+                            .foregroundStyle(AppTheme.textTertiary)
+                    }
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(AppTheme.surfaceSubtle)
+                        Capsule()
+                            .fill(AppTheme.primaryGradient)
+                            .frame(width: max(8, geo.size.width * (Double(item.playCount) / Double(maxPlays))))
+                    }
+                }
+                .frame(height: 5)
+            }
         }
     }
 

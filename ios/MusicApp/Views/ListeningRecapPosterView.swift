@@ -9,12 +9,22 @@ struct ListeningRecapPosterView: View {
 
     let initialPeriod: ListeningStatsPeriod
 
-    @State private var selectedPeriod: ListeningStatsPeriod = .allTime
-    @State private var useDarkTheme: Bool = false
+    @State private var selectedPeriod: ListeningStatsPeriod
+    @State private var useDarkTheme: Bool?
+    @State private var cachedStats: ListeningStats?
     @State private var renderedPoster: UIImage?
 
-    private var stats: ListeningStats {
-        env.libraryStore.computeListeningStats(period: selectedPeriod)
+    init(initialPeriod: ListeningStatsPeriod) {
+        self.initialPeriod = initialPeriod
+        _selectedPeriod = State(initialValue: initialPeriod)
+    }
+
+    private var effectiveDarkTheme: Bool {
+        useDarkTheme ?? (colorScheme == .dark)
+    }
+
+    private var renderTriggerKey: String {
+        "\(selectedPeriod.rawValue)|\(effectiveDarkTheme)|\(env.libraryStore.historyRevision)"
     }
 
     var body: some View {
@@ -31,13 +41,19 @@ struct ListeningRecapPosterView: View {
                         }
                         .pickerStyle(.segmented)
 
-                        Picker("海报风格", selection: $useDarkTheme) {
+                        Picker(
+                            "海报风格",
+                            selection: Binding(
+                                get: { effectiveDarkTheme },
+                                set: { useDarkTheme = $0 }
+                            )
+                        ) {
                             Text("雾白玻璃").tag(false)
                             Text("暗夜极光").tag(true)
                         }
                         .pickerStyle(.segmented)
 
-                        if stats.totalPlays > 0 {
+                        if let stats = cachedStats, stats.totalPlays > 0 {
                             if let renderedPoster {
                                 Image(uiImage: renderedPoster)
                                     .resizable()
@@ -48,7 +64,7 @@ struct ListeningRecapPosterView: View {
                                 ListeningRecapPosterCanvas(
                                     stats: stats,
                                     period: selectedPeriod,
-                                    isDark: useDarkTheme
+                                    isDark: effectiveDarkTheme
                                 )
                                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                             }
@@ -70,13 +86,16 @@ struct ListeningRecapPosterView: View {
                                 }
                                 .buttonStyle(TactileScaleButtonStyle())
                             }
-                        } else {
+                        } else if cachedStats != nil {
                             ContentUnavailableView(
                                 "\(selectedPeriod.displayName)暂无播放数据",
                                 systemImage: "sparkles",
                                 description: Text("切换周期或先听几首歌即可生成回顾海报")
                             )
                             .padding(.top, 40)
+                        } else {
+                            ProgressView().tint(AppTheme.accentInk)
+                                .padding(.top, 48)
                         }
                     }
                     .padding(.horizontal, 18)
@@ -90,15 +109,7 @@ struct ListeningRecapPosterView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .onAppear {
-                selectedPeriod = initialPeriod
-                useDarkTheme = (colorScheme == .dark)
-                rerenderPoster()
-            }
-            .onChange(of: selectedPeriod) { _, _ in
-                rerenderPoster()
-            }
-            .onChange(of: useDarkTheme) { _, _ in
+            .task(id: renderTriggerKey) {
                 rerenderPoster()
             }
         }
@@ -106,7 +117,8 @@ struct ListeningRecapPosterView: View {
 
     @MainActor
     private func rerenderPoster() {
-        let current = stats
+        let current = env.libraryStore.computeListeningStats(period: selectedPeriod)
+        cachedStats = current
         guard current.totalPlays > 0 else {
             renderedPoster = nil
             return
@@ -114,7 +126,7 @@ struct ListeningRecapPosterView: View {
         let canvas = ListeningRecapPosterCanvas(
             stats: current,
             period: selectedPeriod,
-            isDark: useDarkTheme
+            isDark: effectiveDarkTheme
         )
         .frame(width: 380)
 

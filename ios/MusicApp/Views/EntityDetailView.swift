@@ -8,13 +8,13 @@ struct EntityDetailView: View {
     let query: MusicEntityQuery
     var showsDoneButton: Bool = false
 
-    @State private var onlineTracks: [Track] = []
+    @State private var rawOnlineTracks: [Track] = []
     @State private var isLoadingOnline = false
-    @State private var didLoadOnline = false
+    @State private var loadedQueryId: String?
+    @State private var searchGeneration: UInt64 = 0
     @State private var onlineError: String?
-    @State private var activeSearchTask: Task<Void, Never>?
 
-    private var libraryTracks: [Track] {
+    private func computeLibraryTracks() -> [Track] {
         EntityDetailAggregator.matchLocalLibrary(
             query: query,
             favorites: env.libraryStore.favorites,
@@ -24,30 +24,34 @@ struct EntityDetailView: View {
         )
     }
 
-    private var combinedTracks: [Track] {
-        libraryTracks + onlineTracks
-    }
-
-    private var heroArtworkURL: URL? {
-        query.artworkURL ?? libraryTracks.first(where: { $0.artworkURL != nil })?.artworkURL
-            ?? onlineTracks.first(where: { $0.artworkURL != nil })?.artworkURL
-    }
-
-    private var relatedAlbums: [MusicEntityQuery] {
-        guard query.kind == .artist else { return [] }
-        return EntityDetailAggregator.extractAlbums(from: combinedTracks, artistName: query.name)
-    }
-
     var body: some View {
+        // Compute library matches once per render pass and dynamically filter online duplicates
+        // so favoriting an online track never duplicates it across both sections.
+        let libraryTracks = computeLibraryTracks()
+        let libraryKeys = Set(libraryTracks.map(Self.trackIdentity))
+        let onlineTracks = rawOnlineTracks.filter { !libraryKeys.contains(Self.trackIdentity($0)) }
+        let combinedTracks = libraryTracks + onlineTracks
+        let heroArtworkURL = query.artworkURL
+            ?? libraryTracks.first(where: { $0.artworkURL != nil })?.artworkURL
+            ?? onlineTracks.first(where: { $0.artworkURL != nil })?.artworkURL
+        let relatedAlbums: [MusicEntityQuery] = query.kind == .artist
+            ? EntityDetailAggregator.extractAlbums(from: combinedTracks, artistName: query.name)
+            : []
+
         ZStack {
             PastelMeshBackground(artworkURL: heroArtworkURL, artworkOpacity: 0.22)
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
-                    heroCard
+                    heroCard(
+                        heroArtworkURL: heroArtworkURL,
+                        libraryCount: libraryTracks.count,
+                        onlineCount: onlineTracks.count,
+                        combinedTracks: combinedTracks
+                    )
 
                     if !relatedAlbums.isEmpty {
-                        relatedAlbumsSection
+                        relatedAlbumsSection(relatedAlbums)
                     }
 
                     if !libraryTracks.isEmpty {
@@ -58,7 +62,7 @@ struct EntityDetailView: View {
                         )
                     }
 
-                    onlineSection
+                    onlineSection(onlineTracks: onlineTracks, libraryKeys: libraryKeys)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 10)
@@ -75,15 +79,20 @@ struct EntityDetailView: View {
             }
         }
         .task(id: query.id) {
-            await loadOnlineTracks()
-        }
-        .onDisappear {
-            activeSearchTask?.cancel()
-            activeSearchTask = nil
+            if loadedQueryId != query.id {
+                rawOnlineTracks = []
+                onlineError = nil
+                await loadOnlineTracks(force: true)
+            }
         }
     }
 
-    private var heroCard: some View {
+    private func heroCard(
+        heroArtworkURL: URL?,
+        libraryCount: Int,
+        onlineCount: Int,
+        combinedTracks: [Track]
+    ) -> some View {
         VStack(spacing: 16) {
             HStack(spacing: 16) {
                 ArtworkView(
@@ -110,7 +119,9 @@ struct EntityDetailView: View {
                         .font(.title3.bold())
                         .foregroundStyle(AppTheme.textPrimary)
                         .lineLimit(2)
-                    if let artist = query.secondaryArtist, query.kind == .album {
+                    if let artist = query.secondaryArtist,
+                       query.kind == .album,
+                       EntityDetailAggregator.isMeaningfulName(artist) {
                         NavigationLink {
                             EntityDetailView(
                                 query: MusicEntityQuery(kind: .artist, name: artist, artworkURL: heroArtworkURL),
@@ -127,7 +138,7 @@ struct EntityDetailView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Text("库内 \(libraryTracks.count) 首 · 全网 \(onlineTracks.count) 首")
+                    Text("库内 \(libraryCount) 首 · 全网 \(onlineCount) 首")
                         .font(.caption)
                         .foregroundStyle(AppTheme.textSecondary)
                 }
@@ -183,7 +194,7 @@ struct EntityDetailView: View {
         .glassCard(cornerRadius: 24)
     }
 
-    private var relatedAlbumsSection: some View {
+    private func relatedAlbumsSection(_ relatedAlbums: [MusicEntityQuery]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             GlassSectionHeader(title: "相关专辑（\(relatedAlbums.count)）")
             ScrollView(.horizontal, showsIndicators: false) {
@@ -229,7 +240,7 @@ struct EntityDetailView: View {
                 }
             )
             VStack(spacing: 0) {
-                ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                ForEach(Array(tracks.enumerated()), id: \.element.entityRowIdentity) { idx, track in
                     trackRow(track: track, in: tracks, index: idx)
                     if idx < tracks.count - 1 {
                         Divider()
@@ -243,7 +254,7 @@ struct EntityDetailView: View {
     }
 
     @ViewBuilder
-    private var onlineSection: some View {
+    private func onlineSection(onlineTracks: [Track], libraryKeys: Set<String>) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             GlassSectionHeader(
                 title: "全网音源聚合",
@@ -266,7 +277,7 @@ struct EntityDetailView: View {
                 .glassCard(cornerRadius: 20)
             } else if !onlineTracks.isEmpty {
                 VStack(spacing: 0) {
-                    ForEach(Array(onlineTracks.enumerated()), id: \.offset) { idx, track in
+                    ForEach(Array(onlineTracks.enumerated()), id: \.element.entityRowIdentity) { idx, track in
                         trackRow(track: track, in: onlineTracks, index: idx)
                         if idx < onlineTracks.count - 1 {
                             Divider()
@@ -326,14 +337,20 @@ struct EntityDetailView: View {
     }
 
     private func loadOnlineTracks(force: Bool = false) async {
-        if didLoadOnline && !force { return }
-        activeSearchTask?.cancel()
+        if loadedQueryId == query.id && !force { return }
+        guard EntityDetailAggregator.isMeaningfulName(query.name) else {
+            loadedQueryId = query.id
+            isLoadingOnline = false
+            onlineError = "该条目名称无效，暂不支持在线检索。"
+            return
+        }
 
         let providers: [any MusicSourceProvider] = env.pluginManager.enabledCatalogProviders()
             .filter { $0.capabilities.contains(.search) }
             + env.remoteLibraryManager.enabledSearchProviders()
         guard !providers.isEmpty else {
-            didLoadOnline = true
+            loadedQueryId = query.id
+            isLoadingOnline = false
             onlineError = "暂未启用在线搜索插件或 OpenSubsonic 曲库。"
             return
         }
@@ -341,43 +358,52 @@ struct EntityDetailView: View {
         let searchTerm = EntityDetailAggregator.onlineSearchQuery(for: query)
         guard !searchTerm.isEmpty else { return }
 
+        searchGeneration &+= 1
+        let generation = searchGeneration
+        let currentQuery = query
         isLoadingOnline = true
         onlineError = nil
 
-        let existingKeys = Set(libraryTracks.map { "\($0.sourceId)::\($0.id)" })
-        let currentQuery = query
-
-        let task = Task {
-            var aggregated: [Track] = []
-            await withTaskGroup(of: [Track].self) { group in
-                for provider in providers.prefix(6) {
-                    group.addTask {
-                        do {
-                            let page = try await provider.search(query: searchTerm, page: 1, type: .music)
-                            return Array(page.tracks.prefix(20))
-                        } catch {
-                            return []
-                        }
-                    }
-                }
-                for await batch in group {
-                    if Task.isCancelled { break }
-                    aggregated.append(contentsOf: batch)
-                }
-            }
-            guard !Task.isCancelled else { return }
-            let filtered = EntityDetailAggregator.filterAndDeduplicateOnlineTracks(
-                aggregated,
-                for: currentQuery,
-                excluding: existingKeys
-            )
-            await MainActor.run {
-                onlineTracks = filtered
+        defer {
+            if searchGeneration == generation {
                 isLoadingOnline = false
-                didLoadOnline = true
             }
         }
-        activeSearchTask = task
-        await task.value
+
+        var aggregated: [Track] = []
+        await withTaskGroup(of: [Track].self) { group in
+            for provider in providers.prefix(6) {
+                group.addTask {
+                    do {
+                        let page = try await provider.search(query: searchTerm, page: 1, type: .music)
+                        return Array(page.tracks.prefix(20))
+                    } catch {
+                        return []
+                    }
+                }
+            }
+            for await batch in group {
+                if Task.isCancelled { break }
+                aggregated.append(contentsOf: batch)
+            }
+        }
+
+        guard !Task.isCancelled, searchGeneration == generation else { return }
+        rawOnlineTracks = EntityDetailAggregator.filterAndDeduplicateOnlineTracks(
+            aggregated,
+            for: currentQuery,
+            excluding: []
+        )
+        loadedQueryId = currentQuery.id
+    }
+
+    private static func trackIdentity(_ track: Track) -> String {
+        "\(track.sourceId)::\(track.id)"
+    }
+}
+
+private extension Track {
+    var entityRowIdentity: String {
+        "\(sourceId)::\(id)"
     }
 }

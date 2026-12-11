@@ -147,6 +147,7 @@ final class AppEnvironment {
             PluginSubscriptionRecord.self,
             FavoriteTrackRecord.self,
             PlayHistoryRecord.self,
+            DailyListenRecord.self,
             UserPlaylistRecord.self,
             PlaybackStateRecord.self,
             DownloadedTrackRecord.self,
@@ -675,13 +676,24 @@ final class AppEnvironment {
         let task = Task { @MainActor in
             await pluginManager.loadAllEnabledPlugins()
             await localLibraryManager.refreshFolders()
+            rehydratePersistedLocalTracks()
             if playerService.queue.isEmpty, let snapshot = libraryStore.loadPlaybackSnapshot() {
                 playerService.restore(snapshot: snapshot)
+                for localTrack in localLibraryManager.allTracks {
+                    playerService.updateTrackMetadata(localTrack)
+                }
             }
             scheduleSpotlightReindex()
             refreshHomeQuickActions(force: true)
         }
         bootstrapTask = task
         await task.value
+    }
+
+    /// Re-resolves persisted local track artwork URLs & metadata after app container UUID changes on iOS updates.
+    private func rehydratePersistedLocalTracks() {
+        for localTrack in localLibraryManager.allTracks {
+            libraryStore.updateTrackMetadata(localTrack)
+        }
     }
 }

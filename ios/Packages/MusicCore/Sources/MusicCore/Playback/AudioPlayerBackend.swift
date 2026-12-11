@@ -420,6 +420,11 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             } else {
                 loadArtwork(url: url, baseInfo: info)
             }
+        } else {
+            artworkTask?.cancel()
+            artworkTask = nil
+            cachedArtworkURL = nil
+            cachedArtwork = nil
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         #endif

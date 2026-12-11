@@ -44,16 +44,17 @@ final class LiveActivityCoordinator {
         }
 
         let trackKey = "\(track.sourceId)::\(track.id)"
-        if cachedArtworkTrackKey != trackKey {
-            cachedArtworkTrackKey = trackKey
+        let artworkCacheKey = "\(trackKey)::\(track.artworkURL?.absoluteString ?? "")"
+        if cachedArtworkTrackKey != artworkCacheKey {
+            cachedArtworkTrackKey = artworkCacheKey
             cachedArtworkFileName = nil
-            fetchArtworkThumbnail(for: track, trackKey: trackKey, player: player)
+            fetchArtworkThumbnail(for: track, trackKey: artworkCacheKey, player: player)
         } else if cachedArtworkFileName == nil,
-                  inFlightArtworkTrackKey != trackKey,
+                  inFlightArtworkTrackKey != artworkCacheKey,
                   track.artworkURL != nil,
                   Date().timeIntervalSince(lastArtworkAttemptAt) >= 15.0 {
             // Retry transient network failure for the active track after cooldown.
-            fetchArtworkThumbnail(for: track, trackKey: trackKey, player: player)
+            fetchArtworkThumbnail(for: track, trackKey: artworkCacheKey, player: player)
         }
 
         let isPlaying = player.status == .playing

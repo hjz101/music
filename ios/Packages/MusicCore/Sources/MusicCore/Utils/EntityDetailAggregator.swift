@@ -89,10 +89,19 @@ public enum EntityDetailAggregator {
             return splitArtistNames(track.artist).contains { $0.lowercased() == target }
         case .album:
             guard let album = track.album?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                  !album.isEmpty else {
+                  !album.isEmpty,
+                  album == target else {
                 return false
             }
-            return album == target
+            if let expectedArtist = query.secondaryArtist,
+               isMeaningfulName(expectedArtist),
+               isMeaningfulName(track.artist) {
+                let expectedLower = expectedArtist.lowercased()
+                let fullLower = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return fullLower == expectedLower
+                    || splitArtistNames(track.artist).contains { $0.lowercased() == expectedLower }
+            }
+            return true
         }
     }
 
@@ -126,14 +135,17 @@ public enum EntityDetailAggregator {
 
         if query.kind == .album, let expectedArtist = query.secondaryArtist, isMeaningfulName(expectedArtist) {
             let expectedLower = expectedArtist.lowercased()
-            matched.sort { lhs, rhs in
-                let lhsMatchesArtist = splitArtistNames(lhs.artist).contains { $0.lowercased() == expectedLower }
-                let rhsMatchesArtist = splitArtistNames(rhs.artist).contains { $0.lowercased() == expectedLower }
-                if lhsMatchesArtist != rhsMatchesArtist {
-                    return lhsMatchesArtist && !rhsMatchesArtist
+            // Stable O(n) partition preserves favorites -> local -> playlists -> history priority order.
+            var artistMatched: [Track] = []
+            var others: [Track] = []
+            for track in matched {
+                if splitArtistNames(track.artist).contains(where: { $0.lowercased() == expectedLower }) {
+                    artistMatched.append(track)
+                } else {
+                    others.append(track)
                 }
-                return false
             }
+            matched = artistMatched + others
         }
 
         return matched
@@ -169,12 +181,14 @@ public enum EntityDetailAggregator {
         return exactMatches + relatedMatches
     }
 
-    /// Extracts distinct albums from a combined track list for an artist's "Related Albums" shelf.
+    /// Extracts distinct albums from tracks belonging to `artistName` for the "Related Albums" shelf.
     public static func extractAlbums(from tracks: [Track], artistName: String) -> [MusicEntityQuery] {
+        let artistQuery = MusicEntityQuery(kind: .artist, name: artistName)
         var seen: Set<String> = []
         var albums: [MusicEntityQuery] = []
         for track in tracks {
-            guard let album = track.album?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard trackMatches(track, query: artistQuery),
+                  let album = track.album?.trimmingCharacters(in: .whitespacesAndNewlines),
                   isMeaningfulName(album) else { continue }
             let key = album.lowercased()
             guard seen.insert(key).inserted else { continue }

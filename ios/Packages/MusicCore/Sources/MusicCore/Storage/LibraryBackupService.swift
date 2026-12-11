@@ -107,11 +107,11 @@ public enum LibraryBackupService {
         pluginManager: PluginManager,
         remoteLibraryManager: RemoteLibraryManager
     ) -> MusicBackupPayload {
-        let sanitizedFavorites = libraryStore.favorites.map { $0.sanitizedForPersistence() }
+        let sanitizedFavorites = libraryStore.favorites.map(sanitizeTrackForBackup)
         let sanitizedPlaylists = libraryStore.playlists.map { record in
             BackupPlaylist(
                 name: record.name,
-                tracks: record.decodedTracks().map { $0.sanitizedForPersistence() }
+                tracks: record.decodedTracks().map(sanitizeTrackForBackup)
             )
         }
         let subscriptionURLs = pluginManager.subscriptions
@@ -248,6 +248,26 @@ public enum LibraryBackupService {
             subscriptionsAdded: subscriptionsAdded,
             remoteSourcesAdded: remoteSourcesAdded,
             pluginSourceURLs: safePluginURLs
+        )
+    }
+
+    /// Strips device-specific sandbox `file://` artwork URLs so backups remain portable across app updates/devices.
+    private static func sanitizeTrackForBackup(_ track: Track) -> Track {
+        let base = track.sanitizedForPersistence()
+        guard let artworkURL = base.artworkURL, artworkURL.isFileURL else {
+            return base
+        }
+        return Track(
+            id: base.id,
+            sourceId: base.sourceId,
+            sourceKind: base.sourceKind,
+            platformCode: base.platformCode,
+            title: base.title,
+            artist: base.artist,
+            album: base.album,
+            artworkURL: nil,
+            duration: base.duration,
+            rawPayload: base.rawPayload
         )
     }
 

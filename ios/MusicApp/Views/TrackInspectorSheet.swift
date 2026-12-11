@@ -1,4 +1,5 @@
 import CryptoKit
+import ImageIO
 import MusicCore
 import Observation
 import PhotosUI
@@ -257,7 +258,8 @@ struct TrackInspectorSheet: View {
                 }
             }
             .task {
-                displayedTrack = env.localMetadataOverrideStore.applyOverride(to: env.localLibraryManager.baseTrack(for: track))
+                let base = await env.localLibraryManager.resolveBaseTrack(for: track)
+                displayedTrack = env.localMetadataOverrideStore.applyOverride(to: base)
                 await loadTechnicalInfo()
             }
             .sheet(isPresented: $showMetadataEditor) {
@@ -327,13 +329,17 @@ struct LocalTrackMetadataEditorSheet: View {
     @State private var titleText: String = ""
     @State private var artistText: String = ""
     @State private var albumText: String = ""
+    @State private var resolvedBaseTrack: Track?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var pickedCoverData: Data?
     @State private var pickedPreviewImage: UIImage?
+    @State private var isLoadingPhoto = false
+    @State private var photoLoadTask: Task<Void, Never>?
     @State private var clearCustomCover = false
     @State private var errorMessage: String?
 
     var body: some View {
+        let currentBase = resolvedBaseTrack ?? env.localLibraryManager.baseTrack(for: track)
         NavigationStack {
             ZStack {
                 PastelMeshBackground(artworkURL: track.artworkURL, artworkOpacity: 0.16)
@@ -341,25 +347,31 @@ struct LocalTrackMetadataEditorSheet: View {
                 Form {
                     Section("封面图片（仅本地覆盖，不修改原音频文件）") {
                         HStack(spacing: 14) {
-                            Group {
-                                if let pickedPreviewImage {
-                                    Image(uiImage: pickedPreviewImage)
-                                        .resizable()
-                                        .scaledToFill()
-                                } else if clearCustomCover {
-                                    ArtworkView(
-                                        url: env.localLibraryManager.baseTrack(for: track).artworkURL,
-                                        seed: "\(titleText)-\(artistText)",
-                                        cornerRadius: 14,
-                                        iconSize: 26
-                                    )
-                                } else {
-                                    ArtworkView(
-                                        url: track.artworkURL,
-                                        seed: "\(titleText)-\(artistText)",
-                                        cornerRadius: 14,
-                                        iconSize: 26
-                                    )
+                            ZStack {
+                                Group {
+                                    if let pickedPreviewImage {
+                                        Image(uiImage: pickedPreviewImage)
+                                            .resizable()
+                                            .scaledToFill()
+                                    } else if clearCustomCover {
+                                        ArtworkView(
+                                            url: currentBase.artworkURL,
+                                            seed: "\(titleText)-\(artistText)",
+                                            cornerRadius: 14,
+                                            iconSize: 26
+                                        )
+                                    } else {
+                                        ArtworkView(
+                                            url: track.artworkURL,
+                                            seed: "\(titleText)-\(artistText)",
+                                            cornerRadius: 14,
+                                            iconSize: 26
+                                        )
+                                    }
+                                }
+                                if isLoadingPhoto {
+                                    Color.black.opacity(0.35)
+                                    ProgressView().tint(.white)
                                 }
                             }
                             .frame(width: 72, height: 72)
@@ -367,15 +379,21 @@ struct LocalTrackMetadataEditorSheet: View {
 
                             VStack(alignment: .leading, spacing: 8) {
                                 PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                                    Label("从相册选择封面", systemImage: "photo.on.rectangle")
+                                    Label(isLoadingPhoto ? "正在处理封面..." : "从相册选择封面", systemImage: "photo.on.rectangle")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(AppTheme.accentPrimary)
                                 }
+                                .disabled(isLoadingPhoto)
                                 if pickedPreviewImage != nil || env.localMetadataOverrideStore.override(for: track)?.artworkFileName != nil {
                                     Button("移除自定义封面", role: .destructive) {
+                                        photoLoadTask?.cancel()
+                                        photoLoadTask = nil
+                                        isLoadingPhoto = false
+                                        selectedPhotoItem = nil
                                         pickedPreviewImage = nil
                                         pickedCoverData = nil
                                         clearCustomCover = true
+                                        errorMessage = nil
                                     }
                                     .font(.caption)
                                 }
@@ -390,7 +408,7 @@ struct LocalTrackMetadataEditorSheet: View {
                             .listRowBackground(AppTheme.surfaceRow)
                         TextField("歌手", text: $artistText)
                             .listRowBackground(AppTheme.surfaceRow)
-                        TextField("专辑（可选）", text: $albumText)
+                        TextField("专辑（留空可清除原专辑标签）", text: $albumText)
                             .listRowBackground(AppTheme.surfaceRow)
                     }
 
@@ -425,27 +443,49 @@ struct LocalTrackMetadataEditorSheet: View {
                         saveChanges()
                     }
                     .fontWeight(.semibold)
-                    .disabled(titleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isLoadingPhoto || titleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .onAppear {
-                let current = env.localMetadataOverrideStore.applyOverride(to: env.localLibraryManager.baseTrack(for: track))
+            .task {
+                let base = await env.localLibraryManager.resolveBaseTrack(for: track)
+                resolvedBaseTrack = base
+                let current = env.localMetadataOverrideStore.applyOverride(to: base)
                 titleText = current.title
                 artistText = current.artist
                 albumText = current.album ?? ""
             }
+            .onDisappear {
+                photoLoadTask?.cancel()
+                photoLoadTask = nil
+            }
             .onChange(of: selectedPhotoItem) { _, newItem in
-                guard let newItem else { return }
-                Task {
-                    if let raw = try? await newItem.loadTransferable(type: Data.self),
-                       let prepared = Self.downscaledJPEG(from: raw, maxDimension: 600) {
-                        await MainActor.run {
+                photoLoadTask?.cancel()
+                guard let newItem else {
+                    isLoadingPhoto = false
+                    return
+                }
+                isLoadingPhoto = true
+                errorMessage = nil
+                photoLoadTask = Task {
+                    let raw = try? await newItem.loadTransferable(type: Data.self)
+                    guard !Task.isCancelled else { return }
+                    let prepared: (image: UIImage, data: Data)?
+                    if let raw {
+                        prepared = await Task.detached(priority: .userInitiated) {
+                            Self.downscaledJPEGOffMain(from: raw, maxDimension: 600)
+                        }.value
+                    } else {
+                        prepared = nil
+                    }
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        isLoadingPhoto = false
+                        if let prepared {
                             pickedCoverData = prepared.data
                             pickedPreviewImage = prepared.image
                             clearCustomCover = false
-                        }
-                    } else {
-                        await MainActor.run {
+                            errorMessage = nil
+                        } else {
                             errorMessage = "无法读取所选图片，请尝试其他照片。"
                         }
                     }
@@ -455,16 +495,21 @@ struct LocalTrackMetadataEditorSheet: View {
     }
 
     private func saveChanges() {
-        let base = env.localLibraryManager.baseTrack(for: track)
+        let base = resolvedBaseTrack ?? env.localLibraryManager.baseTrack(for: track)
         let cleanTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanArtist = artistText.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAlbum = albumText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseAlbum = base.album?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        // Passing "" for album explicitly clears an existing embedded album tag; nil leaves unmodified.
+        let albumOverride: String? = (cleanAlbum == baseAlbum) ? nil : cleanAlbum
+        let artistOverride: String? = (cleanArtist == base.artist) ? nil : (cleanArtist.isEmpty ? "未知歌手" : cleanArtist)
 
         do {
             _ = try env.localMetadataOverrideStore.saveOverride(
                 title: cleanTitle == base.title ? nil : cleanTitle,
-                artist: cleanArtist == base.artist ? nil : (cleanArtist.isEmpty ? nil : cleanArtist),
-                album: cleanAlbum == (base.album ?? "") ? nil : (cleanAlbum.isEmpty ? nil : cleanAlbum),
+                artist: artistOverride,
+                album: albumOverride,
                 artworkJPEGData: pickedCoverData,
                 clearCustomArtwork: clearCustomCover,
                 for: base
@@ -481,7 +526,7 @@ struct LocalTrackMetadataEditorSheet: View {
     }
 
     private func restoreDefaults() {
-        let base = env.localLibraryManager.baseTrack(for: track)
+        let base = resolvedBaseTrack ?? env.localLibraryManager.baseTrack(for: track)
         env.localMetadataOverrideStore.removeOverride(for: base)
         env.localLibraryManager.reapplyMetadataOverrides()
         env.playerService.updateTrackMetadata(base)
@@ -490,23 +535,23 @@ struct LocalTrackMetadataEditorSheet: View {
         dismiss()
     }
 
-    private static func downscaledJPEG(from data: Data, maxDimension: CGFloat) -> (image: UIImage, data: Data)? {
-        guard let image = UIImage(data: data) else { return nil }
-        let size = image.size
-        let maxSide = max(size.width, size.height)
-        let scaled: UIImage
-        if maxSide > maxDimension && maxSide > 0 {
-            let ratio = maxDimension / maxSide
-            let target = CGSize(width: floor(size.width * ratio), height: floor(size.height * ratio))
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            scaled = UIGraphicsImageRenderer(size: target, format: format).image { _ in
-                image.draw(in: CGRect(origin: .zero, size: target))
-            }
-        } else {
-            scaled = image
+    /// Downscales arbitrary high-resolution photos off the MainActor via ImageIO thumbnailing without decoding full bitmaps into RAM.
+    private nonisolated static func downscaledJPEGOffMain(from data: Data, maxDimension: Int) -> (image: UIImage, data: Data)? {
+        let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary) else {
+            return nil
         }
-        guard let jpeg = scaled.jpegData(compressionQuality: 0.84) else { return nil }
-        return (scaled, jpeg)
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: false,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(120, maxDimension)
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
+            return nil
+        }
+        let uiImage = UIImage(cgImage: cgImage)
+        guard let jpeg = uiImage.jpegData(compressionQuality: 0.84) else { return nil }
+        return (uiImage, jpeg)
     }
 }

@@ -173,6 +173,10 @@ public final class LibraryStore {
         modelContext.container.schema.entities.contains { $0.name == "PlayHistoryRecord" }
     }
 
+    private var hasDailyListenEntity: Bool {
+        modelContext.container.schema.entities.contains { $0.name == "DailyListenRecord" }
+    }
+
     public func reload() {
         let favDescriptor = FetchDescriptor<FavoriteTrackRecord>(
             sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
@@ -227,6 +231,7 @@ public final class LibraryStore {
             changed = true
         }
 
+        var historyUpdated = false
         if hasPlayHistoryEntity {
             let histDesc = FetchDescriptor<PlayHistoryRecord>(
                 predicate: #Predicate { $0.trackKey == key }
@@ -236,6 +241,20 @@ public final class LibraryStore {
                     rec.trackJSON = encodedSingle
                 }
                 changed = true
+                historyUpdated = true
+            }
+        }
+
+        if hasDailyListenEntity {
+            let dailyDesc = FetchDescriptor<DailyListenRecord>(
+                predicate: #Predicate { $0.trackKey == key }
+            )
+            if let dailyRecords = try? modelContext.fetch(dailyDesc), !dailyRecords.isEmpty {
+                for rec in dailyRecords {
+                    rec.trackJSON = encodedSingle
+                }
+                changed = true
+                historyUpdated = true
             }
         }
 
@@ -258,6 +277,9 @@ public final class LibraryStore {
 
         if changed {
             try? modelContext.save()
+            if historyUpdated {
+                historyRevision &+= 1
+            }
             reload()
         }
     }
@@ -511,6 +533,31 @@ public final class LibraryStore {
                 modelContext.delete(overflow)
             }
         }
+
+        if hasDailyListenEntity {
+            let (dayStart, dayKey) = Self.utcDayBucket(for: date)
+            let bKey = "\(dayKey)|\(key)"
+            let dailyDesc = FetchDescriptor<DailyListenRecord>(
+                predicate: #Predicate { $0.bucketKey == bKey }
+            )
+            if let existing = (try? modelContext.fetch(dailyDesc))?.first {
+                existing.trackJSON = data
+                existing.playCount += 1
+            } else {
+                modelContext.insert(
+                    DailyListenRecord(
+                        bucketKey: bKey,
+                        dayStart: dayStart,
+                        trackKey: key,
+                        trackJSON: data,
+                        playCount: 1,
+                        listenSeconds: 0
+                    )
+                )
+            }
+            pruneOldDailyListenRecords(relativeTo: date)
+        }
+
         try? modelContext.save()
         historyRevision &+= 1
         reload()
@@ -522,8 +569,23 @@ public final class LibraryStore {
         let descriptor = FetchDescriptor<PlayHistoryRecord>(
             predicate: #Predicate { $0.trackKey == key }
         )
+        var didDelete = false
         if let existing = (try? modelContext.fetch(descriptor))?.first {
             modelContext.delete(existing)
+            didDelete = true
+        }
+        if hasDailyListenEntity {
+            let dailyDesc = FetchDescriptor<DailyListenRecord>(
+                predicate: #Predicate { $0.trackKey == key }
+            )
+            if let dailyRows = try? modelContext.fetch(dailyDesc), !dailyRows.isEmpty {
+                for row in dailyRows {
+                    modelContext.delete(row)
+                }
+                didDelete = true
+            }
+        }
+        if didDelete {
             try? modelContext.save()
             historyRevision &+= 1
             reload()
@@ -537,21 +599,57 @@ public final class LibraryStore {
             for item in all {
                 modelContext.delete(item)
             }
-            try? modelContext.save()
-            historyRevision &+= 1
-            reload()
         }
+        if hasDailyListenEntity {
+            let dailyDesc = FetchDescriptor<DailyListenRecord>()
+            if let dailyAll = try? modelContext.fetch(dailyDesc) {
+                for row in dailyAll {
+                    modelContext.delete(row)
+                }
+            }
+        }
+        try? modelContext.save()
+        historyRevision &+= 1
+        reload()
     }
 
-    public func recordListenDuration(_ seconds: TimeInterval, for track: Track) {
+    public func recordListenDuration(_ seconds: TimeInterval, for track: Track, at date: Date = Date()) {
         guard hasPlayHistoryEntity, seconds.isFinite, seconds > 0 else { return }
         let key = Self.trackKey(track)
         let descriptor = FetchDescriptor<PlayHistoryRecord>(
             predicate: #Predicate { $0.trackKey == key }
         )
+        var didSave = false
         if let existing = (try? modelContext.fetch(descriptor))?.first {
             existing.totalListenSeconds += seconds
+            didSave = true
+        }
+        if hasDailyListenEntity {
+            let (dayStart, dayKey) = Self.utcDayBucket(for: date)
+            let bKey = "\(dayKey)|\(key)"
+            let dailyDesc = FetchDescriptor<DailyListenRecord>(
+                predicate: #Predicate { $0.bucketKey == bKey }
+            )
+            if let existing = (try? modelContext.fetch(dailyDesc))?.first {
+                existing.listenSeconds += seconds
+                didSave = true
+            } else if let data = try? JSONEncoder().encode(track.sanitizedForPersistence()) {
+                modelContext.insert(
+                    DailyListenRecord(
+                        bucketKey: bKey,
+                        dayStart: dayStart,
+                        trackKey: key,
+                        trackJSON: data,
+                        playCount: 0,
+                        listenSeconds: seconds
+                    )
+                )
+                didSave = true
+            }
+        }
+        if didSave {
             try? modelContext.save()
+            historyRevision &+= 1
         }
     }
 
@@ -569,6 +667,19 @@ public final class LibraryStore {
                 sourceCounts: [:]
             )
         }
+
+        // For rolling 7d / 30d windows, aggregate strictly from dated DailyListenRecord buckets
+        // so historical plays prior to the window never inflate period totals or rankings.
+        if period != .allTime, hasDailyListenEntity, let cutoff = period.cutoffDate(from: now) {
+            let cutoffDayStart = Self.utcDayBucket(for: cutoff).dayStart
+            let endDayStart = Self.utcDayBucket(for: now).dayStart
+            let dailyDesc = FetchDescriptor<DailyListenRecord>()
+            let dailyRows = ((try? modelContext.fetch(dailyDesc)) ?? []).filter {
+                $0.dayStart >= cutoffDayStart && $0.dayStart <= endDayStart
+            }
+            return Self.aggregateDailyListenRecords(dailyRows)
+        }
+
         let descriptor = FetchDescriptor<PlayHistoryRecord>(
             sortBy: [SortDescriptor(\.playCount, order: .reverse), SortDescriptor(\.playedAt, order: .reverse)]
         )
@@ -619,6 +730,111 @@ public final class LibraryStore {
         return ListeningStats(
             totalPlays: totalPlays,
             uniqueTrackCount: records.count,
+            totalListenSeconds: totalSeconds,
+            topTracks: topTracks,
+            topArtists: Array(topArtists),
+            sourceCounts: sourceCounts
+        )
+    }
+
+    private func pruneOldDailyListenRecords(relativeTo now: Date) {
+        let retentionCutoff = Self.utcDayBucket(for: now.addingTimeInterval(-365 * 24 * 3600)).dayStart
+        let desc = FetchDescriptor<DailyListenRecord>()
+        guard let all = try? modelContext.fetch(desc) else { return }
+        for row in all where row.dayStart < retentionCutoff {
+            modelContext.delete(row)
+        }
+    }
+
+    private static func utcDayBucket(for date: Date) -> (dayStart: Date, dayKey: String) {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let comps = cal.dateComponents([.year, .month, .day], from: date)
+        let start = cal.date(from: comps) ?? date
+        let y = comps.year ?? 1970
+        let m = comps.month ?? 1
+        let d = comps.day ?? 1
+        return (start, String(format: "%04d-%02d-%02d", y, m, d))
+    }
+
+    private static func aggregateDailyListenRecords(_ rows: [DailyListenRecord]) -> ListeningStats {
+        struct TrackAgg {
+            var track: Track
+            var plays: Int
+            var seconds: TimeInterval
+            var latestDay: Date
+        }
+        var byTrack: [String: TrackAgg] = [:]
+        for row in rows {
+            guard let track = row.decodedTrack() else { continue }
+            let rowSeconds = row.listenSeconds > 0
+                ? row.listenSeconds
+                : TimeInterval(row.playCount) * (track.duration ?? 0)
+            if var existing = byTrack[row.trackKey] {
+                if row.dayStart >= existing.latestDay {
+                    existing.track = track
+                    existing.latestDay = row.dayStart
+                }
+                existing.plays += row.playCount
+                existing.seconds += rowSeconds
+                byTrack[row.trackKey] = existing
+            } else {
+                byTrack[row.trackKey] = TrackAgg(
+                    track: track,
+                    plays: row.playCount,
+                    seconds: rowSeconds,
+                    latestDay: row.dayStart
+                )
+            }
+        }
+
+        let sortedTracks = byTrack
+            .filter { $0.value.plays > 0 || $0.value.seconds > 0 }
+            .sorted { lhs, rhs in
+                if lhs.value.plays != rhs.value.plays { return lhs.value.plays > rhs.value.plays }
+                if lhs.value.seconds != rhs.value.seconds { return lhs.value.seconds > rhs.value.seconds }
+                return lhs.value.latestDay > rhs.value.latestDay
+            }
+
+        var totalPlays = 0
+        var totalSeconds: TimeInterval = 0
+        var artistBuckets: [String: (plays: Int, seconds: TimeInterval)] = [:]
+        var sourceCounts: [SourceKind: Int] = [:]
+        var topTracks: [TopTrackStat] = []
+
+        for (key, agg) in sortedTracks {
+            totalPlays += agg.plays
+            totalSeconds += agg.seconds
+            sourceCounts[agg.track.sourceKind, default: 0] += agg.plays
+
+            let artistName = agg.track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            let artistKey = artistName.isEmpty ? "未知歌手" : artistName
+            let prev = artistBuckets[artistKey] ?? (0, 0)
+            artistBuckets[artistKey] = (prev.plays + agg.plays, prev.seconds + agg.seconds)
+
+            if topTracks.count < 10 {
+                topTracks.append(
+                    TopTrackStat(
+                        id: key,
+                        track: agg.track,
+                        playCount: agg.plays,
+                        listenSeconds: agg.seconds
+                    )
+                )
+            }
+        }
+
+        let topArtists = artistBuckets
+            .map { TopArtistStat(artist: $0.key, playCount: $0.value.plays, listenSeconds: $0.value.seconds) }
+            .sorted { lhs, rhs in
+                if lhs.playCount != rhs.playCount { return lhs.playCount > rhs.playCount }
+                return lhs.listenSeconds > rhs.listenSeconds
+            }
+            .prefix(6)
+
+        return ListeningStats(
+            totalPlays: totalPlays,
+            uniqueTrackCount: sortedTracks.count,
             totalListenSeconds: totalSeconds,
             topTracks: topTracks,
             topArtists: Array(topArtists),

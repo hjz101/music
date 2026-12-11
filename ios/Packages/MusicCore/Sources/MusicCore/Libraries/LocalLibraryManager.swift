@@ -237,6 +237,30 @@ public final class LocalLibraryManager {
         return track
     }
 
+    /// Resolves unmodified base metadata, reading embedded audio tags transiently for unindexed folder tracks.
+    public func resolveBaseTrack(for track: Track) async -> Track {
+        if track.sourceId == "local.single", let record = trackRecordsById[track.id] {
+            return makeBaseSingleTrack(from: record)
+        }
+        if let folderId = track.rawPayload?["folderId"]?.stringValue {
+            if let cached = baseFolderTracksById[folderId]?.first(where: { $0.id == track.id }) {
+                return cached
+            }
+            if let relPath = track.rawPayload?["relativePath"]?.stringValue,
+               let metadata: LocalAudioMetadata = try? await withTransientLocalURL(for: track, { url in
+                   await self.readMetadataSafely(from: url)
+               }) {
+                let rebuilt = makeFolderTrack(folderId: folderId, relativePath: relPath, metadata: metadata)
+                var list = baseFolderTracksById[folderId] ?? []
+                list.removeAll { $0.id == rebuilt.id }
+                list.append(rebuilt)
+                baseFolderTracksById[folderId] = list
+                return rebuilt
+            }
+        }
+        return track
+    }
+
     public func importFile(url: URL) async throws -> Track {
         let ext = url.pathExtension.lowercased()
         guard Self.supportedExtensions.contains(ext) else {
@@ -342,6 +366,10 @@ public final class LocalLibraryManager {
             folder.lastScannedAt = Date()
             baseFolderTracksById[folder.folderId] = scanned
             folderTracksById[folder.folderId] = scanned.map { applyMetadataOverride($0) }
+            metadataOverrideStore?.pruneOverrides(
+                forSourceId: "local.folder.\(folder.folderId)",
+                keepingTrackIds: Set(scanned.map(\.id))
+            )
         }
         try? modelContext.save()
         onTracksChanged?()
@@ -390,14 +418,19 @@ public final class LocalLibraryManager {
                 directories.append(.directory(id: "\(folderId)::\(relPath)", name: child.lastPathComponent, path: relPath))
             } else if Self.supportedExtensions.contains(child.pathExtension.lowercased()) {
                 let metadata = await readMetadataSafely(from: child)
-                let track = applyMetadataOverride(
-                    makeFolderTrack(
-                        folderId: folderId,
-                        relativePath: relPath,
-                        metadata: metadata
-                    )
+                let base = makeFolderTrack(
+                    folderId: folderId,
+                    relativePath: relPath,
+                    metadata: metadata
                 )
-                tracks.append(.track(track))
+                var existingBase = baseFolderTracksById[folderId] ?? []
+                if let idx = existingBase.firstIndex(where: { $0.id == base.id }) {
+                    existingBase[idx] = base
+                } else {
+                    existingBase.append(base)
+                }
+                baseFolderTracksById[folderId] = existingBase
+                tracks.append(.track(applyMetadataOverride(base)))
             }
         }
 
@@ -516,12 +549,9 @@ public final class LocalLibraryManager {
 
     public func removeFolder(id: String) throws {
         guard let folder = folders.first(where: { $0.folderId == id }) else { return }
-        let existingFolderTracks = baseFolderTracksById[id] ?? folderTracksById[id] ?? []
         modelContext.delete(folder)
         try modelContext.save()
-        for track in existingFolderTracks {
-            metadataOverrideStore?.removeOverride(for: track)
-        }
+        metadataOverrideStore?.removeOverrides(forSourceId: "local.folder.\(id)")
         baseFolderTracksById.removeValue(forKey: id)
         folderTracksById.removeValue(forKey: id)
         reloadRecords()
@@ -553,9 +583,11 @@ public final class LocalLibraryManager {
         var removedDuplicates = 0
         var refreshedBookmarks = false
         var artworkToClean: [String] = []
+        var removedTracksForOverrideCleanup: [Track] = []
 
         for record in records {
             guard var resolved = try? Self.resolveBookmark(record.bookmarkData) else {
+                removedTracksForOverrideCleanup.append(makeBaseSingleTrack(from: record))
                 modelContext.delete(record)
                 if let art = record.artworkFileName { artworkToClean.append(art) }
                 removedMissing += 1
@@ -569,6 +601,7 @@ public final class LocalLibraryManager {
             let isEvictedICloud = ubiquitousChecker.isEvictedICloudItem(url: resolved.url)
             let existsLocally = FileManager.default.fileExists(atPath: resolved.url.path)
             if !promisedReachable && !isEvictedICloud && !existsLocally {
+                removedTracksForOverrideCleanup.append(makeBaseSingleTrack(from: record))
                 modelContext.delete(record)
                 if let art = record.artworkFileName { artworkToClean.append(art) }
                 removedMissing += 1
@@ -582,6 +615,7 @@ public final class LocalLibraryManager {
 
             let canonicalPath = resolved.url.standardizedFileURL.resolvingSymlinksInPath().path
             if !seenPaths.insert(canonicalPath).inserted {
+                removedTracksForOverrideCleanup.append(makeBaseSingleTrack(from: record))
                 modelContext.delete(record)
                 if let art = record.artworkFileName { artworkToClean.append(art) }
                 removedDuplicates += 1
@@ -592,6 +626,9 @@ public final class LocalLibraryManager {
             if (try? modelContext.save()) != nil {
                 for art in artworkToClean {
                     try? FileManager.default.removeItem(at: artworkDirectory.appendingPathComponent(art))
+                }
+                for removedTrack in removedTracksForOverrideCleanup {
+                    metadataOverrideStore?.removeOverride(for: removedTrack)
                 }
                 reloadRecords()
             } else {

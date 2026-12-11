@@ -128,6 +128,36 @@ public final class PlayHistoryRecord {
 }
 
 @Model
+public final class DailyListenRecord {
+    @Attribute(.unique) public var bucketKey: String
+    public var dayStart: Date
+    public var trackKey: String
+    public var trackJSON: Data
+    public var playCount: Int
+    public var listenSeconds: TimeInterval
+
+    public init(
+        bucketKey: String,
+        dayStart: Date,
+        trackKey: String,
+        trackJSON: Data,
+        playCount: Int = 1,
+        listenSeconds: TimeInterval = 0
+    ) {
+        self.bucketKey = bucketKey
+        self.dayStart = dayStart
+        self.trackKey = trackKey
+        self.trackJSON = trackJSON
+        self.playCount = playCount
+        self.listenSeconds = listenSeconds
+    }
+
+    public func decodedTrack() -> Track? {
+        try? JSONDecoder().decode(Track.self, from: trackJSON)
+    }
+}
+
+@Model
 public final class UserPlaylistRecord {
     @Attribute(.unique) public var playlistId: String
     public var name: String
