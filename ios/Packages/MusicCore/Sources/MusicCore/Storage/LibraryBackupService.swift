@@ -161,12 +161,7 @@ public enum LibraryBackupService {
         return try encoder.encode(payload)
     }
 
-    public static func importJSON(
-        _ data: Data,
-        libraryStore: LibraryStore,
-        pluginManager: PluginManager,
-        remoteLibraryManager: RemoteLibraryManager
-    ) throws -> BackupImportSummary {
+    public static func inspectJSON(_ data: Data) throws -> MusicBackupPayload {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let payload: MusicBackupPayload
@@ -179,6 +174,16 @@ public enum LibraryBackupService {
         guard payload.schemaVersion == MusicBackupPayload.currentSchemaVersion else {
             throw BackupError.unsupportedSchemaVersion(payload.schemaVersion)
         }
+        return payload
+    }
+
+    public static func importJSON(
+        _ data: Data,
+        libraryStore: LibraryStore,
+        pluginManager: PluginManager,
+        remoteLibraryManager: RemoteLibraryManager
+    ) throws -> BackupImportSummary {
+        let payload = try inspectJSON(data)
 
         var favoritesAdded = 0
         for track in payload.favorites.reversed() {

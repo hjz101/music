@@ -22,9 +22,11 @@ public struct WebDAVEntry: Equatable, Sendable {
     }
 }
 
-public enum WebDAVError: Error, LocalizedError, Sendable {
+public enum WebDAVError: Error, LocalizedError, Equatable, Sendable {
     case invalidURL
     case invalidPath
+    case notFound
+    case fileTooLarge(maxBytes: Int)
     case xmlParseFailed(String)
     case httpError(statusCode: Int, detail: String)
 
@@ -34,6 +36,11 @@ public enum WebDAVError: Error, LocalizedError, Sendable {
             return "WebDAV 地址无效（仅支持不含账密前缀的 http/https 地址）"
         case .invalidPath:
             return "WebDAV 路径无效或越界"
+        case .notFound:
+            return "云端尚未存在备份文件，请先上传备份"
+        case .fileTooLarge(let maxBytes):
+            let mb = max(1, maxBytes / (1024 * 1024))
+            return "远端备份文件超过上限（最大 \(mb) MB）"
         case .xmlParseFailed(let msg):
             return "WebDAV 目录解析失败：\(LogRedactor.redact(msg))"
         case .httpError(let statusCode, let detail):
@@ -425,6 +432,148 @@ public final class WebDAVProvider: MusicSourceProvider, @unchecked Sendable {
             isLocalFile: false,
             resolverId: "webdav.\(config.id)"
         )
+    }
+
+    // MARK: - File Transfer (Backup Sync)
+
+    public static let maxBackupDownloadBytes = 10 * 1024 * 1024
+
+    public func resolveRelativePath(_ relativePath: String) throws -> (URL, String) {
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw WebDAVError.invalidPath
+        }
+        let singleDecoded = trimmed.removingPercentEncoding ?? trimmed
+        for form in [trimmed, singleDecoded] {
+            if form.contains("\\") {
+                throw WebDAVError.invalidPath
+            }
+            let segments = form.split(separator: "/").map(String.init)
+            if segments.isEmpty || segments.contains("..") || segments.contains(".") {
+                throw WebDAVError.invalidPath
+            }
+        }
+        let cleaned = trimmed.split(separator: "/", omittingEmptySubsequences: true).joined(separator: "/")
+        guard !cleaned.isEmpty else {
+            throw WebDAVError.invalidPath
+        }
+        let base = effectiveBasePath()
+        let combined = base == "/" ? "/\(cleaned)" : "\(base)/\(cleaned)"
+        return try validatedURL(forPath: combined)
+    }
+
+    public func ensureDirectory(relativePath: String) async throws {
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let components = trimmed.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !components.isEmpty else { return }
+
+        var accumulated: [String] = []
+        for component in components {
+            accumulated.append(component)
+            let partial = accumulated.joined(separator: "/")
+            let (dirURL, _) = try resolveRelativePath(partial)
+            var headers: [String: String] = [:]
+            if let auth = basicAuthHeader() {
+                headers["Authorization"] = auth
+            }
+            let response = try await httpClient.send(
+                HTTPBridgeRequest(
+                    url: dirURL,
+                    method: "MKCOL",
+                    headers: headers,
+                    body: nil,
+                    timeoutSeconds: 15
+                )
+            )
+            // 200/201/204 created; 301/405 already exists on standard WebDAV servers (Nextcloud, Alist, Synology, Nginx).
+            let acceptable: Set<Int> = [200, 201, 204, 301, 405]
+            guard acceptable.contains(response.statusCode) else {
+                throw WebDAVError.httpError(
+                    statusCode: response.statusCode,
+                    detail: String(response.body.prefix(200))
+                )
+            }
+        }
+    }
+
+    @discardableResult
+    public func uploadFile(
+        relativePath: String,
+        data: Data,
+        contentType: String = "application/json; charset=utf-8"
+    ) async throws -> String {
+        let (fileURL, normalizedPath) = try resolveRelativePath(relativePath)
+        let components = relativePath
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+        if components.count > 1 {
+            let parentRel = components.dropLast().joined(separator: "/")
+            try await ensureDirectory(relativePath: parentRel)
+        }
+
+        var headers: [String: String] = [
+            "Content-Type": contentType
+        ]
+        if let auth = basicAuthHeader() {
+            headers["Authorization"] = auth
+        }
+        let response = try await httpClient.send(
+            HTTPBridgeRequest(
+                url: fileURL,
+                method: "PUT",
+                headers: headers,
+                body: data,
+                timeoutSeconds: 25
+            )
+        )
+        guard (200..<300).contains(response.statusCode) else {
+            throw WebDAVError.httpError(
+                statusCode: response.statusCode,
+                detail: String(response.body.prefix(200))
+            )
+        }
+        return normalizedPath
+    }
+
+    public func downloadFile(
+        relativePath: String,
+        maxBytes: Int = WebDAVProvider.maxBackupDownloadBytes
+    ) async throws -> Data {
+        let effectiveMax = max(1, maxBytes)
+        let (fileURL, _) = try resolveRelativePath(relativePath)
+        var headers: [String: String] = [:]
+        if let auth = basicAuthHeader() {
+            headers["Authorization"] = auth
+        }
+        let response = try await httpClient.send(
+            HTTPBridgeRequest(
+                url: fileURL,
+                method: "GET",
+                headers: headers,
+                body: nil,
+                timeoutSeconds: 25
+            )
+        )
+        if response.statusCode == 404 {
+            throw WebDAVError.notFound
+        }
+        guard (200..<300).contains(response.statusCode) else {
+            throw WebDAVError.httpError(
+                statusCode: response.statusCode,
+                detail: String(response.body.prefix(200))
+            )
+        }
+        if let lengthStr = response.headers.first(where: { $0.key.lowercased() == "content-length" })?.value,
+           let declaredLength = Int(lengthStr.trimmingCharacters(in: .whitespacesAndNewlines)),
+           declaredLength > effectiveMax {
+            throw WebDAVError.fileTooLarge(maxBytes: effectiveMax)
+        }
+        let data = Data(response.body.utf8)
+        guard data.count <= effectiveMax else {
+            throw WebDAVError.fileTooLarge(maxBytes: effectiveMax)
+        }
+        return data
     }
 
     // MARK: - Helpers

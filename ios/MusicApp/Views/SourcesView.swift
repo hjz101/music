@@ -22,6 +22,11 @@ struct SourcesView: View {
     @State private var exportedBackupURL: URL?
     @State private var passwordUpdateTarget: RemoteSourceRecord?
     @State private var updatedRemotePassword = ""
+    @State private var selectedWebDAVSourceId: String?
+    @State private var isSyncingWebDAV = false
+    @State private var pendingWebDAVRestoreData: Data?
+    @State private var pendingWebDAVRestorePreview: WebDAVBackupPreview?
+    @State private var lastWebDAVSync: WebDAVBackupSyncRecord?
 
     private var catalogPlugins: [InstalledPluginRecord] {
         env.pluginManager.installedPlugins.filter { $0.protocolKind == .musicFree }
@@ -262,6 +267,39 @@ struct SourcesView: View {
             .onAppear {
                 cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
                 cacheCapMB = max(500, Int(env.streamCacheManager.maxBytes / (1024 * 1024)))
+                lastWebDAVSync = WebDAVBackupSyncService.loadLastSyncRecord()
+                if selectedWebDAVSourceId == nil {
+                    if let savedId = lastWebDAVSync?.sourceId,
+                       env.remoteLibraryManager.webDAVSources.contains(where: { $0.sourceId == savedId }) {
+                        selectedWebDAVSourceId = savedId
+                    } else {
+                        selectedWebDAVSourceId = env.remoteLibraryManager.webDAVSources.first?.sourceId
+                    }
+                }
+            }
+            .alert(
+                "从 WebDAV 恢复备份",
+                isPresented: Binding(
+                    get: { pendingWebDAVRestorePreview != nil },
+                    set: {
+                        if !$0 {
+                            pendingWebDAVRestorePreview = nil
+                            pendingWebDAVRestoreData = nil
+                        }
+                    }
+                )
+            ) {
+                Button("取消", role: .cancel) {
+                    pendingWebDAVRestorePreview = nil
+                    pendingWebDAVRestoreData = nil
+                }
+                Button("确认合并恢复") {
+                    confirmWebDAVRestore()
+                }
+            } message: {
+                if let preview = pendingWebDAVRestorePreview {
+                    Text(webDAVPreviewMessage(preview))
+                }
             }
         }
     }
@@ -933,9 +971,126 @@ struct SourcesView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                Divider().overlay(AppTheme.surfaceSubtle)
+
+                webDAVCloudSyncRow
             }
             .padding(14)
             .glassCard(cornerRadius: 20)
+        }
+    }
+
+    private var activeWebDAVSource: RemoteSourceRecord? {
+        let sources = env.remoteLibraryManager.webDAVSources
+        if let id = selectedWebDAVSourceId, let matched = sources.first(where: { $0.sourceId == id }) {
+            return matched
+        }
+        return sources.first
+    }
+
+    @ViewBuilder
+    private var webDAVCloudSyncRow: some View {
+        let sources = env.remoteLibraryManager.webDAVSources
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "icloud.and.arrow.up")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.skyGradient)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("WebDAV 云端配置同步")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    if let last = lastWebDAVSync {
+                        Text("上次\(last.direction)：\(last.syncedAt.formatted(date: .abbreviated, time: .shortened)) · \(last.sourceName)")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("将零密钥 JSON 备份直存到你的 NAS / WebDAV 网盘")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+                Spacer()
+                if sources.count > 1, let active = activeWebDAVSource {
+                    Menu {
+                        ForEach(sources, id: \.sourceId) { src in
+                            Button {
+                                selectedWebDAVSourceId = src.sourceId
+                            } label: {
+                                if src.sourceId == active.sourceId {
+                                    Label(src.name, systemImage: "checkmark")
+                                } else {
+                                    Text(src.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(active.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(AppTheme.surfacePill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                    }
+                } else if let active = activeWebDAVSource {
+                    GlassBadge(text: active.name, tint: AppTheme.accentPrimary)
+                }
+            }
+
+            if let active = activeWebDAVSource {
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await runWebDAVBackupUpload(source: active) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isSyncingWebDAV {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.up.to.line")
+                            }
+                            Text("上传云端")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSyncingWebDAV)
+
+                    Button {
+                        Task { await runWebDAVBackupFetch(source: active) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.to.line")
+                            Text("从云端恢复")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSyncingWebDAV)
+                }
+            } else {
+                Text("在上方「远端曲库」添加任意 WebDAV 源后即可启用云端同步。")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
         }
     }
 
@@ -1037,6 +1192,87 @@ struct SourcesView: View {
         } catch {
             importFeedback = "导入备份失败：\(LogRedactor.redact(error.localizedDescription))"
         }
+    }
+
+    private func runWebDAVBackupUpload(source: RemoteSourceRecord) async {
+        guard let provider = env.remoteLibraryManager.webDAVProvider(forSourceId: source.sourceId) else {
+            importFeedback = "所选 WebDAV 源不可用，请检查远端配置。"
+            return
+        }
+        isSyncingWebDAV = true
+        defer { isSyncingWebDAV = false }
+        do {
+            let result = try await WebDAVBackupSyncService.uploadBackup(
+                to: provider,
+                libraryStore: env.libraryStore,
+                pluginManager: env.pluginManager,
+                remoteLibraryManager: env.remoteLibraryManager
+            )
+            let record = WebDAVBackupSyncRecord(
+                sourceId: result.sourceId,
+                sourceName: result.sourceName,
+                remotePath: result.remotePath,
+                syncedAt: result.uploadedAt,
+                direction: "上传"
+            )
+            WebDAVBackupSyncService.saveLastSyncRecord(record)
+            lastWebDAVSync = record
+            importFeedback = "已上传零密钥备份到「\(result.sourceName)」（\(result.remotePath)，\(formatByteSize(Int64(result.byteCount)))）。"
+        } catch {
+            importFeedback = "上传云端备份失败：\(LogRedactor.redact(error.localizedDescription))"
+        }
+    }
+
+    private func runWebDAVBackupFetch(source: RemoteSourceRecord) async {
+        guard let provider = env.remoteLibraryManager.webDAVProvider(forSourceId: source.sourceId) else {
+            importFeedback = "所选 WebDAV 源不可用，请检查远端配置。"
+            return
+        }
+        isSyncingWebDAV = true
+        defer { isSyncingWebDAV = false }
+        do {
+            let fetched = try await WebDAVBackupSyncService.fetchRemoteBackup(from: provider)
+            pendingWebDAVRestoreData = fetched.data
+            pendingWebDAVRestorePreview = fetched.preview
+        } catch {
+            importFeedback = "拉取云端备份失败：\(LogRedactor.redact(error.localizedDescription))"
+        }
+    }
+
+    private func confirmWebDAVRestore() {
+        guard let data = pendingWebDAVRestoreData, let preview = pendingWebDAVRestorePreview else { return }
+        pendingWebDAVRestoreData = nil
+        pendingWebDAVRestorePreview = nil
+        do {
+            let summary = try WebDAVBackupSyncService.applyRemoteBackup(
+                data: data,
+                libraryStore: env.libraryStore,
+                pluginManager: env.pluginManager,
+                remoteLibraryManager: env.remoteLibraryManager
+            )
+            let record = WebDAVBackupSyncRecord(
+                sourceId: preview.sourceId,
+                sourceName: preview.sourceName,
+                remotePath: preview.remotePath,
+                syncedAt: Date(),
+                direction: "恢复"
+            )
+            WebDAVBackupSyncService.saveLastSyncRecord(record)
+            lastWebDAVSync = record
+
+            var msg = "已从「\(preview.sourceName)」合并恢复：收藏 +\(summary.favoritesAdded)、歌单 +\(summary.playlistsAdded)、订阅 +\(summary.subscriptionsAdded)、远端源 +\(summary.remoteSourcesAdded)。"
+            if summary.remoteSourcesAdded > 0 {
+                msg += " 新增远端源请在上方长按补充 Keychain 密码。"
+            }
+            importFeedback = msg
+        } catch {
+            importFeedback = "恢复云端备份失败：\(LogRedactor.redact(error.localizedDescription))"
+        }
+    }
+
+    private func webDAVPreviewMessage(_ preview: WebDAVBackupPreview) -> String {
+        let timeStr = preview.exportedAt.formatted(date: .abbreviated, time: .shortened)
+        return "来源：\(preview.sourceName)\n备份时间：\(timeStr)\n内容：收藏 \(preview.favoritesCount) 首、歌单 \(preview.playlistsCount) 个、订阅 \(preview.subscriptionsCount) 条、远端源 \(preview.remoteSourcesCount) 个。\n合并恢复不会覆盖已有收藏，密码需另行补充。"
     }
 
     private func emptyGlassHint(_ text: String) -> some View {

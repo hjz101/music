@@ -139,6 +139,14 @@ public final class RemoteLibraryManager {
         providersById[sourceId]
     }
 
+    public func webDAVProvider(forSourceId sourceId: String) -> WebDAVProvider? {
+        providersById[sourceId] as? WebDAVProvider
+    }
+
+    public var webDAVSources: [RemoteSourceRecord] {
+        sources.filter { $0.kind == .webdav }
+    }
+
     public func enabledSearchProviders() -> [any MusicSourceProvider] {
         sources.compactMap { record in
             guard let provider = providersById[record.sourceId],
