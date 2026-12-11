@@ -7,6 +7,7 @@ struct NowPlayingView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
+    @AppStorage("com.hjz101.music.playerVisualStyle") private var visualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showSleepTimer = false
@@ -19,6 +20,29 @@ struct NowPlayingView: View {
     @State private var isScrubbing = false
     @State private var scrubValue: TimeInterval = 0
     @State private var dismissDragY: CGFloat = 0
+    @State private var stageSwipeOffsetX: CGFloat = 0
+    @State private var showHeartBurst = false
+    @State private var isHeartBurstFavorited = true
+    @State private var isFastForwarding2x = false
+    @State private var savedRateBeforeBoost: Float?
+
+    private var visualStyle: PlayerVisualStyle {
+        PlayerVisualStyle(rawValue: visualStyleRaw) ?? .frostedCover
+    }
+
+    private var dynamicAccentPrimary: Color {
+        if env.dynamicArtworkThemeEnabled, let palette = env.artworkPaletteStore.activePalette {
+            return palette.primary.swiftUIColor
+        }
+        return AppTheme.accentPrimary
+    }
+
+    private var dynamicAccentSecondary: Color {
+        if env.dynamicArtworkThemeEnabled, let palette = env.artworkPaletteStore.activePalette {
+            return palette.secondary.swiftUIColor
+        }
+        return AppTheme.accentSecondary
+    }
 
     var body: some View {
         let player = env.playerService
@@ -65,6 +89,22 @@ struct NowPlayingView: View {
                                 .padding(.vertical, 5)
                                 .background(AppTheme.surfacePill, in: Capsule())
                         }
+
+                        Button {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                                visualStyleRaw = visualStyle.next.rawValue
+                            }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        } label: {
+                            Image(systemName: visualStyle.systemImage)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(visualStyle == .frostedCover ? AppTheme.textSecondary : dynamicAccentPrimary)
+                                .frame(width: 34, height: 34)
+                                .background(AppTheme.surfacePill, in: Circle())
+                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("切换播放页视觉样式（当前：\(visualStyle.displayName)）")
 
                         Button {
                             showSleepTimer = true
@@ -172,11 +212,22 @@ struct NowPlayingView: View {
         )
         .onChange(of: player.currentTrack.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
             lyricOffsetSeconds = 0
+            endTemporaryFastForward()
+        }
+        .onChange(of: player.status) { _, newStatus in
+            if newStatus != .playing {
+                endTemporaryFastForward()
+            }
         }
         .onAppear {
             env.setNowPlayingVisible(true)
+            env.artworkPaletteStore.update(
+                for: player.currentTrack?.artworkURL,
+                enabled: env.dynamicArtworkThemeEnabled
+            )
         }
         .onDisappear {
+            endTemporaryFastForward()
             env.setNowPlayingVisible(false)
         }
         .sheet(isPresented: $showQueue) {
@@ -276,20 +327,100 @@ struct NowPlayingView: View {
             VStack(spacing: isCompact ? 10 : 16) {
                 if !isCompact { Spacer(minLength: 4) }
                 let artSize: CGFloat = isCompact ? 172 : 300
-                ArtworkView(
-                    url: track?.artworkURL,
-                    seed: "\(track?.title ?? "music")-\(track?.artist ?? "")",
-                    cornerRadius: isCompact ? 22 : 26,
-                    icon: "music.note",
-                    iconSize: isCompact ? 46 : 68,
-                    ambientShadow: true
-                )
-                .frame(width: artSize, height: artSize)
-                .scaleEffect(player.status == .playing ? 1.0 : 0.93)
-                .animation(.spring(response: 0.42, dampingFraction: 0.78), value: player.status == .playing)
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        showLyrics = true
+
+                ZStack {
+                    PlayerVisualStageView(
+                        style: visualStyle,
+                        track: track,
+                        isPlaying: player.status == .playing,
+                        isSceneActive: env.isSceneActive,
+                        playbackRate: player.playbackRate,
+                        size: artSize,
+                        accentPrimary: dynamicAccentPrimary,
+                        accentSecondary: dynamicAccentSecondary
+                    )
+                    .offset(x: stageSwipeOffsetX)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        guard let track else { return }
+                        let willFavorite = !env.libraryStore.isFavorite(track)
+                        env.libraryStore.toggleFavorite(track)
+                        isHeartBurstFavorited = willFavorite
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
+                            showHeartBurst = true
+                        }
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 650_000_000)
+                            withAnimation(.easeOut(duration: 0.25)) {
+                                showHeartBurst = false
+                            }
+                        }
+                    }
+                    .onTapGesture(count: 1) {
+                        guard !isFastForwarding2x else { return }
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            showLyrics = true
+                        }
+                    }
+                    .onLongPressGesture(
+                        minimumDuration: 0.35,
+                        maximumDistance: 18,
+                        pressing: { pressing in
+                            if !pressing {
+                                endTemporaryFastForward()
+                            }
+                        },
+                        perform: {
+                            beginTemporaryFastForward()
+                        }
+                    )
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 18)
+                            .onChanged { value in
+                                guard !isFastForwarding2x, !isScrubbing else { return }
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                guard abs(dx) > abs(dy) * 1.25 else { return }
+                                stageSwipeOffsetX = max(-90, min(90, dx * 0.38))
+                            }
+                            .onEnded { value in
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                if !isFastForwarding2x, abs(dx) > abs(dy) * 1.25, abs(dx) > 58 {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    if dx < 0 {
+                                        player.next()
+                                    } else {
+                                        player.previous()
+                                    }
+                                }
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                                    stageSwipeOffsetX = 0
+                                }
+                            }
+                    )
+
+                    if showHeartBurst {
+                        Image(systemName: isHeartBurstFavorited ? "heart.fill" : "heart.slash.fill")
+                            .font(.system(size: 56, weight: .bold))
+                            .foregroundStyle(isHeartBurstFavorited ? AppTheme.accentRose : AppTheme.textSecondary)
+                            .shadow(color: Color.black.opacity(0.28), radius: 14, y: 4)
+                            .transition(.scale(scale: 0.4).combined(with: .opacity))
+                            .allowsHitTesting(false)
+                    }
+
+                    if isFastForwarding2x {
+                        Label("2.0x 快进中", systemImage: "forward.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(dynamicAccentPrimary.opacity(0.92), in: Capsule())
+                            .shadow(color: dynamicAccentPrimary.opacity(0.4), radius: 10, y: 4)
+                            .offset(y: -artSize * 0.42)
+                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                            .allowsHitTesting(false)
                     }
                 }
                 .transition(.opacity)
@@ -300,7 +431,11 @@ struct NowPlayingView: View {
                         isActive: player.status == .playing && env.isSceneActive && !showLyrics,
                         barCount: 24,
                         height: isCompact ? 18 : 26,
-                        luminous: false
+                        luminous: false,
+                        accentColors: [
+                            dynamicAccentPrimary.opacity(0.90),
+                            dynamicAccentSecondary.opacity(0.84)
+                        ]
                     )
                     .frame(maxWidth: artSize)
                     .padding(.horizontal, 8)
@@ -463,6 +598,7 @@ struct NowPlayingView: View {
                         set: { scrubValue = $0 }
                     ),
                     range: 0...maxDuration,
+                    accentColors: env.dynamicArtworkThemeEnabled ? [dynamicAccentPrimary, dynamicAccentSecondary] : nil,
                     onEditingChanged: { editing in
                         isScrubbing = editing
                         if !editing {
@@ -668,6 +804,29 @@ struct NowPlayingView: View {
             return env.remoteLibraryManager.sources.first(where: { $0.sourceId == id })?.name ?? "OpenSubsonic"
         }
         return env.pluginManager.installedPlugins.first(where: { $0.pluginId == resolverId })?.name ?? resolverId
+    }
+
+    private func beginTemporaryFastForward() {
+        guard env.playerService.status == .playing, !isFastForwarding2x else { return }
+        savedRateBeforeBoost = env.playerService.playbackRate
+        env.playerService.playbackRate = 2.0
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.easeInOut(duration: 0.16)) {
+            isFastForwarding2x = true
+        }
+    }
+
+    private func endTemporaryFastForward() {
+        guard isFastForwarding2x || savedRateBeforeBoost != nil else { return }
+        if let saved = savedRateBeforeBoost {
+            env.playerService.playbackRate = saved
+        } else {
+            env.playerService.playbackRate = env.playbackRate
+        }
+        savedRateBeforeBoost = nil
+        withAnimation(.easeOut(duration: 0.16)) {
+            isFastForwarding2x = false
+        }
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {

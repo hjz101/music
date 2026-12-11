@@ -400,6 +400,7 @@ struct GlassBadge: View {
 struct GlassScrubber: View {
     @Binding var value: TimeInterval
     let range: ClosedRange<TimeInterval>
+    var accentColors: [Color]? = nil
     let onEditingChanged: (Bool) -> Void
 
     @State private var isDragging = false
@@ -420,7 +421,11 @@ struct GlassScrubber: View {
                     .frame(height: trackHeight)
 
                 Capsule()
-                    .fill(AppTheme.accentInk.opacity(0.72))
+                    .fill(
+                        accentColors.map {
+                            AnyShapeStyle(LinearGradient(colors: $0, startPoint: .leading, endPoint: .trailing))
+                        } ?? AnyShapeStyle(AppTheme.accentInk.opacity(0.72))
+                    )
                     .frame(width: max(trackHeight, width * progress), height: trackHeight)
 
                 Circle()

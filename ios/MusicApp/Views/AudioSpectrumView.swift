@@ -7,6 +7,7 @@ struct AudioSpectrumView: View {
     var barCount: Int = 24
     var height: CGFloat = 26
     var luminous: Bool = false
+    var accentColors: [Color]? = nil
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isActive)) { _ in
@@ -20,7 +21,7 @@ struct AudioSpectrumView: View {
                 let barWidth = max(2, (size.width - totalSpacing) / CGFloat(count))
                 let minBarHeight: CGFloat = 3
 
-                let gradient = Gradient(colors: luminous
+                let defaultColors = luminous
                     ? [
                         Color(red: 0.45, green: 0.56, blue: 1.0),
                         Color(red: 0.36, green: 0.88, blue: 0.84)
@@ -30,7 +31,7 @@ struct AudioSpectrumView: View {
                         Color(red: 0.30, green: 0.68, blue: 0.96).opacity(0.82),
                         AppTheme.accentMint.opacity(0.85)
                     ]
-                )
+                let gradient = Gradient(colors: (accentColors?.isEmpty == false) ? accentColors! : defaultColors)
                 let shading = GraphicsContext.Shading.linearGradient(
                     gradient,
                     startPoint: CGPoint(x: 0, y: size.height),

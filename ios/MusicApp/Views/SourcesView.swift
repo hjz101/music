@@ -424,6 +424,25 @@ struct SourcesView: View {
             .padding(14)
             .glassCard(cornerRadius: 20)
 
+            Toggle(
+                isOn: Binding(
+                    get: { env.dynamicArtworkThemeEnabled },
+                    set: { env.dynamicArtworkThemeEnabled = $0 }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("动态封面取色主题")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("实时提取当前封面主辅色调驱动播放页光晕与频谱渐变")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+            .padding(14)
+            .glassCard(cornerRadius: 20)
+
             Button {
                 showEqualizer = true
             } label: {

@@ -31,6 +31,7 @@ final class AppEnvironment {
     let playerService: AudioPlayerService
     let liveActivityCoordinator = LiveActivityCoordinator()
     let spotlightIndexer = SpotlightIndexer()
+    let artworkPaletteStore = ArtworkPaletteStore()
 
     var selectedTab: Int = 0
     var activeCover: ActiveFullScreenCover?
@@ -50,6 +51,7 @@ final class AppEnvironment {
     static let sleepTimerFinishTrackKey = "com.hjz101.music.sleepTimerFinishCurrentTrack"
     static let nextTrackPreloadKey = "com.hjz101.music.nextTrackPreloadEnabled"
     static let spectrumVisualizerKey = "com.hjz101.music.spectrumVisualizerEnabled"
+    static let dynamicArtworkThemeKey = "com.hjz101.music.dynamicArtworkThemeEnabled"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
@@ -127,6 +129,12 @@ final class AppEnvironment {
         didSet {
             UserDefaults.standard.set(spectrumVisualizerEnabled, forKey: Self.spectrumVisualizerKey)
             playerService.spectrumVisualizerEnabled = spectrumVisualizerEnabled && isSceneActive
+        }
+    }
+    var dynamicArtworkThemeEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(dynamicArtworkThemeEnabled, forKey: Self.dynamicArtworkThemeKey)
+            artworkPaletteStore.update(for: playerService.currentTrack?.artworkURL, enabled: dynamicArtworkThemeEnabled)
         }
     }
     private var screenAwakePolicy: ScreenAwakePolicy
@@ -271,6 +279,11 @@ final class AppEnvironment {
         } else {
             self.spectrumVisualizerEnabled = true
         }
+        if UserDefaults.standard.object(forKey: Self.dynamicArtworkThemeKey) != nil {
+            self.dynamicArtworkThemeEnabled = UserDefaults.standard.bool(forKey: Self.dynamicArtworkThemeKey)
+        } else {
+            self.dynamicArtworkThemeEnabled = true
+        }
         self.libraryStore = libStore
         self.pluginManager = plugManager
         self.localLibraryManager = localManager
@@ -345,6 +358,10 @@ final class AppEnvironment {
         self.playerService.onNowPlayingPresentationChanged = { [weak self] in
             guard let self else { return }
             self.liveActivityCoordinator.sync(from: self.playerService)
+            self.artworkPaletteStore.update(
+                for: self.playerService.currentTrack?.artworkURL,
+                enabled: self.dynamicArtworkThemeEnabled
+            )
             self.refreshHomeQuickActions()
         }
         self.playerService.isTrackFavoriteProvider = { [weak libStore] track in
