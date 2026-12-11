@@ -130,9 +130,29 @@ public final class AudioPlayerService {
                 playbackRate = clamped
                 return
             }
-            backend.setPlaybackRate(clamped)
-            syncNowPlaying()
+            applyEffectivePlaybackRate()
         }
+    }
+    public var temporaryPlaybackRateOverride: Float? = nil {
+        didSet {
+            if let v = temporaryPlaybackRateOverride {
+                let clamped = min(2.0, max(0.5, v.isFinite ? v : 1.0))
+                if temporaryPlaybackRateOverride != clamped {
+                    temporaryPlaybackRateOverride = clamped
+                    return
+                }
+            }
+            applyEffectivePlaybackRate()
+        }
+    }
+    public var effectivePlaybackRate: Float {
+        if let temp = temporaryPlaybackRateOverride {
+            return temp
+        }
+        if let track = currentTrack, let custom = longAudioBookmarkStore?.customPlaybackRate(for: track) {
+            return custom
+        }
+        return playbackRate
     }
     public var crossfadeDuration: TimeInterval = 0 {
         didSet {
@@ -181,6 +201,16 @@ public final class AudioPlayerService {
         didSet { invalidatePreload() }
     }
     public var lyricCacheStore: LyricCacheStore?
+    public var longAudioBookmarkStore: LongAudioBookmarkStore?
+
+    public func refreshCurrentTrackPlaybackRate() {
+        applyEffectivePlaybackRate()
+    }
+
+    private func applyEffectivePlaybackRate() {
+        backend.setPlaybackRate(effectivePlaybackRate)
+        syncNowPlaying()
+    }
 
     public func currentSpectrumBands(count: Int = 24) -> [Float] {
         guard status == .playing, spectrumVisualizerEnabled else {
@@ -350,6 +380,7 @@ public final class AudioPlayerService {
     private var crossfadeVolumeFactor: Float = 1.0
     private var sleepTimerVolumeFactor: Float = 1.0
     private var lastLoadedTrackKey: String?
+    private var didApplyAutoResumeForCurrentGeneration = false
     private var lastPersistedProgressTime: TimeInterval = -10
     private var lastPresentationNotifyTime: TimeInterval = -20
     private var lastObservedTime: TimeInterval?
@@ -511,6 +542,7 @@ public final class AudioPlayerService {
     }
 
     public func clearQueue() {
+        checkpointLongAudioProgress()
         flushPendingListenSeconds()
         cancelFadeAndRestoreVolume()
         invalidatePreload()
@@ -559,6 +591,7 @@ public final class AudioPlayerService {
 
     public func pause() {
         pausedByHeadphoneDisconnect = false
+        checkpointLongAudioProgress()
         flushPendingListenSeconds()
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
@@ -796,6 +829,7 @@ public final class AudioPlayerService {
     private func loadAndPlay(index: Int, seekTo startPosition: TimeInterval) {
         guard queue.indices.contains(index) else { return }
 
+        checkpointLongAudioProgress()
         flushPendingListenSeconds()
         cancelFadeAndRestoreVolume(restoreSleepFade: false)
         activeLoadTask?.cancel()
@@ -807,21 +841,29 @@ public final class AudioPlayerService {
         backend.pause()
         currentIndex = index
         let track = queue[index]
+        let effectiveStartPosition: TimeInterval
+        if startPosition <= 0, let savedPos = longAudioBookmarkStore?.savedResumePosition(for: track) {
+            effectiveStartPosition = savedPos
+            didApplyAutoResumeForCurrentGeneration = true
+        } else {
+            effectiveStartPosition = startPosition
+            didApplyAutoResumeForCurrentGeneration = startPosition > 0
+        }
         let targetKey = trackKey(track)
         let quality = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
         let reusablePreload = consumePreloadedIfValid(for: targetKey, requestedQuality: quality)
         invalidatePreload(clearBackend: reusablePreload == nil)
 
-        currentTime = startPosition
-        lastObservedTime = startPosition
-        lastPersistedProgressTime = startPosition
+        currentTime = effectiveStartPosition
+        lastObservedTime = effectiveStartPosition
+        lastPersistedProgressTime = effectiveStartPosition
         duration = track.duration ?? 0
         activeQuality = nil
         activeResolverId = nil
         abLoop = nil
         abLoopAwaitingReset = false
         pausedByHeadphoneDisconnect = false
-        lastPresentationNotifyTime = startPosition
+        lastPresentationNotifyTime = effectiveStartPosition
         lyrics = nil
         status = .loading
         refreshFavoriteCommandState()
@@ -846,11 +888,11 @@ public final class AudioPlayerService {
             activeResolverId = immediateSource.resolverId
             lastLoadedTrackKey = targetKey
             backend.load(source: immediateSource, cacheKey: effectiveCacheKey)
-            if startPosition > 0 {
-                backend.seek(to: startPosition)
+            if effectiveStartPosition > 0 {
+                backend.seek(to: effectiveStartPosition)
             }
-            backend.setPlaybackRate(playbackRate)
-            beginFadeInIfEnabled(startPosition: startPosition)
+            backend.setPlaybackRate(effectivePlaybackRate)
+            beginFadeInIfEnabled(startPosition: effectiveStartPosition)
             backend.play()
             status = .playing
             onTrackStarted?(track)
@@ -873,11 +915,11 @@ public final class AudioPlayerService {
                         self.lastLoadedTrackKey = self.trackKey(track)
                         let resolvedCacheKey = self.cacheKeyProvider?(track, resolved.quality) ?? cacheKey
                         self.backend.load(source: resolved, cacheKey: resolvedCacheKey)
-                        if startPosition > 0 {
-                            self.backend.seek(to: startPosition)
+                        if effectiveStartPosition > 0 {
+                            self.backend.seek(to: effectiveStartPosition)
                         }
-                        self.backend.setPlaybackRate(self.playbackRate)
-                        self.beginFadeInIfEnabled(startPosition: startPosition)
+                        self.backend.setPlaybackRate(self.effectivePlaybackRate)
+                        self.beginFadeInIfEnabled(startPosition: effectiveStartPosition)
                         self.backend.play()
                         self.status = .playing
                         self.onTrackStarted?(track)
@@ -1177,7 +1219,7 @@ public final class AudioPlayerService {
             if self.status == .playing, let prev = self.lastObservedTime {
                 let delta = seconds - prev
                 if delta > 0 && delta <= 5.0 {
-                    let wallDelta = delta / Double(max(0.5, self.playbackRate))
+                    let wallDelta = delta / Double(max(0.5, self.effectivePlaybackRate))
                     self.pendingListenSeconds += wallDelta
                     if self.pendingListenSeconds >= 5.0 {
                         self.flushPendingListenSeconds()
@@ -1228,6 +1270,7 @@ public final class AudioPlayerService {
             }
             if abs(seconds - self.lastPersistedProgressTime) >= 5.0 {
                 self.lastPersistedProgressTime = seconds
+                self.checkpointLongAudioProgress()
                 self.persistSnapshot()
             }
             if abs(seconds - self.lastPresentationNotifyTime) >= 15.0 {
@@ -1239,6 +1282,14 @@ public final class AudioPlayerService {
         backend.onDurationUpdate = { [weak self] secs in
             guard let self, self.status == .playing || self.status == .paused else { return }
             self.duration = secs
+            if !self.didApplyAutoResumeForCurrentGeneration,
+               self.currentTime < 3.0,
+               let track = self.currentTrack,
+               let savedPos = self.longAudioBookmarkStore?.savedResumePosition(for: track, knownDuration: secs) {
+                self.didApplyAutoResumeForCurrentGeneration = true
+                self.performSeek(to: savedPos, isLoopJump: false)
+                return
+            }
             self.syncNowPlaying()
         }
         backend.onDidPlayToEnd = { [weak self] in
@@ -1247,6 +1298,9 @@ public final class AudioPlayerService {
                 self.performSeek(to: loop.start, isLoopJump: true)
                 self.backend.play()
                 return
+            }
+            if let finished = self.currentTrack {
+                self.longAudioBookmarkStore?.markCompleted(for: finished)
             }
             self.advance(manual: false)
         }
@@ -1297,13 +1351,18 @@ public final class AudioPlayerService {
                 track: track,
                 elapsed: currentTime,
                 duration: duration,
-                rate: status == .playing ? playbackRate : 0.0
+                rate: status == .playing ? effectivePlaybackRate : 0.0
             )
             backend.setLikeCommandState(isEnabled: status != .loading, isActive: isTrackFavoriteProvider?(track) ?? false)
         } else {
             backend.setLikeCommandState(isEnabled: false, isActive: false)
         }
         onNowPlayingPresentationChanged?()
+    }
+
+    private func checkpointLongAudioProgress() {
+        guard let track = currentTrack, duration > 0 else { return }
+        longAudioBookmarkStore?.recordProgress(currentTime, duration: duration, for: track)
     }
 
     private func beginFadeInIfEnabled(startPosition: TimeInterval) {

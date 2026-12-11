@@ -398,6 +398,28 @@ struct LibraryView: View {
                 .buttonStyle(TactileScaleButtonStyle())
 
                 NavigationLink {
+                    FocusPomodoroView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "timer")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentRose)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("专注番茄钟")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text(env.pomodoroManager.isRunning ? env.pomodoroManager.phase.displayName : "今日 \(env.pomodoroManager.completedFocusCyclesToday) 轮")
+                                .font(.caption2)
+                                .foregroundStyle(env.pomodoroManager.isRunning ? AppTheme.accentRose : AppTheme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 16)
+                }
+                .buttonStyle(TactileScaleButtonStyle())
+
+                NavigationLink {
                     WiFiTransferView()
                 } label: {
                     HStack(spacing: 8) {

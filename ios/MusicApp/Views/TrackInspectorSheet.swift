@@ -210,6 +210,8 @@ struct TrackInspectorSheet: View {
 
                     TrackCurationSection(track: activeTrack)
 
+                    longAudioSection(for: activeTrack)
+
                     Section("基础信息") {
                         infoRow("来源类型", value: sourceKindLabel(activeTrack.sourceKind))
                         if let platform = activeTrack.platformCode {
@@ -292,6 +294,85 @@ struct TrackInspectorSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder
+    private func longAudioSection(for item: Track) -> some View {
+        let _ = env.longAudioBookmarkStore.revision
+        let isAutoLong = (item.duration ?? 0) >= env.longAudioBookmarkStore.autoThresholdSeconds
+        let isManualLong = env.longAudioBookmarkStore.isManuallyEnabled(for: item)
+        let savedPos = env.longAudioBookmarkStore.savedResumePosition(for: item)
+        let customRate = env.longAudioBookmarkStore.customPlaybackRate(for: item)
+        let ratePresets: [Float] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+        Section("长音频断点续播与独立倍速") {
+            Toggle(isOn: Binding(
+                get: { isAutoLong || isManualLong },
+                set: { env.longAudioBookmarkStore.setManualLongAudio($0, for: item) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自动记录断点续播")
+                        .font(.subheadline)
+                    Text(isAutoLong ? "时长 ≥ 15 分钟已自动启用" : "播客、有声书或 Live 可手动开启")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .disabled(isAutoLong)
+            .tint(AppTheme.accentPrimary)
+            .listRowBackground(AppTheme.surfaceRow)
+
+            if let savedPos {
+                HStack {
+                    Label("已保存断点：\(formatTime(savedPos))", systemImage: "bookmark.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                    Spacer()
+                    Button("清除", role: .destructive) {
+                        env.longAudioBookmarkStore.markCompleted(for: item)
+                    }
+                    .font(.caption)
+                }
+                .listRowBackground(AppTheme.surfaceRow)
+            }
+
+            HStack {
+                Text("本曲独立倍速")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.textSecondary)
+                Spacer()
+                Menu {
+                    Button {
+                        env.longAudioBookmarkStore.setCustomPlaybackRate(nil, for: item)
+                        env.playerService.refreshCurrentTrackPlaybackRate()
+                    } label: {
+                        if customRate == nil {
+                            Label("跟随全局（\(String(format: "%.2gx", env.playbackRate))）", systemImage: "checkmark")
+                        } else {
+                            Text("跟随全局（\(String(format: "%.2gx", env.playbackRate))）")
+                        }
+                    }
+                    Divider()
+                    ForEach(ratePresets, id: \.self) { rate in
+                        Button {
+                            env.longAudioBookmarkStore.setCustomPlaybackRate(rate, for: item)
+                            env.playerService.refreshCurrentTrackPlaybackRate()
+                        } label: {
+                            if customRate == rate {
+                                Label(String(format: "%.2gx", rate), systemImage: "checkmark")
+                            } else {
+                                Text(String(format: "%.2gx", rate))
+                            }
+                        }
+                    }
+                } label: {
+                    Text(customRate.map { String(format: "%.2gx（独立）", $0) } ?? "跟随全局")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                }
+            }
+            .listRowBackground(AppTheme.surfaceRow)
+        }
     }
 
     private func infoRow(_ label: String, value: String) -> some View {

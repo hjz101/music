@@ -368,7 +368,7 @@ struct NowPlayingView: View {
                         track: track,
                         isPlaying: player.status == .playing,
                         isSceneActive: env.isSceneActive,
-                        playbackRate: player.playbackRate,
+                        playbackRate: player.effectivePlaybackRate,
                         size: artSize,
                         accentPrimary: dynamicAccentPrimary,
                         accentSecondary: dynamicAccentSecondary
@@ -567,7 +567,7 @@ struct NowPlayingView: View {
                                 }
                             }
                         }
-                        Section("播放倍速") {
+                        Section("全局播放倍速") {
                             ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as [Float], id: \.self) { rate in
                                 Button {
                                     env.playbackRate = rate
@@ -581,13 +581,42 @@ struct NowPlayingView: View {
                                 }
                             }
                         }
+                        if let track {
+                            let customRate = env.longAudioBookmarkStore.customPlaybackRate(for: track)
+                            Menu("本曲独立倍速\(customRate.map { "（\(formatPlaybackRate($0))）" } ?? "")") {
+                                Button {
+                                    env.longAudioBookmarkStore.setCustomPlaybackRate(nil, for: track)
+                                    player.refreshCurrentTrackPlaybackRate()
+                                } label: {
+                                    if customRate == nil {
+                                        Label("跟随全局", systemImage: "checkmark")
+                                    } else {
+                                        Text("跟随全局")
+                                    }
+                                }
+                                ForEach([0.75, 1.0, 1.25, 1.5, 1.75, 2.0] as [Float], id: \.self) { rate in
+                                    Button {
+                                        env.longAudioBookmarkStore.setCustomPlaybackRate(rate, for: track)
+                                        player.refreshCurrentTrackPlaybackRate()
+                                    } label: {
+                                        if let customRate, abs(customRate - rate) < 0.01 {
+                                            Label(formatPlaybackRate(rate), systemImage: "checkmark")
+                                        } else {
+                                            Text(formatPlaybackRate(rate))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } label: {
+                        let _ = env.longAudioBookmarkStore.revision
+                        let activeRate = player.effectivePlaybackRate
                         HStack(spacing: 4) {
                             Image(systemName: "waveform")
                                 .font(.system(size: 10, weight: .semibold))
                             Text(
-                                abs(env.playbackRate - 1.0) > 0.01
-                                    ? "\(qualityBadgeText(displayedQuality)) · \(formatPlaybackRate(env.playbackRate))"
+                                abs(activeRate - 1.0) > 0.01
+                                    ? "\(qualityBadgeText(displayedQuality)) · \(formatPlaybackRate(activeRate))"
                                     : qualityBadgeText(displayedQuality)
                             )
                                 .font(.caption2.weight(.semibold))
@@ -853,8 +882,7 @@ struct NowPlayingView: View {
 
     private func beginTemporaryFastForward() {
         guard env.playerService.status == .playing, !isFastForwarding2x else { return }
-        savedRateBeforeBoost = env.playerService.playbackRate
-        env.playerService.playbackRate = 2.0
+        env.playerService.temporaryPlaybackRateOverride = 2.0
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.easeInOut(duration: 0.16)) {
             isFastForwarding2x = true
@@ -862,12 +890,8 @@ struct NowPlayingView: View {
     }
 
     private func endTemporaryFastForward() {
-        guard isFastForwarding2x || savedRateBeforeBoost != nil else { return }
-        if let saved = savedRateBeforeBoost {
-            env.playerService.playbackRate = saved
-        } else {
-            env.playerService.playbackRate = env.playbackRate
-        }
+        guard isFastForwarding2x || env.playerService.temporaryPlaybackRateOverride != nil else { return }
+        env.playerService.temporaryPlaybackRateOverride = nil
         savedRateBeforeBoost = nil
         withAnimation(.easeOut(duration: 0.16)) {
             isFastForwarding2x = false

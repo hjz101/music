@@ -22,6 +22,8 @@ final class AppEnvironment {
     let lyricCacheStore: LyricCacheStore
     let localMetadataOverrideStore: LocalMetadataOverrideStore
     let curationStore: TrackCurationStore
+    let longAudioBookmarkStore: LongAudioBookmarkStore
+    let pomodoroManager: PomodoroFocusManager
     let playlistCoverStore: PlaylistCoverStore
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
@@ -184,6 +186,7 @@ final class AppEnvironment {
         let localArtworkDir = supportDir.appendingPathComponent("LocalArtwork", isDirectory: true)
         let localMetadataOverridesDir = supportDir.appendingPathComponent("LocalMetadataOverrides", isDirectory: true)
         let curationDir = supportDir.appendingPathComponent("TrackCuration", isDirectory: true)
+        let longAudioDir = supportDir.appendingPathComponent("LongAudioBookmarks", isDirectory: true)
         let customLyricsDir = supportDir.appendingPathComponent("CustomLyrics", isDirectory: true)
         let playlistCoversDir = supportDir.appendingPathComponent("PlaylistCovers", isDirectory: true)
         let streamCacheDir = cachesDir.appendingPathComponent("StreamCache", isDirectory: true)
@@ -297,6 +300,8 @@ final class AppEnvironment {
         let lrcStore = LyricOverrideStore(directory: customLyricsDir)
         let lrcCache = LyricCacheStore(directory: lyricCacheDir)
         let curation = TrackCurationStore(directory: curationDir)
+        let longAudioStore = LongAudioBookmarkStore(directory: longAudioDir)
+        let pomoManager = PomodoroFocusManager()
         let coverStore = PlaylistCoverStore(directory: playlistCoversDir)
         self.streamCacheManager = cacheManager
         self.downloadManager = dlManager
@@ -304,6 +309,8 @@ final class AppEnvironment {
         self.lyricCacheStore = lrcCache
         self.localMetadataOverrideStore = metadataOverrideStore
         self.curationStore = curation
+        self.longAudioBookmarkStore = longAudioStore
+        self.pomodoroManager = pomoManager
         self.playlistCoverStore = coverStore
         self.networkMonitor = netMonitor
         self.playerService = AudioPlayerService(
@@ -383,6 +390,18 @@ final class AppEnvironment {
             libStore?.toggleFavorite(track)
         }
         self.playerService.lyricCacheStore = lrcCache
+        self.playerService.longAudioBookmarkStore = longAudioStore
+        self.pomodoroManager.onShouldPauseMusic = { [weak self] in
+            if self?.playerService.status == .playing {
+                self?.playerService.pause()
+            }
+        }
+        self.pomodoroManager.onShouldResumeMusic = { [weak self] in
+            guard let player = self?.playerService else { return }
+            if player.status == .paused && player.currentTrack != nil {
+                player.togglePlayPause()
+            }
+        }
         self.playerService.shuffleExcludePredicate = { [weak curation] track in
             curation?.isExcludedFromShuffle(track) ?? false
         }
@@ -436,6 +455,7 @@ final class AppEnvironment {
         let updated = libraryStore.replaceTrack(oldTrack, with: newTrack)
         curationStore.migrateTrack(from: oldTrack, to: newTrack)
         lyricOverrideStore.migrateLyric(from: oldTrack, to: newTrack)
+        longAudioBookmarkStore.migrateTrack(from: oldTrack, to: newTrack)
         playerService.replaceTrack(oldTrack, with: newTrack)
         return updated
     }
@@ -530,6 +550,7 @@ final class AppEnvironment {
         playerService.spectrumVisualizerEnabled = spectrumVisualizerEnabled && isForegroundActive
         if isForegroundActive {
             applyDownloadNetworkPolicy()
+            pomodoroManager.tick()
         } else if isBackground {
             downloadManager.pauseAll()
             if wifiTransferServer.isRunning {
