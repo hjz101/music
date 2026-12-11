@@ -7,9 +7,11 @@ import SwiftData
 public final class LibraryStore {
     public private(set) var favorites: [Track] = []
     public private(set) var playlists: [UserPlaylistRecord] = []
+    public private(set) var playHistory: [Track] = []
 
     private let modelContext: ModelContext
     private var favoriteKeys: Set<String> = []
+    private let maxHistoryCount = 200
 
     public init(modelContext: ModelContext) {
         self.modelContext = modelContext
@@ -28,6 +30,12 @@ public final class LibraryStore {
             sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
         )
         playlists = (try? modelContext.fetch(playlistDescriptor)) ?? []
+
+        let historyDescriptor = FetchDescriptor<PlayHistoryRecord>(
+            sortBy: [SortDescriptor(\.playedAt, order: .reverse)]
+        )
+        let historyRecords = (try? modelContext.fetch(historyDescriptor)) ?? []
+        playHistory = historyRecords.compactMap { $0.decodedTrack() }
     }
 
     public func isFavorite(_ track: Track) -> Bool {
@@ -148,6 +156,57 @@ public final class LibraryStore {
         )
         guard let record = (try? modelContext.fetch(descriptor))?.first else { return nil }
         return try? JSONDecoder().decode(PlaybackSnapshot.self, from: record.snapshotJSON)
+    }
+
+    public func recordPlay(_ track: Track, at date: Date = Date()) {
+        let key = Self.trackKey(track)
+        let sanitized = track.sanitizedForPersistence()
+        guard let data = try? JSONEncoder().encode(sanitized) else { return }
+
+        let descriptor = FetchDescriptor<PlayHistoryRecord>(
+            predicate: #Predicate { $0.trackKey == key }
+        )
+        if let existing = (try? modelContext.fetch(descriptor))?.first {
+            existing.trackJSON = data
+            existing.playedAt = date
+            existing.playCount += 1
+        } else {
+            modelContext.insert(PlayHistoryRecord(trackKey: key, trackJSON: data, playedAt: date, playCount: 1))
+        }
+
+        let allDescriptor = FetchDescriptor<PlayHistoryRecord>(
+            sortBy: [SortDescriptor(\.playedAt, order: .reverse)]
+        )
+        if let all = try? modelContext.fetch(allDescriptor), all.count > maxHistoryCount {
+            for overflow in all.dropFirst(maxHistoryCount) {
+                modelContext.delete(overflow)
+            }
+        }
+        try? modelContext.save()
+        reload()
+    }
+
+    public func removeFromPlayHistory(_ track: Track) {
+        let key = Self.trackKey(track)
+        let descriptor = FetchDescriptor<PlayHistoryRecord>(
+            predicate: #Predicate { $0.trackKey == key }
+        )
+        if let existing = (try? modelContext.fetch(descriptor))?.first {
+            modelContext.delete(existing)
+            try? modelContext.save()
+            reload()
+        }
+    }
+
+    public func clearPlayHistory() {
+        let descriptor = FetchDescriptor<PlayHistoryRecord>()
+        if let all = try? modelContext.fetch(descriptor) {
+            for item in all {
+                modelContext.delete(item)
+            }
+            try? modelContext.save()
+            reload()
+        }
     }
 
     private func findPlaylist(id: String) -> UserPlaylistRecord? {

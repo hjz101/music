@@ -17,15 +17,18 @@ public struct LyricLine: Equatable, Hashable, Identifiable, Sendable {
 public struct LyricDocument: Equatable, Sendable {
     public let lines: [LyricLine]
     public let offsetMilliseconds: Int
+    public let isSynced: Bool
 
-    public init(lines: [LyricLine], offsetMilliseconds: Int = 0) {
+    public init(lines: [LyricLine], offsetMilliseconds: Int = 0, isSynced: Bool = true) {
         self.lines = lines
         self.offsetMilliseconds = offsetMilliseconds
+        self.isSynced = isSynced
     }
 
-    public func activeLineIndex(at time: TimeInterval) -> Int? {
-        guard !lines.isEmpty else { return nil }
-        if time < lines[0].time {
+    public func activeLineIndex(at time: TimeInterval, extraOffsetSeconds: TimeInterval = 0) -> Int? {
+        guard isSynced, !lines.isEmpty else { return nil }
+        let effectiveTime = time + extraOffsetSeconds
+        if effectiveTime < lines[0].time {
             return nil
         }
         var low = 0
@@ -33,7 +36,7 @@ public struct LyricDocument: Equatable, Sendable {
         var answer = 0
         while low <= high {
             let mid = low + (high - low) / 2
-            if lines[mid].time <= time {
+            if lines[mid].time <= effectiveTime {
                 answer = mid
                 low = mid + 1
             } else {
@@ -85,7 +88,34 @@ public enum LRCParser {
             )
         }
 
-        return LyricDocument(lines: resultLines, offsetMilliseconds: mainParsed.offsetMs)
+        if resultLines.isEmpty {
+            let plainLines = parsePlainTextLines(lyric)
+            if !plainLines.isEmpty {
+                return LyricDocument(lines: plainLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: false)
+            }
+        }
+
+        return LyricDocument(lines: resultLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: true)
+    }
+
+    private static let metadataTagRegex = try! NSRegularExpression(
+        pattern: #"^\[[a-zA-Z]+:.*\]$"#,
+        options: []
+    )
+
+    private static func parsePlainTextLines(_ input: String) -> [LyricLine] {
+        var result: [LyricLine] = []
+        for rawLine in input.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let ns = trimmed as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            if metadataTagRegex.firstMatch(in: trimmed, options: [], range: range) != nil {
+                continue
+            }
+            result.append(LyricLine(id: result.count, time: 0, text: trimmed, translation: nil))
+        }
+        return result
     }
 
     private struct RawEntry {

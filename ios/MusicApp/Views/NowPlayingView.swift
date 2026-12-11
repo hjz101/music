@@ -8,6 +8,7 @@ struct NowPlayingView: View {
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showSleepTimer = false
+    @State private var lyricOffsetSeconds: Double = 0
     @State private var isScrubbing = false
     @State private var scrubValue: TimeInterval = 0
     @State private var dismissDragY: CGFloat = 0
@@ -88,15 +89,15 @@ struct NowPlayingView: View {
                     LyricsView(
                         document: player.lyrics,
                         currentTime: player.currentTime,
-                        onSeek: { player.seek(to: $0) }
+                        lyricOffsetSeconds: $lyricOffsetSeconds,
+                        onSeek: { player.seek(to: $0) },
+                        onTapBackground: {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                showLyrics = false
+                            }
+                        }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            showLyrics = false
-                        }
-                    }
                     .transition(.opacity)
                 } else {
                     Spacer(minLength: 4)
@@ -322,6 +323,9 @@ struct NowPlayingView: View {
                     }
                 }
         )
+        .onChange(of: player.currentTrack?.id) { _, _ in
+            lyricOffsetSeconds = 0
+        }
         .sheet(isPresented: $showQueue) {
             QueueSheet()
                 .environment(env)
@@ -349,7 +353,7 @@ struct NowPlayingView: View {
     @ViewBuilder
     private func inlineLyricsPeek(document: LyricDocument?, currentTime: TimeInterval) -> some View {
         if let document, !document.lines.isEmpty {
-            let idx = document.activeLineIndex(at: currentTime) ?? 0
+            let idx = document.activeLineIndex(at: currentTime, extraOffsetSeconds: lyricOffsetSeconds) ?? 0
             let currentLine = document.lines[idx]
             let nextLine = document.lines.indices.contains(idx + 1) ? document.lines[idx + 1] : nil
             VStack(spacing: 4) {

@@ -482,6 +482,37 @@ public final class LocalLibraryManager {
         scopeHolder.replace(with: nil)
     }
 
+    /// Reads embedded lyrics (USLT / ©lyr / Vorbis) or a sibling `.lrc` file for a local audio URL.
+    public nonisolated static func readEmbeddedOrSiblingLyrics(from url: URL) async -> LyricDocument? {
+        let siblingLRC = url.deletingPathExtension().appendingPathExtension("lrc")
+        if let text = try? String(contentsOf: siblingLRC, encoding: .utf8),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = LRCParser.parse(lyric: text)
+            if !parsed.lines.isEmpty { return parsed }
+        }
+
+        let asset = AVURLAsset(url: url)
+        if let embedded = try? await asset.load(.lyrics),
+           !embedded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = LRCParser.parse(lyric: embedded)
+            if !parsed.lines.isEmpty { return parsed }
+        }
+
+        if let metadata = try? await asset.load(.metadata) {
+            for item in metadata {
+                guard let id = item.identifier else { continue }
+                if id == .id3MetadataUnsynchronizedLyric || id == .iTunesMetadataLyrics {
+                    if let value = try? await item.load(.stringValue),
+                       !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let parsed = LRCParser.parse(lyric: value)
+                        if !parsed.lines.isEmpty { return parsed }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     // MARK: - Private
 
     private func reloadRecords() {

@@ -102,8 +102,10 @@ public final class AudioPlayerService {
     private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
     private let resolversProvider: @MainActor () -> [any MediaURLResolver]
     private let localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)?
+    private let localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)?
     private let cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)?
     private let onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)?
+    private let onTrackStarted: (@MainActor (Track) -> Void)?
 
     private var playbackGeneration: UInt64 = 0
     private var activeLoadTask: Task<Void, Never>?
@@ -119,16 +121,20 @@ public final class AudioPlayerService {
         originProviderLookup: @escaping @MainActor (String) -> (any MusicSourceProvider)?,
         resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
         localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)? = nil,
+        localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)? = nil,
         cacheKeyProvider: (@MainActor (Track, AudioQuality) -> String)? = nil,
-        onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)? = nil
+        onSnapshotChanged: (@MainActor (PlaybackSnapshot) -> Void)? = nil,
+        onTrackStarted: (@MainActor (Track) -> Void)? = nil
     ) {
         self.backend = backend
         self.playbackResolver = playbackResolver
         self.originProviderLookup = originProviderLookup
         self.resolversProvider = resolversProvider
         self.localMediaLookup = localMediaLookup
+        self.localLyricsLookup = localLyricsLookup
         self.cacheKeyProvider = cacheKeyProvider
         self.onSnapshotChanged = onSnapshotChanged
+        self.onTrackStarted = onTrackStarted
         wireBackendCallbacks()
     }
 
@@ -370,6 +376,7 @@ public final class AudioPlayerService {
             }
             backend.play()
             status = .playing
+            onTrackStarted?(track)
             syncNowPlaying()
             persistSnapshot()
         } else {
@@ -394,6 +401,7 @@ public final class AudioPlayerService {
                         }
                         self.backend.play()
                         self.status = .playing
+                        self.onTrackStarted?(track)
                         self.syncNowPlaying()
                         self.persistSnapshot()
                     }
@@ -408,11 +416,32 @@ public final class AudioPlayerService {
             }
         }
 
+        let localFileURL = cachedOrOffline?.isLocalFile == true ? cachedOrOffline?.url : nil
         if let origin, origin.capabilities.contains(.lyric) {
             activeLyricTask = Task { [weak self] in
-                guard let payload = try? await origin.fetchLyric(track: track),
-                      !Task.isCancelled else { return }
-                let doc = LRCParser.parse(lyric: payload.rawLyric, translation: payload.translation)
+                if let payload = try? await origin.fetchLyric(track: track),
+                   !Task.isCancelled {
+                    let doc = LRCParser.parse(lyric: payload.rawLyric, translation: payload.translation)
+                    if !doc.lines.isEmpty {
+                        await MainActor.run { [weak self] in
+                            guard let self, self.playbackGeneration == generation else { return }
+                            self.lyrics = doc
+                        }
+                        return
+                    }
+                }
+                if let localURL = localFileURL,
+                   let fallback = await self?.localLyricsLookup?(track, localURL),
+                   !Task.isCancelled {
+                    await MainActor.run { [weak self] in
+                        guard let self, self.playbackGeneration == generation else { return }
+                        self.lyrics = fallback
+                    }
+                }
+            }
+        } else if let localURL = localFileURL, let lookup = localLyricsLookup {
+            activeLyricTask = Task { [weak self] in
+                guard let doc = await lookup(track, localURL), !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
                     guard let self, self.playbackGeneration == generation else { return }
                     self.lyrics = doc

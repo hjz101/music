@@ -28,6 +28,7 @@ final class AppEnvironment {
         let schema = Schema([
             InstalledPluginRecord.self,
             FavoriteTrackRecord.self,
+            PlayHistoryRecord.self,
             UserPlaylistRecord.self,
             PlaybackStateRecord.self,
             DownloadedTrackRecord.self,
@@ -116,11 +117,18 @@ final class AppEnvironment {
                 return dlManager.localMediaSource(for: track)
                     ?? cacheManager.completeCachedSource(for: track, quality: quality)
             },
+            localLyricsLookup: { _, fileURL in
+                guard let fileURL else { return nil }
+                return await LocalLibraryManager.readEmbeddedOrSiblingLyrics(from: fileURL)
+            },
             cacheKeyProvider: { track, quality in
                 cacheManager.cacheKey(for: track, quality: quality)
             },
             onSnapshotChanged: { snapshot in
                 libStore.savePlaybackSnapshot(snapshot)
+            },
+            onTrackStarted: { track in
+                libStore.recordPlay(track)
             }
         )
     }

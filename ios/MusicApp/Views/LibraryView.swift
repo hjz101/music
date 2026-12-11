@@ -18,12 +18,14 @@ struct LibraryView: View {
     }
 
     private var quickListenTracks: [Track] {
+        if !env.libraryStore.playHistory.isEmpty { return env.libraryStore.playHistory }
         if !env.libraryStore.favorites.isEmpty { return env.libraryStore.favorites }
         if !downloadedTracks.isEmpty { return downloadedTracks }
         return env.localLibraryManager.singleTracks
     }
 
     private var quickListenTitle: String {
+        if !env.libraryStore.playHistory.isEmpty { return "最近播放" }
         if !env.libraryStore.favorites.isEmpty { return "最近收藏" }
         if !downloadedTracks.isEmpty { return "离线曲目" }
         if !env.localLibraryManager.singleTracks.isEmpty { return "本地音频" }
@@ -47,6 +49,10 @@ struct LibraryView: View {
                         }
 
                         playlistsCarouselSection
+
+                        if !env.libraryStore.playHistory.isEmpty {
+                            recentHistoryEntryCard
+                        }
 
                         if !env.remoteLibraryManager.sources.isEmpty {
                             remoteLibrariesSection
@@ -563,6 +569,43 @@ struct LibraryView: View {
         }
     }
 
+    private var recentHistoryEntryCard: some View {
+        NavigationLink {
+            CollectionTracksView(
+                title: "最近播放",
+                tracks: env.libraryStore.playHistory,
+                kind: .history
+            )
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(AppTheme.primaryGradient)
+                    .frame(width: 40, height: 40)
+                    .background(AppTheme.surfaceSubtle, in: Circle())
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("最近播放")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("共 \(env.libraryStore.playHistory.count) 首 · 最近听过 \(env.libraryStore.playHistory.first?.title ?? "")")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+            .padding(14)
+            .glassCard(cornerRadius: 20, tint: AppTheme.accentPrimary)
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
     @ViewBuilder
     private func downloadStatusView(_ status: DownloadTaskStatus) -> some View {
         switch status {
@@ -645,6 +688,7 @@ private struct ConceptCBentoCard: View {
 private enum CollectionKind {
     case favorites
     case downloads
+    case history
 }
 
 private struct CollectionTracksView: View {
@@ -668,7 +712,7 @@ private struct CollectionTracksView: View {
                                 Text("播放全部（\(tracks.count) 首）")
                                     .font(.subheadline.weight(.semibold))
                             }
-                            .foregroundStyle(.white)
+                            .foregroundStyle(AppTheme.accentInkForeground)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
                             .background(AppTheme.accentInk, in: Capsule())
@@ -681,9 +725,9 @@ private struct CollectionTracksView: View {
 
                 if tracks.isEmpty {
                     ContentUnavailableView(
-                        kind == .favorites ? "暂无收藏歌曲" : "暂无离线歌曲",
-                        systemImage: kind == .favorites ? "heart" : "arrow.down.circle",
-                        description: Text(kind == .favorites ? "在搜索或播放页点亮红心即可收藏" : "在搜索页长按或播放页点击下载")
+                        emptyTitle,
+                        systemImage: emptyIcon,
+                        description: Text(emptyDescription)
                     )
                     .listRowBackground(Color.clear)
                 } else {
@@ -702,11 +746,14 @@ private struct CollectionTracksView: View {
                             .buttonStyle(.plain)
                             .listRowBackground(AppTheme.surfaceRow)
                             .swipeActions {
-                                Button(kind == .favorites ? "取消收藏" : "删除离线", role: .destructive) {
-                                    if kind == .favorites {
+                                Button(swipeActionTitle, role: .destructive) {
+                                    switch kind {
+                                    case .favorites:
                                         env.libraryStore.toggleFavorite(track)
-                                    } else {
+                                    case .downloads:
                                         try? env.downloadManager.deleteDownload(trackKey: DownloadManager.trackKey(track))
+                                    case .history:
+                                        env.libraryStore.removeFromPlayHistory(track)
                                     }
                                 }
                             }
@@ -719,6 +766,47 @@ private struct CollectionTracksView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            if kind == .history && !tracks.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("清空", role: .destructive) {
+                        env.libraryStore.clearPlayHistory()
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyTitle: String {
+        switch kind {
+        case .favorites: return "暂无收藏歌曲"
+        case .downloads: return "暂无离线歌曲"
+        case .history: return "暂无播放历史"
+        }
+    }
+
+    private var emptyIcon: String {
+        switch kind {
+        case .favorites: return "heart"
+        case .downloads: return "arrow.down.circle"
+        case .history: return "clock.arrow.circlepath"
+        }
+    }
+
+    private var emptyDescription: String {
+        switch kind {
+        case .favorites: return "在搜索或播放页点亮红心即可收藏"
+        case .downloads: return "在搜索页长按或播放页点击下载"
+        case .history: return "播放任意歌曲后会自动记录到这里"
+        }
+    }
+
+    private var swipeActionTitle: String {
+        switch kind {
+        case .favorites: return "取消收藏"
+        case .downloads: return "删除离线"
+        case .history: return "移除记录"
+        }
     }
 }
 

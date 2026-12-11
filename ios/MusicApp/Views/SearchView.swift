@@ -17,11 +17,22 @@ struct SearchView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var searchGeneration: UInt64 = 0
 
+    private static let allSourcesId = "__all_sources__"
+
     private var providers: [any MusicSourceProvider] {
         env.pluginManager.enabledCatalogProviders() + env.remoteLibraryManager.enabledSearchProviders()
     }
 
+    private var isAggregatedSearch: Bool {
+        guard providers.count >= 2 else { return false }
+        if let id = selectedSourceId {
+            return id == Self.allSourcesId
+        }
+        return true
+    }
+
     private var activeProvider: (any MusicSourceProvider)? {
+        if isAggregatedSearch { return nil }
         if let id = selectedSourceId, let match = providers.first(where: { $0.sourceId == id }) {
             return match
         }
@@ -141,42 +152,49 @@ struct SearchView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    if providers.count >= 2 {
+                        sourceChip(title: "全部源", sourceId: Self.allSourcesId, selected: isAggregatedSearch)
+                    }
                     ForEach(providers, id: \.sourceId) { provider in
-                        let selected = activeProvider?.sourceId == provider.sourceId
-                        Button {
-                            selectedSourceId = provider.sourceId
-                            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                startSearch(reset: true)
-                            } else {
-                                trackResults = []
-                                sheetResults = []
-                                errorMessage = nil
-                                isEnd = true
-                            }
-                        } label: {
-                            Text(provider.displayName)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(selected ? AppTheme.accentInkForeground : AppTheme.textSecondary)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(
-                                    selected ? AppTheme.accentInk : AppTheme.surfacePill,
-                                    in: Capsule()
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(
-                                        selected ? Color.clear : AppTheme.borderHairline,
-                                        lineWidth: 0.8
-                                    )
-                                )
-                                .shadow(color: AppTheme.softShadow, radius: 6, y: 2)
-                        }
-                        .buttonStyle(.plain)
+                        let selected = !isAggregatedSearch && activeProvider?.sourceId == provider.sourceId
+                        sourceChip(title: provider.displayName, sourceId: provider.sourceId, selected: selected)
                     }
                 }
                 .padding(.vertical, 2)
             }
         }
+    }
+
+    private func sourceChip(title: String, sourceId: String, selected: Bool) -> some View {
+        Button {
+            selectedSourceId = sourceId
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                startSearch(reset: true)
+            } else {
+                trackResults = []
+                sheetResults = []
+                errorMessage = nil
+                isEnd = true
+            }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(selected ? AppTheme.accentInkForeground : AppTheme.textSecondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(
+                    selected ? AppTheme.accentInk : AppTheme.surfacePill,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        selected ? Color.clear : AppTheme.borderHairline,
+                        lineWidth: 0.8
+                    )
+                )
+                .shadow(color: AppTheme.softShadow, radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
     }
 
     private func modeChip(title: String, mode: SearchType, icon: String) -> some View {
@@ -358,7 +376,7 @@ struct SearchView: View {
 
     private func performSearch(reset: Bool, mode: SearchType, generation: UInt64) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let provider = activeProvider else { return }
+        guard !trimmed.isEmpty else { return }
 
         let targetPage = reset ? 1 : page + 1
         if reset {
@@ -373,6 +391,18 @@ struct SearchView: View {
             }
         }
 
+        if isAggregatedSearch {
+            await performAggregatedSearch(
+                query: trimmed,
+                targetPage: targetPage,
+                reset: reset,
+                mode: mode,
+                generation: generation
+            )
+            return
+        }
+
+        guard let provider = activeProvider else { return }
         do {
             if mode == .music {
                 let searchPage = try await provider.search(query: trimmed, page: targetPage, type: .music)
@@ -393,6 +423,129 @@ struct SearchView: View {
             guard searchGeneration == generation else { return }
             errorMessage = LogRedactor.redact(error.localizedDescription)
         }
+    }
+
+    private func performAggregatedSearch(
+        query: String,
+        targetPage: Int,
+        reset: Bool,
+        mode: SearchType,
+        generation: UInt64
+    ) async {
+        let targets = providers
+        guard !targets.isEmpty else { return }
+
+        if mode == .music {
+            var buckets: [(index: Int, tracks: [Track], isEnd: Bool)] = []
+            var failures: [String] = []
+            await withTaskGroup(of: (Int, String, Result<SearchPage, Error>).self) { group in
+                for (idx, provider) in targets.enumerated() {
+                    let name = provider.displayName
+                    group.addTask {
+                        do {
+                            let res = try await provider.search(query: query, page: targetPage, type: .music)
+                            return (idx, name, .success(res))
+                        } catch {
+                            return (idx, name, .failure(error))
+                        }
+                    }
+                }
+                for await (idx, name, result) in group {
+                    switch result {
+                    case .success(let pageRes):
+                        buckets.append((idx, pageRes.tracks, pageRes.isEnd))
+                    case .failure(let err):
+                        if !(err is CancellationError) {
+                            failures.append("\(name): \(LogRedactor.redact(err.localizedDescription))")
+                        }
+                    }
+                }
+            }
+            guard !Task.isCancelled, searchGeneration == generation else { return }
+            let ordered = buckets.sorted { $0.index < $1.index }
+            let merged = interleaveTracks(ordered.map(\.tracks), existing: reset ? [] : trackResults)
+            page = targetPage
+            if reset {
+                trackResults = merged
+            } else {
+                trackResults.append(contentsOf: merged)
+            }
+            isEnd = ordered.isEmpty || ordered.allSatisfy(\.isEnd)
+            if !failures.isEmpty {
+                errorMessage = ordered.isEmpty ? failures.joined(separator: "\n") : "部分源未返回：\(failures.count) 个失败"
+            }
+        } else {
+            var buckets: [(index: Int, sheets: [RemotePlaylist], isEnd: Bool)] = []
+            var failures: [String] = []
+            await withTaskGroup(of: (Int, String, Result<PlaylistSearchPage, Error>).self) { group in
+                for (idx, provider) in targets.enumerated() {
+                    let name = provider.displayName
+                    group.addTask {
+                        do {
+                            let res = try await provider.searchSheets(query: query, page: targetPage)
+                            return (idx, name, .success(res))
+                        } catch {
+                            return (idx, name, .failure(error))
+                        }
+                    }
+                }
+                for await (idx, name, result) in group {
+                    switch result {
+                    case .success(let pageRes):
+                        buckets.append((idx, pageRes.playlists, pageRes.isEnd))
+                    case .failure(let err):
+                        if !(err is CancellationError) {
+                            failures.append("\(name): \(LogRedactor.redact(err.localizedDescription))")
+                        }
+                    }
+                }
+            }
+            guard !Task.isCancelled, searchGeneration == generation else { return }
+            let ordered = buckets.sorted { $0.index < $1.index }
+            let merged = interleaveSheets(ordered.map(\.sheets), existing: reset ? [] : sheetResults)
+            page = targetPage
+            if reset {
+                sheetResults = merged
+            } else {
+                sheetResults.append(contentsOf: merged)
+            }
+            isEnd = ordered.isEmpty || ordered.allSatisfy(\.isEnd)
+            if !failures.isEmpty {
+                errorMessage = ordered.isEmpty ? failures.joined(separator: "\n") : "部分源未返回：\(failures.count) 个失败"
+            }
+        }
+    }
+
+    private func interleaveTracks(_ lists: [[Track]], existing: [Track]) -> [Track] {
+        var seen = Set(existing.map { "\($0.sourceId)::\($0.id)" })
+        var out: [Track] = []
+        let maxCount = lists.map(\.count).max() ?? 0
+        for row in 0..<maxCount {
+            for list in lists where row < list.count {
+                let item = list[row]
+                let key = "\(item.sourceId)::\(item.id)"
+                if seen.insert(key).inserted {
+                    out.append(item)
+                }
+            }
+        }
+        return out
+    }
+
+    private func interleaveSheets(_ lists: [[RemotePlaylist]], existing: [RemotePlaylist]) -> [RemotePlaylist] {
+        var seen = Set(existing.map { "\($0.sourceId)::\($0.id)" })
+        var out: [RemotePlaylist] = []
+        let maxCount = lists.map(\.count).max() ?? 0
+        for row in 0..<maxCount {
+            for list in lists where row < list.count {
+                let item = list[row]
+                let key = "\(item.sourceId)::\(item.id)"
+                if seen.insert(key).inserted {
+                    out.append(item)
+                }
+            }
+        }
+        return out
     }
 }
 

@@ -86,6 +86,25 @@ public final class FavoriteTrackRecord {
 }
 
 @Model
+public final class PlayHistoryRecord {
+    @Attribute(.unique) public var trackKey: String
+    public var trackJSON: Data
+    public var playedAt: Date
+    public var playCount: Int
+
+    public init(trackKey: String, trackJSON: Data, playedAt: Date = Date(), playCount: Int = 1) {
+        self.trackKey = trackKey
+        self.trackJSON = trackJSON
+        self.playedAt = playedAt
+        self.playCount = playCount
+    }
+
+    public func decodedTrack() -> Track? {
+        try? JSONDecoder().decode(Track.self, from: trackJSON)
+    }
+}
+
+@Model
 public final class UserPlaylistRecord {
     @Attribute(.unique) public var playlistId: String
     public var name: String
