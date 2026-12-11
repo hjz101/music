@@ -62,6 +62,14 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.bandGainsDB = Self.normalizedGains(bandGainsDB)
     }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        self.preset = try container.decodeIfPresent(EqualizerPreset.self, forKey: .preset) ?? .flat
+        let rawGains = try container.decodeIfPresent([Double].self, forKey: .bandGainsDB) ?? []
+        self.bandGainsDB = Self.normalizedGains(rawGains)
+    }
+
     public var isEffectivelyActive: Bool {
         isEnabled && bandGainsDB.contains { abs($0) >= 0.05 }
     }
@@ -84,18 +92,35 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// Pure Swift + Accelerate (`vDSP_biquad`) 5-band parametric peaking EQ processor.
-public final class EqualizerDSP: @unchecked Sendable {
-    public let sampleRate: Double
-    private let sectionCount: Int
-    private var setup: vDSP_biquad_Setup?
-    private var channelDelays: [[Float]] = []
-    private var isBypass: Bool = true
+/// Immutable biquad filter setup built off the audio render thread and swapped atomically under a short lock.
+final class EqualizerBiquadPlan: @unchecked Sendable {
+    let sampleRate: Double
+    let setup: vDSP_biquad_Setup?
+    let isBypass: Bool
 
-    public init(sampleRate: Double, settings: EqualizerSettings) {
+    init(sampleRate: Double, settings: EqualizerSettings) {
         self.sampleRate = max(8000, sampleRate)
-        self.sectionCount = EqualizerSettings.bandFrequenciesHz.count
-        configure(settings: settings)
+        guard settings.isEffectivelyActive else {
+            self.setup = nil
+            self.isBypass = true
+            return
+        }
+
+        let sectionCount = EqualizerSettings.bandFrequenciesHz.count
+        var coefficients: [Double] = []
+        coefficients.reserveCapacity(sectionCount * 5)
+        let gains = EqualizerSettings.normalizedGains(settings.bandGainsDB)
+        for (idx, freq) in EqualizerSettings.bandFrequenciesHz.enumerated() {
+            coefficients.append(contentsOf: EqualizerDSP.peakingCoefficients(
+                frequency: freq,
+                sampleRate: self.sampleRate,
+                gainDB: gains[idx],
+                q: 1.15
+            ))
+        }
+        let created = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(sectionCount))
+        self.setup = created
+        self.isBypass = (created == nil)
     }
 
     deinit {
@@ -103,43 +128,54 @@ public final class EqualizerDSP: @unchecked Sendable {
             vDSP_biquad_DestroySetup(setup)
         }
     }
+}
+
+/// Pure Swift + Accelerate (`vDSP_biquad`) 5-band parametric peaking EQ processor.
+/// Pre-allocates all delay & scratch buffers in `init` so `process(...)` performs zero heap allocations.
+public final class EqualizerDSP: @unchecked Sendable {
+    public let sampleRate: Double
+    private let sectionCount: Int
+    private var plan: EqualizerBiquadPlan
+    private var channelDelays: [[Float]]
+    private var scratchBuffer: [Float]
+
+    public init(
+        sampleRate: Double,
+        settings: EqualizerSettings,
+        channelCount: Int = 2,
+        maxFrames: Int = 4096
+    ) {
+        self.sampleRate = max(8000, sampleRate)
+        self.sectionCount = EqualizerSettings.bandFrequenciesHz.count
+        self.plan = EqualizerBiquadPlan(sampleRate: self.sampleRate, settings: settings)
+        let safeChannels = max(1, channelCount)
+        let delayLen = 2 * self.sectionCount + 2
+        self.channelDelays = (0..<safeChannels).map { _ in Array(repeating: 0, count: delayLen) }
+        self.scratchBuffer = Array(repeating: 0, count: max(256, maxFrames))
+    }
 
     public func configure(settings: EqualizerSettings) {
-        if let setup {
-            vDSP_biquad_DestroySetup(setup)
-            self.setup = nil
-        }
-        guard settings.isEffectivelyActive else {
-            isBypass = true
-            return
-        }
+        let nextPlan = EqualizerBiquadPlan(sampleRate: sampleRate, settings: settings)
+        _ = swapPlan(nextPlan)
+    }
 
-        var coefficients: [Double] = []
-        coefficients.reserveCapacity(sectionCount * 5)
-        let gains = EqualizerSettings.normalizedGains(settings.bandGainsDB)
-        for (idx, freq) in EqualizerSettings.bandFrequenciesHz.enumerated() {
-            let section = Self.peakingCoefficients(
-                frequency: freq,
-                sampleRate: sampleRate,
-                gainDB: gains[idx],
-                q: 1.15
-            )
-            coefficients.append(contentsOf: section)
-        }
-        self.setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(sectionCount))
-        self.isBypass = (self.setup == nil)
-        // Reset filter states cleanly when coefficients change
+    /// Swaps in a prebuilt plan (built off-lock) and returns the old plan so the caller can release it off-lock.
+    func swapPlan(_ nextPlan: EqualizerBiquadPlan) -> EqualizerBiquadPlan {
+        let previous = self.plan
+        self.plan = nextPlan
         for i in channelDelays.indices {
             for j in channelDelays[i].indices {
                 channelDelays[i][j] = 0
             }
         }
+        return previous
     }
 
-    /// Processes a single non-interleaved Float32 channel buffer in place.
+    /// Processes a single non-interleaved Float32 channel buffer in place with zero heap allocations.
     public func process(channel: Int, samples: UnsafeMutablePointer<Float>, count: Int) {
-        guard !isBypass, let setup, count > 0 else { return }
-        ensureChannelDelay(for: channel)
+        guard !plan.isBypass, let setup = plan.setup, count > 0, channel >= 0, channel < channelDelays.count else {
+            return
+        }
         vDSP_biquad(
             setup,
             &channelDelays[channel],
@@ -149,16 +185,35 @@ public final class EqualizerDSP: @unchecked Sendable {
             1,
             vDSP_Length(count)
         )
-        // Soft guard against digital clipping when multiple bands are boosted strongly
         var low: Float = -1.0
         var high: Float = 1.0
         vDSP_vclip(samples, 1, &low, &high, samples, 1, vDSP_Length(count))
     }
 
-    private func ensureChannelDelay(for channel: Int) {
-        let requiredDelayLen = 2 * sectionCount + 2
-        while channelDelays.count <= channel {
-            channelDelays.append(Array(repeating: 0, count: requiredDelayLen))
+    /// Processes interleaved Float32 samples in place using the pre-allocated scratch buffer (chunked if needed).
+    public func processInterleaved(samples: UnsafeMutablePointer<Float>, frames: Int, channels: Int) {
+        guard !plan.isBypass, plan.setup != nil, frames > 0, channels > 0 else { return }
+        let processChannels = min(channels, channelDelays.count)
+        let chunkCap = scratchBuffer.count
+        guard chunkCap > 0 else { return }
+
+        var offset = 0
+        while offset < frames {
+            let chunkFrames = min(chunkCap, frames - offset)
+            for ch in 0..<processChannels {
+                for f in 0..<chunkFrames {
+                    scratchBuffer[f] = samples[(offset + f) * channels + ch]
+                }
+                scratchBuffer.withUnsafeMutableBufferPointer { buf in
+                    if let base = buf.baseAddress {
+                        process(channel: ch, samples: base, count: chunkFrames)
+                    }
+                }
+                for f in 0..<chunkFrames {
+                    samples[(offset + f) * channels + ch] = scratchBuffer[f]
+                }
+            }
+            offset += chunkFrames
         }
     }
 
@@ -189,48 +244,74 @@ public final class EqualizerDSP: @unchecked Sendable {
     }
 }
 
-/// Thread-safe shared EQ state attached to `AVPlayerItem.audioMix` via `MTAudioProcessingTap`.
-final class EqualizerTapController: @unchecked Sendable {
+/// Per-`MTAudioProcessingTap` isolated context so overlapping `AVPlayerItem` prepare/unprepare calls never clobber each other.
+final class EqualizerTapInstance: @unchecked Sendable {
+    private let id = ObjectIdentifier(NSObject())
+    private weak var controller: EqualizerTapController?
     private var lock = os_unfair_lock_s()
-    private var settings: EqualizerSettings = EqualizerSettings()
     private var dsp: EqualizerDSP?
-    private var currentSampleRate: Double = 44100
-    private var currentFormat: AudioStreamBasicDescription?
+    private var format: AudioStreamBasicDescription?
+    private var sampleRate: Double = 0
 
-    func update(settings: EqualizerSettings) {
+    init(controller: EqualizerTapController) {
+        self.controller = controller
+    }
+
+    func activeSampleRate() -> Double {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
-        self.settings = settings
-        if let dsp {
-            dsp.configure(settings: settings)
+        return sampleRate
+    }
+
+    /// Swaps in a prebuilt plan with minimal lock hold time and destroys the previous plan outside the lock.
+    func applyPlan(_ plan: EqualizerBiquadPlan) {
+        var oldPlan: EqualizerBiquadPlan?
+        os_unfair_lock_lock(&lock)
+        if let dsp, abs(dsp.sampleRate - plan.sampleRate) < 1.0 {
+            oldPlan = dsp.swapPlan(plan)
         }
+        os_unfair_lock_unlock(&lock)
+        _ = oldPlan // Destroyed off-lock
     }
 
-    func currentSettings() -> EqualizerSettings {
+    func prepare(maxFrames: CMItemCount, format: AudioStreamBasicDescription) {
+        let sr = format.mSampleRate > 0 ? format.mSampleRate : 44100
+        let channels = max(1, Int(format.mChannelsPerFrame))
+        let settings = controller?.currentSettings() ?? EqualizerSettings()
+        // Construct DSP & pre-allocate all buffers outside the render lock
+        let builtDSP = EqualizerDSP(
+            sampleRate: sr,
+            settings: settings,
+            channelCount: channels,
+            maxFrames: max(256, Int(maxFrames))
+        )
+        var oldDSP: EqualizerDSP?
         os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
-        return settings
+        oldDSP = self.dsp
+        self.format = format
+        self.sampleRate = sr
+        self.dsp = builtDSP
+        os_unfair_lock_unlock(&lock)
+        _ = oldDSP
+        controller?.register(instance: self)
     }
 
-    fileprivate func prepare(format: AudioStreamBasicDescription) {
+    func unprepare() {
+        controller?.unregister(instance: self)
+        var oldDSP: EqualizerDSP?
         os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
-        currentFormat = format
-        currentSampleRate = format.mSampleRate > 0 ? format.mSampleRate : 44100
-        dsp = EqualizerDSP(sampleRate: currentSampleRate, settings: settings)
+        oldDSP = self.dsp
+        self.dsp = nil
+        self.format = nil
+        self.sampleRate = 0
+        os_unfair_lock_unlock(&lock)
+        _ = oldDSP // Destroyed off-lock
     }
 
-    fileprivate func unprepare() {
-        os_unfair_lock_lock(&lock)
+    func process(bufferList: UnsafeMutableAudioBufferListPointer, frameCount: CMItemCount) {
+        guard os_unfair_lock_trylock(&lock) else { return }
         defer { os_unfair_lock_unlock(&lock) }
-        dsp = nil
-        currentFormat = nil
-    }
-
-    fileprivate func process(bufferList: UnsafeMutableAudioBufferListPointer, frameCount: CMItemCount) {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
-        guard let dsp, settings.isEffectivelyActive, let format = currentFormat else { return }
+        guard let dsp, let format else { return }
         let isFloat32 = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0 && format.mBitsPerChannel == 32
         guard isFloat32 else { return }
 
@@ -248,21 +329,61 @@ final class EqualizerTapController: @unchecked Sendable {
             let frames = min(Int(frameCount), totalSamples / channels)
             guard frames > 0 else { return }
             let interleaved = mData.assumingMemoryBound(to: Float.self)
-            var scratch = Array<Float>(repeating: 0, count: frames)
-            for ch in 0..<channels {
-                for f in 0..<frames {
-                    scratch[f] = interleaved[f * channels + ch]
-                }
-                scratch.withUnsafeMutableBufferPointer { buf in
-                    if let base = buf.baseAddress {
-                        dsp.process(channel: ch, samples: base, count: frames)
-                    }
-                }
-                for f in 0..<frames {
-                    interleaved[f * channels + ch] = scratch[f]
-                }
-            }
+            dsp.processInterleaved(samples: interleaved, frames: frames, channels: channels)
         }
+    }
+}
+
+/// Manages shared EQ settings and fans out prebuilt `EqualizerBiquadPlan`s to all active per-item tap instances.
+final class EqualizerTapController: @unchecked Sendable {
+    private struct WeakTap {
+        weak var value: EqualizerTapInstance?
+    }
+
+    private var lock = os_unfair_lock_s()
+    private var settings: EqualizerSettings = EqualizerSettings()
+    private var activeInstances: [WeakTap] = []
+
+    func update(settings: EqualizerSettings) {
+        let liveInstances: [EqualizerTapInstance]
+        os_unfair_lock_lock(&lock)
+        self.settings = settings
+        activeInstances.removeAll { $0.value == nil }
+        liveInstances = activeInstances.compactMap(\.value)
+        os_unfair_lock_unlock(&lock)
+
+        // Build vDSP setups off-lock per distinct sample rate, then swap briefly into each tap.
+        var plansByRate: [Int: EqualizerBiquadPlan] = [:]
+        for instance in liveInstances {
+            let sr = instance.activeSampleRate()
+            guard sr > 0 else { continue }
+            let rateKey = Int(sr.rounded())
+            let plan = plansByRate[rateKey] ?? {
+                let p = EqualizerBiquadPlan(sampleRate: sr, settings: settings)
+                plansByRate[rateKey] = p
+                return p
+            }()
+            instance.applyPlan(plan)
+        }
+    }
+
+    func currentSettings() -> EqualizerSettings {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return settings
+    }
+
+    fileprivate func register(instance: EqualizerTapInstance) {
+        os_unfair_lock_lock(&lock)
+        activeInstances.removeAll { $0.value == nil || $0.value === instance }
+        activeInstances.append(WeakTap(value: instance))
+        os_unfair_lock_unlock(&lock)
+    }
+
+    fileprivate func unregister(instance: EqualizerTapInstance) {
+        os_unfair_lock_lock(&lock)
+        activeInstances.removeAll { $0.value == nil || $0.value === instance }
+        os_unfair_lock_unlock(&lock)
     }
 
     @MainActor
@@ -272,26 +393,27 @@ final class EqualizerTapController: @unchecked Sendable {
             return nil
         }
 
-        let retainedSelf = Unmanaged.passRetained(self).toOpaque()
+        let instance = EqualizerTapInstance(controller: self)
+        let retainedInstance = Unmanaged.passRetained(instance).toOpaque()
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: retainedSelf,
+            clientInfo: retainedInstance,
             init: { _, clientInfo, tapStorageOut in
                 tapStorageOut.pointee = clientInfo
             },
             finalize: { tap in
                 let storage = MTAudioProcessingTapGetStorage(tap)
-                Unmanaged<EqualizerTapController>.fromOpaque(storage).release()
+                Unmanaged<EqualizerTapInstance>.fromOpaque(storage).release()
             },
-            prepare: { tap, _, processingFormat in
+            prepare: { tap, maxFrames, processingFormat in
                 let storage = MTAudioProcessingTapGetStorage(tap)
-                let controller = Unmanaged<EqualizerTapController>.fromOpaque(storage).takeUnretainedValue()
-                controller.prepare(format: processingFormat.pointee)
+                let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
+                inst.prepare(maxFrames: maxFrames, format: processingFormat.pointee)
             },
             unprepare: { tap in
                 let storage = MTAudioProcessingTapGetStorage(tap)
-                let controller = Unmanaged<EqualizerTapController>.fromOpaque(storage).takeUnretainedValue()
-                controller.unprepare()
+                let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
+                inst.unprepare()
             },
             process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
                 let status = MTAudioProcessingTapGetSourceAudio(
@@ -304,9 +426,9 @@ final class EqualizerTapController: @unchecked Sendable {
                 )
                 guard status == noErr else { return }
                 let storage = MTAudioProcessingTapGetStorage(tap)
-                let controller = Unmanaged<EqualizerTapController>.fromOpaque(storage).takeUnretainedValue()
+                let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
                 let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
-                controller.process(bufferList: buffers, frameCount: numberFramesOut.pointee)
+                inst.process(bufferList: buffers, frameCount: numberFramesOut.pointee)
             }
         )
 
@@ -318,7 +440,7 @@ final class EqualizerTapController: @unchecked Sendable {
             &tap
         )
         guard err == noErr, let createdTap = tap else {
-            Unmanaged<EqualizerTapController>.fromOpaque(retainedSelf).release()
+            Unmanaged<EqualizerTapInstance>.fromOpaque(retainedInstance).release()
             return nil
         }
 

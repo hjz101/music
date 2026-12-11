@@ -100,6 +100,8 @@ struct LocalLibraryView: View {
 
                 Section("已导入单曲") {
                     let displayedSingles = sortOption.apply(to: env.localLibraryManager.singleTracks, query: filterQuery)
+                    let visibleIds = Set(displayedSingles.map(\.id))
+                    let allVisibleSelected = !visibleIds.isEmpty && visibleIds.isSubset(of: selectedIds)
                     let selectedSingles = displayedSingles.filter { selectedIds.contains($0.id) }
                     if env.localLibraryManager.singleTracks.isEmpty {
                         Text("支持 MP3 / M4A / AAC / FLAC / ALAC / WAV / AIFF")
@@ -114,11 +116,11 @@ struct LocalLibraryView: View {
                     } else {
                         if isSelecting {
                             HStack(spacing: 10) {
-                                Button(selectedIds.count == displayedSingles.count ? "取消全选" : "全选") {
-                                    if selectedIds.count == displayedSingles.count {
-                                        selectedIds.removeAll()
+                                Button(allVisibleSelected ? "取消全选" : "全选") {
+                                    if allVisibleSelected {
+                                        selectedIds.subtract(visibleIds)
                                     } else {
-                                        selectedIds = Set(displayedSingles.map(\.id))
+                                        selectedIds.formUnion(visibleIds)
                                     }
                                 }
                                 .font(.caption.weight(.semibold))
@@ -129,14 +131,15 @@ struct LocalLibraryView: View {
                                 .font(.caption.weight(.semibold))
                                 .disabled(selectedSingles.isEmpty)
                                 Button("移除", role: .destructive) {
-                                    for id in selectedIds {
+                                    let idsToRemove = Set(selectedSingles.map(\.id))
+                                    for id in idsToRemove {
                                         try? env.localLibraryManager.removeTrack(id: id)
                                     }
-                                    selectedIds.removeAll()
+                                    selectedIds.subtract(idsToRemove)
                                     isSelecting = false
                                 }
                                 .font(.caption.weight(.semibold))
-                                .disabled(selectedIds.isEmpty)
+                                .disabled(selectedSingles.isEmpty)
                             }
                             .listRowBackground(AppTheme.surfaceRowActive)
                         } else {

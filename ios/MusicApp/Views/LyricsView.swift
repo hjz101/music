@@ -56,6 +56,10 @@ struct LyricsView: View {
                             endPoint: .bottom
                         )
                     )
+                    .onAppear {
+                        guard document.isSynced, let activeIndex, document.lines.indices.contains(activeIndex) else { return }
+                        proxy.scrollTo(document.lines[activeIndex].id, anchor: .center)
+                    }
                     .onChange(of: activeIndex) { _, newIndex in
                         guard document.isSynced, let newIndex, document.lines.indices.contains(newIndex) else { return }
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {

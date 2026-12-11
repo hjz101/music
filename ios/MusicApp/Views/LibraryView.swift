@@ -124,7 +124,6 @@ struct LibraryView: View {
             NavigationLink {
                 CollectionTracksView(
                     title: "我喜欢",
-                    tracks: env.libraryStore.favorites,
                     kind: .favorites
                 )
             } label: {
@@ -145,7 +144,6 @@ struct LibraryView: View {
             NavigationLink {
                 CollectionTracksView(
                     title: "离线歌曲",
-                    tracks: downloadedTracks,
                     kind: .downloads
                 )
             } label: {
@@ -378,7 +376,7 @@ struct LibraryView: View {
                                         .shadow(color: AppTheme.accentPrimary.opacity(0.18), radius: 8, y: 3)
                                     Text("新建歌单")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .foregroundStyle(Color(red: 0.14, green: 0.15, blue: 0.22))
                                 }
                             }
                             .frame(width: 144, height: 144)
@@ -419,7 +417,7 @@ struct LibraryView: View {
                                         .shadow(color: AppTheme.accentSecondary.opacity(0.18), radius: 8, y: 3)
                                     Text("链接导入")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .foregroundStyle(Color(red: 0.14, green: 0.15, blue: 0.22))
                                 }
                             }
                             .frame(width: 144, height: 144)
@@ -515,7 +513,7 @@ struct LibraryView: View {
                         } label: {
                             Label("导入本地音乐", systemImage: "folder.badge.plus")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(AppTheme.accentInkForeground)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 9)
                                 .background(AppTheme.accentInk, in: Capsule())
@@ -559,7 +557,7 @@ struct LibraryView: View {
 
                         if idx < previewTracks.count - 1 {
                             Divider()
-                                .overlay(Color.black.opacity(0.05))
+                                .overlay(AppTheme.surfaceSubtle)
                                 .padding(.leading, 74)
                         }
                     }
@@ -573,7 +571,6 @@ struct LibraryView: View {
         NavigationLink {
             CollectionTracksView(
                 title: "最近播放",
-                tracks: env.libraryStore.playHistory,
                 kind: .history
             )
         } label: {
@@ -694,7 +691,6 @@ private enum CollectionKind {
 private struct CollectionTracksView: View {
     @Environment(AppEnvironment.self) private var env
     let title: String
-    let tracks: [Track]
     let kind: CollectionKind
 
     @State private var sortOption: TrackSortOption = .defaultOrder
@@ -703,16 +699,30 @@ private struct CollectionTracksView: View {
     @State private var selectedKeys: Set<String> = []
     @State private var showBatchPlaylistSheet = false
 
+    private var tracks: [Track] {
+        switch kind {
+        case .favorites:
+            return env.libraryStore.favorites
+        case .downloads:
+            return env.downloadManager.downloadedRecords.compactMap { $0.decodedTrack() }
+        case .history:
+            return env.libraryStore.playHistory
+        }
+    }
+
     private func trackKey(_ track: Track) -> String {
         "\(track.sourceId)::\(track.id)"
     }
 
     var body: some View {
-        let displayedTracks = sortOption.apply(to: tracks, query: filterQuery)
+        let currentTracks = tracks
+        let displayedTracks = sortOption.apply(to: currentTracks, query: filterQuery)
+        let visibleKeys = Set(displayedTracks.map(trackKey))
+        let allVisibleSelected = !visibleKeys.isEmpty && visibleKeys.isSubset(of: selectedKeys)
         let selectedTracks = displayedTracks.filter { selectedKeys.contains(trackKey($0)) }
 
         ZStack {
-            PastelMeshBackground(artworkURL: tracks.first?.artworkURL, artworkOpacity: 0.22)
+            PastelMeshBackground(artworkURL: currentTracks.first?.artworkURL, artworkOpacity: 0.22)
 
             List {
                 if !displayedTracks.isEmpty && !isSelecting {
@@ -739,11 +749,11 @@ private struct CollectionTracksView: View {
                 if isSelecting && !displayedTracks.isEmpty {
                     Section {
                         HStack(spacing: 10) {
-                            Button(selectedKeys.count == displayedTracks.count ? "取消全选" : "全选") {
-                                if selectedKeys.count == displayedTracks.count {
-                                    selectedKeys.removeAll()
+                            Button(allVisibleSelected ? "取消全选" : "全选") {
+                                if allVisibleSelected {
+                                    selectedKeys.subtract(visibleKeys)
                                 } else {
-                                    selectedKeys = Set(displayedTracks.map(trackKey))
+                                    selectedKeys.formUnion(visibleKeys)
                                 }
                             }
                             .font(.caption.weight(.semibold))
@@ -775,7 +785,7 @@ private struct CollectionTracksView: View {
                                 for track in selectedTracks {
                                     removeSingle(track)
                                 }
-                                selectedKeys.removeAll()
+                                selectedKeys.subtract(Set(selectedTracks.map(trackKey)))
                                 isSelecting = false
                             }
                             .font(.caption.weight(.semibold))
@@ -787,14 +797,14 @@ private struct CollectionTracksView: View {
 
                 if displayedTracks.isEmpty {
                     ContentUnavailableView(
-                        tracks.isEmpty ? emptyTitle : "无匹配歌曲",
+                        currentTracks.isEmpty ? emptyTitle : "无匹配歌曲",
                         systemImage: emptyIcon,
-                        description: Text(tracks.isEmpty ? emptyDescription : "请尝试调整筛选关键词")
+                        description: Text(currentTracks.isEmpty ? emptyDescription : "请尝试调整筛选关键词")
                     )
                     .listRowBackground(Color.clear)
                 } else {
                     Section {
-                        ForEach(Array(displayedTracks.enumerated()), id: \.offset) { idx, track in
+                        ForEach(displayedTracks, id: \.self) { track in
                             let key = trackKey(track)
                             Button {
                                 if isSelecting {
@@ -803,7 +813,7 @@ private struct CollectionTracksView: View {
                                     } else {
                                         selectedKeys.insert(key)
                                     }
-                                } else {
+                                } else if let idx = displayedTracks.firstIndex(where: { trackKey($0) == key }) {
                                     env.playerService.play(tracks: displayedTracks, startIndex: idx)
                                 }
                             } label: {
@@ -855,14 +865,14 @@ private struct CollectionTracksView: View {
                     Image(systemName: "arrow.up.arrow.down")
                 }
 
-                if !tracks.isEmpty {
+                if !currentTracks.isEmpty {
                     Button(isSelecting ? "完成" : "管理") {
                         isSelecting.toggle()
                         if !isSelecting { selectedKeys.removeAll() }
                     }
                 }
 
-                if kind == .history && !tracks.isEmpty && !isSelecting {
+                if kind == .history && !currentTracks.isEmpty && !isSelecting {
                     Button("清空", role: .destructive) {
                         env.libraryStore.clearPlayHistory()
                     }

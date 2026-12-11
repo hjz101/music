@@ -29,6 +29,7 @@ public final class PluginManager {
     private var catalogAdapters: [String: MusicFreePluginAdapter] = [:]
     private var lxResolvers: [String: LXPluginResolver] = [:]
     private var qtResolvers: [String: QTPluginResolver] = [:]
+    private var toggleGenerationByPluginId: [String: UInt64] = [:]
 
     public init(
         modelContext: ModelContext,
@@ -88,19 +89,31 @@ public final class PluginManager {
     }
 
     public func importPlugin(code: String, sourceURL: URL? = nil) async throws -> InstalledPluginRecord {
+        if let sourceURL {
+            try Self.validatePluginURL(sourceURL)
+        }
         let kind = try PluginFormatDetector.detect(code: code)
+        let preExisting = sourceURL.flatMap { url in
+            installedPlugins.first(where: { $0.sourceURLString == url.absoluteString })
+        }
+        let provisionalId = preExisting?.pluginId ?? UUID().uuidString
+
+        // Atomic validation: instantiate & verify in memory BEFORE mutating state, disk, or SwiftData.
+        var loaded = try await buildRuntime(pluginId: provisionalId, protocolKind: kind, code: code)
+        var metadata = loaded.metadata
+
+        // Re-check after await in case a concurrent import inserted the same sourceURL.
         let existingRecord = sourceURL.flatMap { url in
             installedPlugins.first(where: { $0.sourceURLString == url.absoluteString })
         }
-        let pluginId = existingRecord?.pluginId ?? UUID().uuidString
-
-        // Atomic validation: instantiate & verify in memory BEFORE mutating state, disk, or SwiftData.
-        let loaded = try await buildRuntime(pluginId: pluginId, protocolKind: kind, code: code)
-        let metadata = loaded.metadata
+        let pluginId = existingRecord?.pluginId ?? provisionalId
+        if pluginId != provisionalId {
+            loaded = try await buildRuntime(pluginId: pluginId, protocolKind: kind, code: code)
+            metadata = loaded.metadata
+        }
 
         try FileManager.default.createDirectory(at: pluginsDirectory, withIntermediateDirectories: true)
         let destURL = scriptFileURL(for: pluginId)
-        try code.write(to: destURL, atomically: true, encoding: .utf8)
 
         let userVarsJSON = (try? String(data: JSONEncoder().encode(metadata.userVariables), encoding: .utf8)) ?? "[]"
         let platformMap = metadata.supportedQualitiesByPlatform.reduce(into: [String: [String]]()) { acc, pair in
@@ -109,6 +122,17 @@ public final class PluginManager {
         let platformsJSON = (try? String(data: JSONEncoder().encode(platformMap), encoding: .utf8)) ?? "{}"
 
         if let record = existingRecord {
+            let previousDiskCode = try? String(contentsOf: destURL, encoding: .utf8)
+            try code.write(to: destURL, atomically: true, encoding: .utf8)
+            let oldName = record.name
+            let oldVersion = record.version
+            let oldAuthor = record.author
+            let oldDesc = record.pluginDescription
+            let oldProto = record.protocolKindRaw
+            let oldPlatform = record.platformName
+            let oldVars = record.userVariablesSpecJSON
+            let oldPlatforms = record.supportedPlatformsJSON
+
             record.name = metadata.name
             record.version = metadata.version
             record.author = metadata.author
@@ -117,7 +141,22 @@ public final class PluginManager {
             record.platformName = metadata.platformName
             record.userVariablesSpecJSON = userVarsJSON
             record.supportedPlatformsJSON = platformsJSON
-            try modelContext.save()
+            do {
+                try modelContext.save()
+            } catch {
+                record.name = oldName
+                record.version = oldVersion
+                record.author = oldAuthor
+                record.pluginDescription = oldDesc
+                record.protocolKindRaw = oldProto
+                record.platformName = oldPlatform
+                record.userVariablesSpecJSON = oldVars
+                record.supportedPlatformsJSON = oldPlatforms
+                if let previousDiskCode {
+                    try? previousDiskCode.write(to: destURL, atomically: true, encoding: .utf8)
+                }
+                throw error
+            }
 
             unloadRuntime(pluginId: pluginId)
             if record.isEnabled {
@@ -127,6 +166,7 @@ public final class PluginManager {
             return record
         }
 
+        try code.write(to: destURL, atomically: true, encoding: .utf8)
         let nextPriority = (installedPlugins.map(\.resolverPriority).max() ?? -1) + 1
         let record = InstalledPluginRecord(
             pluginId: pluginId,
@@ -158,6 +198,7 @@ public final class PluginManager {
     }
 
     public func importFromURL(_ url: URL) async throws -> [InstalledPluginRecord] {
+        try Self.validatePluginURL(url)
         let resp = try await httpClient.send(HTTPBridgeRequest(url: url, method: "GET", timeoutSeconds: 15))
         guard (200..<300).contains(resp.statusCode) else {
             throw PluginError.executionFailed("拉取插件失败：HTTP \(resp.statusCode)")
@@ -170,8 +211,12 @@ public final class PluginManager {
            let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let list = root["plugins"] as? [[String: Any]] {
             var imported: [InstalledPluginRecord] = []
+            var seenURLs: Set<String> = []
             for entry in list {
-                guard let urlStr = entry["url"] as? String, let pluginURL = URL(string: urlStr) else { continue }
+                guard let urlStr = entry["url"] as? String,
+                      let pluginURL = URL(string: urlStr),
+                      (try? Self.validatePluginURL(pluginURL)) != nil,
+                      seenURLs.insert(pluginURL.absoluteString).inserted else { continue }
                 guard let scriptResp = try? await httpClient.send(HTTPBridgeRequest(url: pluginURL, method: "GET", timeoutSeconds: 15)),
                       (200..<300).contains(scriptResp.statusCode) else { continue }
                 if let rec = try? await importPlugin(code: scriptResp.body, sourceURL: pluginURL) {
@@ -195,7 +240,7 @@ public final class PluginManager {
     }
 
     public func saveSubscriptionURL(_ url: URL, name: String? = nil) {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+        guard (try? Self.validatePluginURL(url)) != nil else { return }
         let display = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         upsertSubscription(
             urlString: url.absoluteString,
@@ -209,6 +254,7 @@ public final class PluginManager {
         guard let url = URL(string: urlString) else {
             throw PluginError.executionFailed("订阅 URL 无效")
         }
+        try Self.validatePluginURL(url)
         let updated = try await importFromURL(url)
         return updated.count
     }
@@ -227,6 +273,7 @@ public final class PluginManager {
     }
 
     public func deleteSubscription(urlString: String) throws {
+        guard hasSubscriptionEntity else { return }
         let descriptor = FetchDescriptor<PluginSubscriptionRecord>(
             predicate: #Predicate { $0.urlString == urlString }
         )
@@ -243,6 +290,7 @@ public final class PluginManager {
               let url = URL(string: urlStr) else {
             throw PluginError.executionFailed("该插件无远端来源 URL，无法自动更新")
         }
+        try Self.validatePluginURL(url)
         let imported = try await importFromURL(url)
         return imported.first ?? record
     }
@@ -293,16 +341,26 @@ public final class PluginManager {
 
     public func setEnabled(_ enabled: Bool, forPluginId pluginId: String) async throws {
         guard let record = installedPlugins.first(where: { $0.pluginId == pluginId }) else { return }
+        let nextGen = (toggleGenerationByPluginId[pluginId] ?? 0) &+ 1
+        toggleGenerationByPluginId[pluginId] = nextGen
+
         if enabled {
             let code = try String(contentsOf: scriptFileURL(for: pluginId), encoding: .utf8)
             let loaded = try await buildRuntime(pluginId: pluginId, protocolKind: record.protocolKind, code: code)
+            guard toggleGenerationByPluginId[pluginId] == nextGen,
+                  let currentRecord = installedPlugins.first(where: { $0.pluginId == pluginId }) else {
+                return
+            }
             registerRuntime(loaded, pluginId: pluginId)
+            currentRecord.isEnabled = true
+            try modelContext.save()
+            reloadRecords()
         } else {
             unloadRuntime(pluginId: pluginId)
+            record.isEnabled = false
+            try modelContext.save()
+            reloadRecords()
         }
-        record.isEnabled = enabled
-        try modelContext.save()
-        reloadRecords()
     }
 
     public func moveResolver(fromOffsets source: IndexSet, toOffset destination: Int) {
@@ -322,6 +380,7 @@ public final class PluginManager {
     }
 
     public func deletePlugin(id pluginId: String) throws {
+        toggleGenerationByPluginId[pluginId] = (toggleGenerationByPluginId[pluginId] ?? 0) &+ 1
         guard let record = installedPlugins.first(where: { $0.pluginId == pluginId }) else { return }
         unloadRuntime(pluginId: pluginId)
         for spec in record.decodedUserVariableSpecs() {
@@ -480,6 +539,15 @@ public final class PluginManager {
         catalogAdapters.removeValue(forKey: pluginId)
         lxResolvers.removeValue(forKey: pluginId)
         qtResolvers.removeValue(forKey: pluginId)
+    }
+
+    private static func validatePluginURL(_ url: URL) throws {
+        let scheme = (url.scheme ?? "").lowercased()
+        guard scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil else {
+            throw PluginError.executionFailed("插件 URL 必须为不含账密的 http/https 地址")
+        }
     }
 
     private func scriptFileURL(for pluginId: String) -> URL {

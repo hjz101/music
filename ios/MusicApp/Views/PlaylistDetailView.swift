@@ -24,6 +24,8 @@ struct PlaylistDetailView: View {
     var body: some View {
         let rawTracks = playlist?.decodedTracks() ?? []
         let tracks = sortOption.apply(to: rawTracks, query: filterQuery)
+        let visibleKeys = Set(tracks.map(trackKey))
+        let allVisibleSelected = !visibleKeys.isEmpty && visibleKeys.isSubset(of: selectedKeys)
         let selectedTracks = tracks.filter { selectedKeys.contains(trackKey($0)) }
 
         ZStack {
@@ -50,11 +52,11 @@ struct PlaylistDetailView: View {
                 if isSelecting && !tracks.isEmpty {
                     Section {
                         HStack(spacing: 10) {
-                            Button(selectedKeys.count == tracks.count ? "取消全选" : "全选") {
-                                if selectedKeys.count == tracks.count {
-                                    selectedKeys.removeAll()
+                            Button(allVisibleSelected ? "取消全选" : "全选") {
+                                if allVisibleSelected {
+                                    selectedKeys.subtract(visibleKeys)
                                 } else {
-                                    selectedKeys = Set(tracks.map(trackKey))
+                                    selectedKeys.formUnion(visibleKeys)
                                 }
                             }
                             .font(.caption.weight(.semibold))
@@ -81,12 +83,13 @@ struct PlaylistDetailView: View {
                             .disabled(selectedTracks.allSatisfy { $0.sourceKind == .local })
 
                             Button("移除", role: .destructive) {
-                                env.libraryStore.removeTracks(keys: selectedKeys, fromPlaylist: playlistId)
-                                selectedKeys.removeAll()
+                                let keysToRemove = Set(selectedTracks.map(trackKey))
+                                env.libraryStore.removeTracks(keys: keysToRemove, fromPlaylist: playlistId)
+                                selectedKeys.subtract(keysToRemove)
                                 isSelecting = false
                             }
                             .font(.caption.weight(.semibold))
-                            .disabled(selectedKeys.isEmpty)
+                            .disabled(selectedTracks.isEmpty)
                         }
                         .listRowBackground(AppTheme.surfaceRowActive)
                     }
@@ -100,7 +103,7 @@ struct PlaylistDetailView: View {
                     )
                     .listRowBackground(Color.clear)
                 } else {
-                    ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                    ForEach(tracks, id: \.self) { track in
                         let key = trackKey(track)
                         Button {
                             if isSelecting {
@@ -109,7 +112,7 @@ struct PlaylistDetailView: View {
                                 } else {
                                     selectedKeys.insert(key)
                                 }
-                            } else {
+                            } else if let idx = tracks.firstIndex(where: { trackKey($0) == key }) {
                                 env.playerService.play(tracks: tracks, startIndex: idx)
                             }
                         } label: {

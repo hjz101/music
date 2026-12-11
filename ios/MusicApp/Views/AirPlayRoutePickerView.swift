@@ -16,8 +16,12 @@ struct AirPlayRoutePickerView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
-        uiView.tintColor = tintColor
-        uiView.activeTintColor = activeTintColor
+        if uiView.tintColor != tintColor {
+            uiView.tintColor = tintColor
+        }
+        if uiView.activeTintColor != activeTintColor {
+            uiView.activeTintColor = activeTintColor
+        }
     }
 }
 

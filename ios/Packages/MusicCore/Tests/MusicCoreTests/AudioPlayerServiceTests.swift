@@ -63,7 +63,10 @@ struct AudioPlayerServiceTests {
         )
 
         service.play(tracks: [makeTrack("A")], startIndex: 0)
-        try await Task.sleep(nanoseconds: 80_000_000)
+        let deadline = Date().addingTimeInterval(2.0)
+        while service.status != .playing && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
 
         #expect(service.status == .playing)
         #expect(backend.isPlaying == true)

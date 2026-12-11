@@ -53,7 +53,7 @@ struct RemotePlaylistDetailView: View {
                             } label: {
                                 Label("播放全部", systemImage: "play.fill")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(AppTheme.accentInkForeground)
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 9)
                                     .background(AppTheme.accentInk, in: Capsule())

@@ -37,7 +37,7 @@ struct RemoteLibraryBrowserView: View {
                         Label("播放本页全部（\(tracks.count) 首）", systemImage: "play.fill")
                             .foregroundStyle(AppTheme.accentSecondary)
                     }
-                    .listRowBackground(Color.white.opacity(0.75))
+                    .listRowBackground(AppTheme.surfaceRow)
                 }
 
                 ForEach(items) { item in

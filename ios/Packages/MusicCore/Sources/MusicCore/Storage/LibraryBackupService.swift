@@ -120,8 +120,12 @@ public enum LibraryBackupService {
         let pluginURLs = pluginManager.installedPlugins
             .compactMap(\.sourceURLString)
             .filter(isSafeHTTPURLString)
-        let remoteConfigs = remoteLibraryManager.sources.map { source in
-            BackupRemoteSource(
+        let remoteConfigs: [BackupRemoteSource] = remoteLibraryManager.sources.compactMap { source in
+            guard isSafeHTTPURLString(source.baseURLString),
+                  LogRedactor.redact(source.basePath) == source.basePath else {
+                return nil
+            }
+            return BackupRemoteSource(
                 name: source.name,
                 kind: source.kind,
                 baseURLString: source.baseURLString,
@@ -185,35 +189,37 @@ public enum LibraryBackupService {
         }
 
         var playlistsAdded = 0
-        let existingPlaylistSignatures: Set<String> = Set(libraryStore.playlists.map { record in
+        var existingPlaylistSignatures: Set<String> = Set(libraryStore.playlists.map { record in
             let keys = record.decodedTracks().map { "\($0.sourceId)::\($0.id)" }.joined(separator: ",")
             return "\(record.name)|\(keys)"
         })
         for playlist in payload.playlists {
             let keys = playlist.tracks.map { "\($0.sourceId)::\($0.id)" }.joined(separator: ",")
             let sig = "\(playlist.name)|\(keys)"
-            if !existingPlaylistSignatures.contains(sig) {
+            if existingPlaylistSignatures.insert(sig).inserted {
                 libraryStore.importPlaylist(name: playlist.name, tracks: playlist.tracks)
                 playlistsAdded += 1
             }
         }
 
         var subscriptionsAdded = 0
-        let existingSubs = Set(pluginManager.subscriptions.map(\.urlString))
+        var existingSubs = Set(pluginManager.subscriptions.map(\.urlString))
         for rawURL in payload.pluginSubscriptionURLs where isSafeHTTPURLString(rawURL) {
-            if !existingSubs.contains(rawURL), let url = URL(string: rawURL) {
+            if existingSubs.insert(rawURL).inserted, let url = URL(string: rawURL) {
                 pluginManager.saveSubscriptionURL(url)
                 subscriptionsAdded += 1
             }
         }
 
         var remoteSourcesAdded = 0
-        let existingRemotes = Set(remoteLibraryManager.sources.map {
+        var existingRemotes = Set(remoteLibraryManager.sources.map {
             "\($0.kindRaw)|\($0.baseURLString)|\($0.basePath)|\($0.username)"
         })
         for remote in payload.remoteSources {
             let sig = "\(remote.kind.rawValue)|\(remote.baseURLString)|\(remote.basePath)|\(remote.username)"
-            guard !existingRemotes.contains(sig),
+            guard isSafeHTTPURLString(remote.baseURLString),
+                  LogRedactor.redact(remote.basePath) == remote.basePath,
+                  !existingRemotes.contains(sig),
                   let baseURL = URL(string: remote.baseURLString) else { continue }
             if (try? remoteLibraryManager.addSource(
                 name: remote.name,
@@ -223,6 +229,7 @@ public enum LibraryBackupService {
                 username: remote.username,
                 password: ""
             )) != nil {
+                existingRemotes.insert(sig)
                 remoteSourcesAdded += 1
             }
         }

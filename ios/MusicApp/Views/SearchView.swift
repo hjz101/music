@@ -11,6 +11,7 @@ struct SearchView: View {
     @State private var sheetResults: [RemotePlaylist] = []
     @State private var page = 1
     @State private var isEnd = true
+    @State private var exhaustedSourceIds: Set<String> = []
     @State private var isSearching = false
     @State private var errorMessage: String?
     @State private var trackForPlaylist: Track?
@@ -174,7 +175,9 @@ struct SearchView: View {
                 trackResults = []
                 sheetResults = []
                 errorMessage = nil
+                page = 1
                 isEnd = true
+                exhaustedSourceIds = []
             }
         } label: {
             Text(title)
@@ -204,6 +207,13 @@ struct SearchView: View {
             searchMode = mode
             if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 startSearch(reset: true)
+            } else {
+                trackResults = []
+                sheetResults = []
+                errorMessage = nil
+                page = 1
+                isEnd = true
+                exhaustedSourceIds = []
             }
         } label: {
             Label(title, systemImage: icon)
@@ -287,7 +297,7 @@ struct SearchView: View {
 
                     if idx < trackResults.count - 1 {
                         Divider()
-                            .overlay(Color.black.opacity(0.05))
+                            .overlay(AppTheme.surfaceSubtle)
                             .padding(.leading, 74)
                     }
                 }
@@ -382,6 +392,7 @@ struct SearchView: View {
         if reset {
             if mode == .music { trackResults = [] } else { sheetResults = [] }
             isEnd = true
+            exhaustedSourceIds = []
         }
         errorMessage = nil
         isSearching = true
@@ -432,28 +443,34 @@ struct SearchView: View {
         mode: SearchType,
         generation: UInt64
     ) async {
-        let targets = providers
-        guard !targets.isEmpty else { return }
+        let targets = reset
+            ? providers
+            : providers.filter { !exhaustedSourceIds.contains($0.sourceId) }
+        guard !targets.isEmpty else {
+            isEnd = true
+            return
+        }
 
         if mode == .music {
-            var buckets: [(index: Int, tracks: [Track], isEnd: Bool)] = []
+            var buckets: [(index: Int, sourceId: String, tracks: [Track], isEnd: Bool)] = []
             var failures: [String] = []
-            await withTaskGroup(of: (Int, String, Result<SearchPage, Error>).self) { group in
+            await withTaskGroup(of: (Int, String, String, Result<SearchPage, Error>).self) { group in
                 for (idx, provider) in targets.enumerated() {
+                    let sourceId = provider.sourceId
                     let name = provider.displayName
                     group.addTask {
                         do {
                             let res = try await provider.search(query: query, page: targetPage, type: .music)
-                            return (idx, name, .success(res))
+                            return (idx, sourceId, name, .success(res))
                         } catch {
-                            return (idx, name, .failure(error))
+                            return (idx, sourceId, name, .failure(error))
                         }
                     }
                 }
-                for await (idx, name, result) in group {
+                for await (idx, sourceId, name, result) in group {
                     switch result {
                     case .success(let pageRes):
-                        buckets.append((idx, pageRes.tracks, pageRes.isEnd))
+                        buckets.append((idx, sourceId, pageRes.tracks, pageRes.isEnd))
                     case .failure(let err):
                         if !(err is CancellationError) {
                             failures.append("\(name): \(LogRedactor.redact(err.localizedDescription))")
@@ -463,6 +480,9 @@ struct SearchView: View {
             }
             guard !Task.isCancelled, searchGeneration == generation else { return }
             let ordered = buckets.sorted { $0.index < $1.index }
+            for bucket in ordered where bucket.isEnd {
+                exhaustedSourceIds.insert(bucket.sourceId)
+            }
             let merged = interleaveTracks(ordered.map(\.tracks), existing: reset ? [] : trackResults)
             page = targetPage
             if reset {
@@ -470,29 +490,30 @@ struct SearchView: View {
             } else {
                 trackResults.append(contentsOf: merged)
             }
-            isEnd = ordered.isEmpty || ordered.allSatisfy(\.isEnd)
+            isEnd = ordered.isEmpty || providers.allSatisfy { exhaustedSourceIds.contains($0.sourceId) }
             if !failures.isEmpty {
                 errorMessage = ordered.isEmpty ? failures.joined(separator: "\n") : "部分源未返回：\(failures.count) 个失败"
             }
         } else {
-            var buckets: [(index: Int, sheets: [RemotePlaylist], isEnd: Bool)] = []
+            var buckets: [(index: Int, sourceId: String, sheets: [RemotePlaylist], isEnd: Bool)] = []
             var failures: [String] = []
-            await withTaskGroup(of: (Int, String, Result<PlaylistSearchPage, Error>).self) { group in
+            await withTaskGroup(of: (Int, String, String, Result<PlaylistSearchPage, Error>).self) { group in
                 for (idx, provider) in targets.enumerated() {
+                    let sourceId = provider.sourceId
                     let name = provider.displayName
                     group.addTask {
                         do {
                             let res = try await provider.searchSheets(query: query, page: targetPage)
-                            return (idx, name, .success(res))
+                            return (idx, sourceId, name, .success(res))
                         } catch {
-                            return (idx, name, .failure(error))
+                            return (idx, sourceId, name, .failure(error))
                         }
                     }
                 }
-                for await (idx, name, result) in group {
+                for await (idx, sourceId, name, result) in group {
                     switch result {
                     case .success(let pageRes):
-                        buckets.append((idx, pageRes.playlists, pageRes.isEnd))
+                        buckets.append((idx, sourceId, pageRes.playlists, pageRes.isEnd))
                     case .failure(let err):
                         if !(err is CancellationError) {
                             failures.append("\(name): \(LogRedactor.redact(err.localizedDescription))")
@@ -502,6 +523,9 @@ struct SearchView: View {
             }
             guard !Task.isCancelled, searchGeneration == generation else { return }
             let ordered = buckets.sorted { $0.index < $1.index }
+            for bucket in ordered where bucket.isEnd {
+                exhaustedSourceIds.insert(bucket.sourceId)
+            }
             let merged = interleaveSheets(ordered.map(\.sheets), existing: reset ? [] : sheetResults)
             page = targetPage
             if reset {
@@ -509,7 +533,7 @@ struct SearchView: View {
             } else {
                 sheetResults.append(contentsOf: merged)
             }
-            isEnd = ordered.isEmpty || ordered.allSatisfy(\.isEnd)
+            isEnd = ordered.isEmpty || providers.allSatisfy { exhaustedSourceIds.contains($0.sourceId) }
             if !failures.isEmpty {
                 errorMessage = ordered.isEmpty ? failures.joined(separator: "\n") : "部分源未返回：\(failures.count) 个失败"
             }

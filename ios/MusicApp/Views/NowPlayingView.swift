@@ -337,7 +337,7 @@ struct NowPlayingView: View {
                     }
                 }
         )
-        .onChange(of: player.currentTrack?.id) { _, _ in
+        .onChange(of: player.currentTrack.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
             lyricOffsetSeconds = 0
         }
         .sheet(isPresented: $showQueue) {

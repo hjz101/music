@@ -228,6 +228,7 @@ public final class LibraryStore {
     }
 
     public func removeFromPlayHistory(_ track: Track) {
+        guard hasPlayHistoryEntity else { return }
         let key = Self.trackKey(track)
         let descriptor = FetchDescriptor<PlayHistoryRecord>(
             predicate: #Predicate { $0.trackKey == key }
@@ -240,6 +241,7 @@ public final class LibraryStore {
     }
 
     public func clearPlayHistory() {
+        guard hasPlayHistoryEntity else { return }
         let descriptor = FetchDescriptor<PlayHistoryRecord>()
         if let all = try? modelContext.fetch(descriptor) {
             for item in all {

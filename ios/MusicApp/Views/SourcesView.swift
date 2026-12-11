@@ -835,7 +835,10 @@ struct SourcesView: View {
                 msg += "。请在远端源卡片长按补充 Keychain 密码。"
             }
             if summary.subscriptionsAdded > 0 {
-                msg += " 可点击上方「全部更新」同步插件。"
+                msg += " 可点击上方「全部更新」同步订阅插件。"
+            }
+            if !summary.pluginSourceURLs.isEmpty {
+                msg += " 备份另含 \(summary.pluginSourceURLs.count) 个独立插件链接，可通过右上角「从 URL 导入」恢复。"
             }
             importFeedback = msg
         } catch {

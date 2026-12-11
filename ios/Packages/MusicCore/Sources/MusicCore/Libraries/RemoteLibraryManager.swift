@@ -185,7 +185,8 @@ public final class RemoteLibraryManager {
         let scheme = (url.scheme ?? "").lowercased()
         guard scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty,
-              url.user == nil, url.password == nil else {
+              url.user == nil, url.password == nil,
+              LogRedactor.redact(url.absoluteString) == url.absoluteString else {
             throw WebDAVError.invalidURL
         }
     }

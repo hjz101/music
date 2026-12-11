@@ -114,7 +114,6 @@ public final class AudioPlayerService {
     private var activeLoadTask: Task<Void, Never>?
     private var activeLyricTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
-    private var sleepTimerDeadline: Date?
     private var lastLoadedTrackKey: String?
     private var lastPersistedProgressTime: TimeInterval = -10
 
@@ -265,7 +264,6 @@ public final class AudioPlayerService {
     public func setSleepTimer(_ mode: SleepTimerMode) {
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
-        sleepTimerDeadline = nil
 
         switch mode {
         case .off:
@@ -282,7 +280,6 @@ public final class AudioPlayerService {
             }
             sleepTimerMode = .countdown(seconds)
             let deadline = Date().addingTimeInterval(seconds)
-            sleepTimerDeadline = deadline
             sleepTimerRemaining = seconds
             sleepTimerTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -290,7 +287,6 @@ public final class AudioPlayerService {
                     let remaining = deadline.timeIntervalSinceNow
                     if remaining <= 0 {
                         self.sleepTimerTask = nil
-                        self.sleepTimerDeadline = nil
                         self.sleepTimerMode = .off
                         self.sleepTimerRemaining = nil
                         self.pause()
@@ -458,8 +454,13 @@ public final class AudioPlayerService {
         if !manual && sleepTimerMode == .endOfTrack {
             cancelSleepTimer()
             backend.pause()
+            backend.seek(to: 0)
+            currentTime = 0
+            lastPersistedProgressTime = 0
+            lastLoadedTrackKey = nil
             status = .paused
             syncNowPlaying()
+            persistSnapshot()
             return
         }
         let cur = currentIndex ?? 0
