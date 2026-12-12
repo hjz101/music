@@ -72,13 +72,16 @@ struct PlatformPortalView: View {
     }
 
     var body: some View {
-        ZStack {
-            portalBackground
-
+        Group {
             if hasCompletedInitialLoad && !isLoading && isPortalCompletelyEmpty && matchingProviders.isEmpty {
-                emptyCatalogCapabilityView
+                VStack {
+                    Spacer()
+                    emptyCatalogCapabilityView
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView(showsIndicators: false) {
+                ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
                         daily30HeroCard
 
@@ -108,11 +111,15 @@ struct PlatformPortalView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .refreshable {
                     await loadPortalData(forceRefresh: true)
                 }
             }
+        }
+        .background {
+            portalBackground
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)

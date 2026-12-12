@@ -190,14 +190,14 @@ struct PastelMeshBackground: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
-        ZStack {
-            LinearGradient(
-                colors: [AppTheme.canvasTop, AppTheme.canvasBottom],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+        GeometryReader { geo in
+            ZStack {
+                LinearGradient(
+                    colors: [AppTheme.canvasTop, AppTheme.canvasBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
 
-            GeometryReader { geo in
                 ZStack {
                     Circle()
                         .fill(
@@ -229,37 +229,44 @@ struct PastelMeshBackground: View {
                         .blur(radius: 90)
                         .offset(x: -geo.size.width * 0.08, y: geo.size.height * 0.22)
                 }
-            }
 
-            if let artworkURL {
-                AsyncImage(url: artworkURL) { phase in
-                    if let image = phase.image {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .blur(radius: isNowPlaying ? 74 : 64)
-                            .saturation(1.28)
-                            .opacity(isDark ? artworkOpacity * 0.65 : artworkOpacity)
+                if let artworkURL {
+                    AsyncImage(url: artworkURL) { phase in
+                        if let image = phase.image {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                                .blur(radius: isNowPlaying ? 74 : 64)
+                                .saturation(1.28)
+                                .opacity(isDark ? artworkOpacity * 0.65 : artworkOpacity)
+                        }
                     }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
-            }
 
-            LinearGradient(
-                colors: isDark
-                    ? [
-                        Color.black.opacity(isNowPlaying ? 0.30 : 0.24),
-                        Color.black.opacity(isNowPlaying ? 0.58 : 0.52)
-                    ]
-                    : [
-                        Color.white.opacity(isNowPlaying ? 0.26 : 0.18),
-                        Color.white.opacity(isNowPlaying ? 0.48 : 0.52)
-                    ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+                LinearGradient(
+                    colors: isDark
+                        ? [
+                            Color.black.opacity(isNowPlaying ? 0.30 : 0.24),
+                            Color.black.opacity(isNowPlaying ? 0.58 : 0.52)
+                        ]
+                        : [
+                            Color.white.opacity(isNowPlaying ? 0.26 : 0.18),
+                            Color.white.opacity(isNowPlaying ? 0.48 : 0.52)
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 
@@ -310,14 +317,17 @@ struct ArtworkView: View {
     var body: some View {
         ZStack {
             if ambientShadow {
-                artworkCore
+                Color.clear
+                    .overlay { artworkCore }
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                     .blur(radius: 18)
                     .opacity(0.42)
                     .scaleEffect(0.92)
                     .offset(y: 12)
                     .allowsHitTesting(false)
             }
-            artworkCore
+            Color.clear
+                .overlay { artworkCore }
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
