@@ -54,7 +54,7 @@ struct DiscoverView: View {
                                 Text("暂无支持榜单或推荐的插件")
                                     .font(.title3.bold())
                                     .foregroundStyle(AppTheme.textPrimary)
-                                Text("前往「源管理」导入支持排行榜（getTopLists）或推荐歌单（getRecommendSheetsByTag）的 MusicFree 插件后即可在此发现新歌。")
+                                Text("前往「控制与设置 → 音源与远端曲库」导入支持排行榜或推荐歌单的 CR3 / MusicFree 插件后即可在此发现新歌。")
                                     .font(.subheadline)
                                     .foregroundStyle(AppTheme.textSecondary)
                                     .multilineTextAlignment(.center)

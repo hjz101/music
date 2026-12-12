@@ -1455,9 +1455,22 @@ struct SourcesView: View {
                 }
                 HStack(spacing: 6) {
                     Text("v\(plugin.version)")
-                    let platforms = plugin.decodedSupportedPlatforms()
-                    if !platforms.isEmpty {
-                        Text("· " + platforms.map { $0.uppercased() }.joined(separator: "/"))
+                    if plugin.protocolKind == .cr3, plugin.isEnabled {
+                        let subItems = env.pluginManager.cr3SubProviders(forPluginId: plugin.pluginId)
+                        if !subItems.isEmpty {
+                            let activeCodes = subItems.filter(\.isEnabled).map { $0.descriptor.platformCode.code.uppercased() }
+                            if activeCodes.isEmpty {
+                                Text("· 子平台已全部关闭")
+                                    .foregroundStyle(AppTheme.accentRose)
+                            } else {
+                                Text("· \(activeCodes.count)/\(subItems.count) 平台 (" + activeCodes.joined(separator: "/") + ")")
+                            }
+                        }
+                    } else {
+                        let platforms = plugin.decodedSupportedPlatforms()
+                        if !platforms.isEmpty {
+                            Text("· " + platforms.map { $0.uppercased() }.joined(separator: "/"))
+                        }
                     }
                     if let health = healthById[plugin.pluginId] {
                         Text("· \(health.isHealthy ? "\(health.latencyMs)ms" : "异常")")

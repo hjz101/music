@@ -267,10 +267,18 @@ public final class CR3PluginAdapter: MediaURLResolver, @unchecked Sendable {
             }
         }
 
+        let actualQuality: AudioQuality = {
+            if let qStr = dict["quality"]?.stringValue?.lowercased(),
+               let parsed = AudioQuality(rawValue: qStr) {
+                return parsed
+            }
+            return quality
+        }()
+
         return ResolvedMediaSource(
             url: url,
             headers: headers,
-            quality: quality,
+            quality: actualQuality,
             contentLength: nil,
             isLocalFile: false,
             resolverId: resolverId
@@ -282,6 +290,8 @@ public final class CR3ProviderHandle: MusicSourceProvider, @unchecked Sendable {
     public let sourceId: String
     public let displayName: String
     public let capabilities: SourceCapabilities
+    public var providerId: String { descriptor.id }
+    public var descriptorInfo: CR3ProviderDescriptor { descriptor }
 
     private let pluginId: String
     private let cr3PluginId: String
@@ -623,18 +633,40 @@ public final class CR3ProviderHandle: MusicSourceProvider, @unchecked Sendable {
         let itemProviderId = nonEmpty(refObj["providerId"]) ?? descriptor.id
         let itemPlatform = PlatformCode.normalize(itemProviderId)
 
+        let refDataObj: [String: JSONValue] = {
+            if case .object(let d) = refObj["data"] { return d }
+            return [:]
+        }()
+
+        func pickField(_ keys: [String]) -> String? {
+            for key in keys {
+                if let v = nonEmpty(refDataObj[key]) ?? nonEmpty(metaObj[key]) ?? nonEmpty(obj[key]) {
+                    return v
+                }
+            }
+            return nil
+        }
+
+        let resolvedSongmid = pickField(["songmid", "mid", "songMid", "mediaMid"]) ?? id
+        let resolvedHash = pickField(["hash", "fileHash"]) ?? (itemPlatform == .kg ? id : nil)
+        let resolvedCopyrightId = pickField(["copyrightId", "contentId"])
+
         var payload: [String: JSONValue] = [
             "id": .string(id),
-            "songmid": .string(id),
+            "songmid": .string(resolvedSongmid),
             "platform": .string(itemPlatform.code)
         ]
+        for (k, v) in refDataObj where payload[k] == nil {
+            payload[k] = v
+        }
         if !refObj.isEmpty {
             payload["cr3Ref"] = .object(refObj)
         }
-        if let hash = nonEmpty(metaObj["hash"]) {
+        if let hash = resolvedHash {
             payload["hash"] = .string(hash)
-        } else if itemPlatform == .kg {
-            payload["hash"] = .string(id)
+        }
+        if let copyrightId = resolvedCopyrightId {
+            payload["copyrightId"] = .string(copyrightId)
         }
 
         return Track(

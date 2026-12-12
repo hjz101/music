@@ -120,4 +120,37 @@ struct PlaybackResolverTests {
             }
         }
     }
+
+    @Test func deduplicatesOriginCR3PluginFromExternalResolversDuringFailover() async throws {
+        let cr3Track = Track(
+            id: "100",
+            sourceId: "cr3-bundle::tx",
+            sourceKind: .plugin,
+            platformCode: .tx,
+            title: "晴天",
+            artist: "周杰伦",
+            rawPayload: ["songmid": .string("mid_100")]
+        )
+        let lxResolver = StubResolver(resolverId: "lx-1", displayName: "LX1", supportedQualitiesByPlatform: [.tx: [.flac]]) { _, track, _ in
+            #expect(track.resolverSongId == "mid_100")
+            throw PluginError.executionFailed("LX temporary failure")
+        }
+        let cr3AsResolver = StubResolver(resolverId: "cr3-bundle", displayName: "CR3Bundle", supportedQualitiesByPlatform: [.tx: [.flac]]) { _, _, _ in
+            Issue.record("Should not invoke origin CR3 bundle in external resolver loop before originProvider fallback")
+            throw PluginError.executionFailed("duplicate")
+        }
+        let cr3OriginProvider = StubProvider(sourceId: "cr3-bundle::tx", displayName: "QQ音乐") { _, q in
+            ResolvedMediaSource(url: URL(string: "https://cr3.test/fallback.flac")!, quality: q, resolverId: "cr3-bundle::tx")
+        }
+
+        let resolver = PlaybackResolver(preferExternalResolvers: true)
+        let res = try await resolver.resolve(
+            track: cr3Track,
+            preferredQuality: .flac,
+            resolvers: [lxResolver, cr3AsResolver],
+            originProvider: cr3OriginProvider
+        )
+        #expect(res.resolverId == "cr3-bundle::tx")
+        #expect(res.url.absoluteString == "https://cr3.test/fallback.flac")
+    }
 }

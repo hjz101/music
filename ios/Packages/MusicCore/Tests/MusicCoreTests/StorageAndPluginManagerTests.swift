@@ -138,6 +138,21 @@ struct StorageAndPluginManagerTests {
         let searchPage = try await txProvider!.search(query: "晴天", page: 1, type: .music)
         #expect(searchPage.tracks.count == 1)
         #expect(searchPage.tracks[0].title == "晴天")
+
+        // Dedicated LX/QT resolvers take precedence before CR3 fallback resolvers
+        let resolverIds = manager.enabledMediaResolvers().map(\.resolverId)
+        #expect(resolverIds == [lxRec.pluginId, qtRec.pluginId, cr3Rec.pluginId])
+
+        // Sub-provider ordering & toggle persistence
+        let initialSubs = manager.cr3SubProviders(forPluginId: cr3Rec.pluginId)
+        #expect(initialSubs.map(\.id) == ["tx", "wy"])
+        manager.moveCR3SubProvider(pluginId: cr3Rec.pluginId, fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        #expect(manager.cr3SubProviders(forPluginId: cr3Rec.pluginId).map(\.id) == ["wy", "tx"])
+
+        manager.setCR3SubProviderEnabled(pluginId: cr3Rec.pluginId, providerId: "wy", isEnabled: false)
+        #expect(manager.enabledCatalogProviders().count == 2) // 1 MusicFree + 1 enabled CR3 (tx)
+        // Direct lookup by sourceId still works for already-saved favorites/playlists
+        #expect(manager.catalogProvider(forPluginId: "\(cr3Rec.pluginId)::wy") != nil)
     }
 
     @Test @MainActor func importsSubscriptionJSONBatch() async throws {

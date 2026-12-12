@@ -45,11 +45,17 @@ public struct PlaybackResolver: Sendable {
     ) async throws -> ResolvedMediaSource {
         var attempts: [PlaybackResolutionAttempt] = []
 
+        let originSourceId = originProvider?.sourceId
+        let filteredExternalResolvers = resolvers.filter { resolver in
+            guard let originSourceId else { return true }
+            return resolver.resolverId != originSourceId && !originSourceId.hasPrefix("\(resolver.resolverId)::")
+        }
+
         if preferExternalResolvers {
             if let hit = try await tryExternalResolvers(
                 track: track,
                 preferredQuality: preferredQuality,
-                resolvers: resolvers,
+                resolvers: filteredExternalResolvers,
                 attempts: &attempts
             ) {
                 return hit
@@ -74,7 +80,7 @@ public struct PlaybackResolver: Sendable {
             if let hit = try await tryExternalResolvers(
                 track: track,
                 preferredQuality: preferredQuality,
-                resolvers: resolvers,
+                resolvers: filteredExternalResolvers,
                 attempts: &attempts
             ) {
                 return hit

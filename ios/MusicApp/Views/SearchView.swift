@@ -151,7 +151,7 @@ struct SearchView: View {
             Text("尚未配置可搜索源")
                 .font(.title3.bold())
                 .foregroundStyle(AppTheme.textPrimary)
-            Text("请先前往「源管理」导入 MusicFree 搜索插件，或添加 OpenSubsonic 远端曲库即可开始搜索。")
+            Text("请先前往「控制与设置 → 音源与远端曲库」导入 CR3 / MusicFree 搜索插件，或添加 OpenSubsonic 远端曲库即可开始搜索。")
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.textSecondary)
                 .multilineTextAlignment(.center)
@@ -653,14 +653,28 @@ struct SearchView: View {
         }
     }
 
+    private func trackDedupKey(_ track: Track) -> String {
+        if let platform = track.platformCode {
+            return "platform::\(platform.code)::\(track.resolverSongId)"
+        }
+        return "\(track.sourceId)::\(track.id)"
+    }
+
+    private func sheetDedupKey(_ sheet: RemotePlaylist) -> String {
+        if let platform = sheet.platformCode {
+            return "platform::\(platform.code)::\(sheet.id)"
+        }
+        return "\(sheet.sourceId)::\(sheet.id)"
+    }
+
     private func interleaveTracks(_ lists: [[Track]], existing: [Track]) -> [Track] {
-        var seen = Set(existing.map { "\($0.sourceId)::\($0.id)" })
+        var seen = Set(existing.map(trackDedupKey))
         var out: [Track] = []
         let maxCount = lists.map(\.count).max() ?? 0
         for row in 0..<maxCount {
             for list in lists where row < list.count {
                 let item = list[row]
-                let key = "\(item.sourceId)::\(item.id)"
+                let key = trackDedupKey(item)
                 if seen.insert(key).inserted {
                     out.append(item)
                 }
@@ -670,13 +684,13 @@ struct SearchView: View {
     }
 
     private func interleaveSheets(_ lists: [[RemotePlaylist]], existing: [RemotePlaylist]) -> [RemotePlaylist] {
-        var seen = Set(existing.map { "\($0.sourceId)::\($0.id)" })
+        var seen = Set(existing.map(sheetDedupKey))
         var out: [RemotePlaylist] = []
         let maxCount = lists.map(\.count).max() ?? 0
         for row in 0..<maxCount {
             for list in lists where row < list.count {
                 let item = list[row]
-                let key = "\(item.sourceId)::\(item.id)"
+                let key = sheetDedupKey(item)
                 if seen.insert(key).inserted {
                     out.append(item)
                 }

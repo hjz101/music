@@ -14,20 +14,44 @@ public struct SourceHealthResult: Equatable, Sendable {
     }
 }
 
+public struct CR3SubProviderPreferences: Codable, Equatable, Sendable {
+    public var disabledProviderIds: Set<String>
+    public var orderedProviderIds: [String]
+
+    public init(disabledProviderIds: Set<String> = [], orderedProviderIds: [String] = []) {
+        self.disabledProviderIds = disabledProviderIds
+        self.orderedProviderIds = orderedProviderIds
+    }
+}
+
+public struct CR3SubProviderItem: Equatable, Identifiable, Sendable {
+    public var id: String { descriptor.id }
+    public let descriptor: CR3ProviderDescriptor
+    public let isEnabled: Bool
+
+    public init(descriptor: CR3ProviderDescriptor, isEnabled: Bool) {
+        self.descriptor = descriptor
+        self.isEnabled = isEnabled
+    }
+}
+
 @Observable
 @MainActor
 public final class PluginManager {
     public private(set) var installedPlugins: [InstalledPluginRecord] = []
     public private(set) var subscriptions: [PluginSubscriptionRecord] = []
+    public private(set) var cr3PreferencesRevision: UInt64 = 0
 
     private let modelContext: ModelContext
     private let pluginsDirectory: URL
+    private let cr3PreferencesFileURL: URL
     private let secretStore: any SecretStore
     private let httpClient: any HTTPBridgeClient
     private let keyCache = PluginKeyCache()
 
     private var catalogAdapters: [String: MusicFreePluginAdapter] = [:]
     private var cr3Adapters: [String: CR3PluginAdapter] = [:]
+    private var cr3PreferencesByPluginId: [String: CR3SubProviderPreferences] = [:]
     private var lxResolvers: [String: LXPluginResolver] = [:]
     private var qtResolvers: [String: QTPluginResolver] = [:]
     private var toggleGenerationByPluginId: [String: UInt64] = [:]
@@ -40,9 +64,11 @@ public final class PluginManager {
     ) {
         self.modelContext = modelContext
         self.pluginsDirectory = pluginsDirectory
+        self.cr3PreferencesFileURL = pluginsDirectory.appendingPathComponent("cr3-provider-preferences.json")
         self.secretStore = secretStore
         self.httpClient = httpClient
         try? FileManager.default.createDirectory(at: pluginsDirectory, withIntermediateDirectories: true)
+        loadCR3PreferencesFromDisk()
         reloadRecords()
     }
 
@@ -331,14 +357,15 @@ public final class PluginManager {
             guard let adapter = cr3Adapters[pluginId] else {
                 return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "CR3 运行态未加载")
             }
-            if let firstProvider = adapter.catalogProviders.first {
+            let activeHandles = activeCR3CatalogHandles(for: adapter, pluginId: pluginId)
+            if let firstProvider = activeHandles.first ?? adapter.catalogProviders.first {
                 do {
                     let page = try await firstProvider.search(query: "music", page: 1, type: .music)
                     let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
                     return SourceHealthResult(
                         isHealthy: true,
                         latencyMs: ms,
-                        message: "正常（\(adapter.catalogProviders.count) 个平台，返回 \(page.tracks.count) 首）"
+                        message: "正常（启用 \(activeHandles.count)/\(adapter.catalogProviders.count) 个平台，返回 \(page.tracks.count) 首）"
                     )
                 } catch {
                     let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
@@ -410,6 +437,10 @@ public final class PluginManager {
         toggleGenerationByPluginId[pluginId] = (toggleGenerationByPluginId[pluginId] ?? 0) &+ 1
         guard let record = installedPlugins.first(where: { $0.pluginId == pluginId }) else { return }
         unloadRuntime(pluginId: pluginId)
+        if cr3PreferencesByPluginId.removeValue(forKey: pluginId) != nil {
+            saveCR3PreferencesToDisk()
+            cr3PreferencesRevision &+= 1
+        }
         for spec in record.decodedUserVariableSpecs() {
             try? secretStore.delete(forKey: secretKey(pluginId: pluginId, variableKey: spec.key))
         }
@@ -440,6 +471,7 @@ public final class PluginManager {
     }
 
     public func enabledCatalogProviders() -> [any MusicSourceProvider] {
+        _ = cr3PreferencesRevision
         var providers: [any MusicSourceProvider] = []
         for record in installedPlugins where record.isEnabled {
             switch record.protocolKind {
@@ -449,7 +481,7 @@ public final class PluginManager {
                 }
             case .cr3:
                 if let cr3 = cr3Adapters[record.pluginId] {
-                    providers.append(contentsOf: cr3.catalogProviders)
+                    providers.append(contentsOf: activeCR3CatalogHandles(for: cr3, pluginId: record.pluginId))
                 }
             case .lxMusic, .qtPlugin:
                 break
@@ -469,17 +501,72 @@ public final class PluginManager {
     }
 
     public func enabledMediaResolvers() -> [any MediaURLResolver] {
-        installedPlugins
+        let sorted = installedPlugins
             .filter { $0.isEnabled && ($0.protocolKind == .lxMusic || $0.protocolKind == .qtPlugin || $0.protocolKind == .cr3) }
-            .sorted { $0.resolverPriority < $1.resolverPriority }
-            .compactMap { record -> (any MediaURLResolver)? in
-                switch record.protocolKind {
-                case .lxMusic: return lxResolvers[record.pluginId]
-                case .qtPlugin: return qtResolvers[record.pluginId]
-                case .cr3: return cr3Adapters[record.pluginId]
-                case .musicFree: return nil
+            .sorted {
+                let leftIsDedicated = ($0.protocolKind == .lxMusic || $0.protocolKind == .qtPlugin)
+                let rightIsDedicated = ($1.protocolKind == .lxMusic || $1.protocolKind == .qtPlugin)
+                if leftIsDedicated != rightIsDedicated {
+                    return leftIsDedicated
                 }
+                return $0.resolverPriority < $1.resolverPriority
             }
+        return sorted.compactMap { record -> (any MediaURLResolver)? in
+            switch record.protocolKind {
+            case .lxMusic: return lxResolvers[record.pluginId]
+            case .qtPlugin: return qtResolvers[record.pluginId]
+            case .cr3: return cr3Adapters[record.pluginId]
+            case .musicFree: return nil
+            }
+        }
+    }
+
+    public func cr3SubProviders(forPluginId pluginId: String) -> [CR3SubProviderItem] {
+        _ = cr3PreferencesRevision
+        guard let adapter = cr3Adapters[pluginId] else { return [] }
+        let prefs = cr3PreferencesByPluginId[pluginId] ?? CR3SubProviderPreferences()
+        let orderIndex = Dictionary(uniqueKeysWithValues: prefs.orderedProviderIds.enumerated().map { ($1, $0) })
+        let catalogHandles = adapter.catalogProviders.enumerated().sorted { lhs, rhs in
+            let lRank = orderIndex[lhs.element.providerId] ?? (10_000 + lhs.offset)
+            let rRank = orderIndex[rhs.element.providerId] ?? (10_000 + rhs.offset)
+            return lRank < rRank
+        }
+        return catalogHandles.map { _, handle in
+            CR3SubProviderItem(
+                descriptor: handle.descriptorInfo,
+                isEnabled: !prefs.disabledProviderIds.contains(handle.providerId)
+            )
+        }
+    }
+
+    public func setCR3SubProviderEnabled(pluginId: String, providerId: String, isEnabled: Bool) {
+        var prefs = cr3PreferencesByPluginId[pluginId] ?? CR3SubProviderPreferences()
+        if isEnabled {
+            prefs.disabledProviderIds.remove(providerId)
+        } else {
+            prefs.disabledProviderIds.insert(providerId)
+        }
+        cr3PreferencesByPluginId[pluginId] = prefs
+        saveCR3PreferencesToDisk()
+        cr3PreferencesRevision &+= 1
+    }
+
+    public func moveCR3SubProvider(pluginId: String, fromOffsets source: IndexSet, toOffset destination: Int) {
+        var items = cr3SubProviders(forPluginId: pluginId).map(\.id)
+        guard items.count > 1 else { return }
+        let moving = source.compactMap { items.indices.contains($0) ? items[$0] : nil }
+        let adjustedDestination = destination - source.filter { $0 < destination }.count
+        for index in source.sorted(by: >) where items.indices.contains(index) {
+            items.remove(at: index)
+        }
+        let target = max(0, min(adjustedDestination, items.count))
+        items.insert(contentsOf: moving, at: target)
+
+        var prefs = cr3PreferencesByPluginId[pluginId] ?? CR3SubProviderPreferences()
+        prefs.orderedProviderIds = items
+        cr3PreferencesByPluginId[pluginId] = prefs
+        saveCR3PreferencesToDisk()
+        cr3PreferencesRevision &+= 1
     }
 
     public func logs(forPluginId pluginId: String) -> [PluginLogEntry] {
@@ -613,6 +700,34 @@ public final class PluginManager {
               url.user == nil, url.password == nil else {
             throw PluginError.executionFailed("插件 URL 必须为不含账密的 http/https 地址")
         }
+    }
+
+    private func activeCR3CatalogHandles(for adapter: CR3PluginAdapter, pluginId: String) -> [CR3ProviderHandle] {
+        let prefs = cr3PreferencesByPluginId[pluginId] ?? CR3SubProviderPreferences()
+        let orderIndex = Dictionary(uniqueKeysWithValues: prefs.orderedProviderIds.enumerated().map { ($1, $0) })
+        return adapter.catalogProviders
+            .enumerated()
+            .filter { !prefs.disabledProviderIds.contains($0.element.providerId) }
+            .sorted { lhs, rhs in
+                let lRank = orderIndex[lhs.element.providerId] ?? (10_000 + lhs.offset)
+                let rRank = orderIndex[rhs.element.providerId] ?? (10_000 + rhs.offset)
+                return lRank < rRank
+            }
+            .map(\.element)
+    }
+
+    private func loadCR3PreferencesFromDisk() {
+        guard let data = try? Data(contentsOf: cr3PreferencesFileURL),
+              let decoded = try? JSONDecoder().decode([String: CR3SubProviderPreferences].self, from: data) else {
+            cr3PreferencesByPluginId = [:]
+            return
+        }
+        cr3PreferencesByPluginId = decoded
+    }
+
+    private func saveCR3PreferencesToDisk() {
+        guard let data = try? JSONEncoder().encode(cr3PreferencesByPluginId) else { return }
+        try? data.write(to: cr3PreferencesFileURL, options: .atomic)
     }
 
     private func scriptFileURL(for pluginId: String) -> URL {
