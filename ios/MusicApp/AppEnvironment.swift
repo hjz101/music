@@ -543,6 +543,10 @@ final class AppEnvironment {
     }
 
     func handleDeepLink(_ url: URL) async {
+        if url.isFileURL {
+            await handleIncomingFileURL(url)
+            return
+        }
         guard let action = WidgetDeepLink.parse(url) else { return }
         if action == .shareImport {
             let directURL = WidgetDeepLink.extractSharedURL(from: url)
@@ -992,6 +996,95 @@ final class AppEnvironment {
             shareImportBanner = "系统分享：" + parts.joined(separator: "、")
         } else if let lastError {
             shareImportBanner = "分享导入失败：\(lastError)"
+        }
+    }
+
+    private func handleIncomingFileURL(_ url: URL) async {
+        await bootstrapIfNeeded()
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+            cleanupDocumentsInboxCopyIfNeeded(url)
+        }
+
+        let ext = url.pathExtension.lowercased()
+        if ext == "js" {
+            do {
+                let maxBytes = Int(SharedImportInbox.maxScriptBytes)
+                if let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                   fileSize > maxBytes {
+                    shareImportBanner = "导入失败：\(url.lastPathComponent) 超过 5 MB 上限"
+                    return
+                }
+                let data = try Data(contentsOf: url)
+                guard data.count <= maxBytes else {
+                    shareImportBanner = "导入失败：\(url.lastPathComponent) 超过 5 MB 上限"
+                    return
+                }
+                guard var code = LyricOverrideStore.decodeText(from: data) else {
+                    shareImportBanner = "导入失败：无法识别 \(url.lastPathComponent) 的文本编码"
+                    return
+                }
+                if code.hasPrefix("\u{FEFF}") {
+                    code.removeFirst()
+                }
+                let rec = try await pluginManager.importPlugin(code: code, sourceURL: nil)
+                selectedTab = 3
+                shareImportBanner = "已导入音源插件：\(rec.name)"
+            } catch {
+                shareImportBanner = "导入插件失败：\(LogRedactor.redact(error.localizedDescription))"
+            }
+            return
+        }
+
+        if LocalLibraryManager.supportedExtensions.contains(ext) {
+            var copiedURL: URL?
+            do {
+                let dest = try copySharedAudioToManagedDirectory(from: url, fileName: url.lastPathComponent)
+                copiedURL = dest
+                _ = try await localLibraryManager.importFile(url: dest)
+                shareImportBanner = "已导入本地音频：\(url.lastPathComponent)"
+            } catch {
+                if let dest = copiedURL {
+                    try? FileManager.default.removeItem(at: dest)
+                    let parent = dest.deletingLastPathComponent()
+                    if parent.lastPathComponent != "ShareImports" {
+                        try? FileManager.default.removeItem(at: parent)
+                    }
+                }
+                shareImportBanner = "导入音频失败：\(LogRedactor.redact(error.localizedDescription))"
+            }
+            return
+        }
+
+        if ext == "lrc" {
+            guard let current = playerService.currentTrack else {
+                shareImportBanner = "请先播放目标歌曲后再导入 .lrc 歌词"
+                return
+            }
+            do {
+                _ = try lyricOverrideStore.saveLyric(fromFileURL: url, for: current)
+                playerService.reloadCurrentLyrics()
+                shareImportBanner = "已为「\(current.title)」应用歌词"
+            } catch {
+                shareImportBanner = "导入歌词失败：\(LogRedactor.redact(error.localizedDescription))"
+            }
+            return
+        }
+
+        shareImportBanner = "暂不支持直接打开此文件：\(url.lastPathComponent)"
+    }
+
+    private func cleanupDocumentsInboxCopyIfNeeded(_ url: URL) {
+        guard let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return
+        }
+        let inboxPath = docsDir.appendingPathComponent("Inbox", isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        let candidatePath = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let prefix = inboxPath.hasSuffix("/") ? inboxPath : inboxPath + "/"
+        if candidatePath.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 

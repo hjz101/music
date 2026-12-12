@@ -207,6 +207,11 @@ struct SourcesView: View {
                             Label("导入本地 .js 文件", systemImage: "doc")
                         }
                         Button {
+                            presentPluginFolderPicker()
+                        } label: {
+                            Label("从文件夹导入 .js 插件", systemImage: "folder.badge.plus")
+                        }
+                        Button {
                             showAddRemoteSource = true
                         } label: {
                             Label("添加 WebDAV / OpenSubsonic", systemImage: "server.rack")
@@ -1538,6 +1543,12 @@ struct SourcesView: View {
         }
     }
 
+    private func presentPluginFolderPicker() {
+        DocumentPickerPresenter.shared.present(mode: .pluginFolder) { urls in
+            Task { await handleFileImport(.success(urls)) }
+        }
+    }
+
     private func handleFileImport(_ result: Result<[URL], Error>) async {
         isImporting = true
         defer { isImporting = false }
@@ -1558,35 +1569,69 @@ struct SourcesView: View {
                     if accessed { url.stopAccessingSecurityScopedResource() }
                     DocumentPickerPresenter.cleanupTemporaryCopyIfNeeded(url)
                 }
-                do {
-                    if let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
-                       fileSize > maxScriptBytes {
-                        errors.append("\(url.lastPathComponent): 文件超过 5 MB 上限")
+
+                let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? url.hasDirectoryPath
+                let targetFiles: [URL]
+                if isDirectory {
+                    targetFiles = Self.collectScriptFiles(in: url)
+                    if targetFiles.isEmpty {
+                        errors.append("\(url.lastPathComponent): 文件夹内未找到 .js 插件文件")
                         continue
                     }
-                    let data = try Data(contentsOf: url)
-                    guard data.count <= maxScriptBytes else {
-                        errors.append("\(url.lastPathComponent): 文件超过 5 MB 上限")
-                        continue
+                } else {
+                    targetFiles = [url]
+                }
+
+                for fileURL in targetFiles {
+                    do {
+                        if let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                           fileSize > maxScriptBytes {
+                            errors.append("\(fileURL.lastPathComponent): 文件超过 5 MB 上限")
+                            continue
+                        }
+                        let data = try Data(contentsOf: fileURL)
+                        guard data.count <= maxScriptBytes else {
+                            errors.append("\(fileURL.lastPathComponent): 文件超过 5 MB 上限")
+                            continue
+                        }
+                        guard var code = LyricOverrideStore.decodeText(from: data) else {
+                            errors.append("\(fileURL.lastPathComponent): 无法识别文本编码")
+                            continue
+                        }
+                        if code.hasPrefix("\u{FEFF}") {
+                            code.removeFirst()
+                        }
+                        let rec = try await env.pluginManager.importPlugin(code: code, sourceURL: nil)
+                        importedNames.append(rec.name)
+                    } catch {
+                        errors.append("\(fileURL.lastPathComponent): \(LogRedactor.redact(error.localizedDescription))")
                     }
-                    guard var code = LyricOverrideStore.decodeText(from: data) else {
-                        errors.append("\(url.lastPathComponent): 无法识别文本编码")
-                        continue
-                    }
-                    if code.hasPrefix("\u{FEFF}") {
-                        code.removeFirst()
-                    }
-                    let rec = try await env.pluginManager.importPlugin(code: code, sourceURL: nil)
-                    importedNames.append(rec.name)
-                } catch {
-                    errors.append("\(url.lastPathComponent): \(LogRedactor.redact(error.localizedDescription))")
                 }
             }
             if !importedNames.isEmpty && errors.isEmpty {
-                importFeedback = "已导入：\(importedNames.joined(separator: "、"))"
+                importFeedback = "已导入 \(importedNames.count) 个插件：\(importedNames.joined(separator: "、"))"
             } else if !errors.isEmpty {
                 importFeedback = (importedNames.isEmpty ? "" : "成功：\(importedNames.joined(separator: "、"))\n") + errors.joined(separator: "\n")
             }
+        }
+    }
+
+    private static func collectScriptFiles(in directory: URL) -> [URL] {
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        var results: [URL] = []
+        for case let fileURL as URL in enumerator {
+            if fileURL.pathExtension.lowercased() == "js" {
+                results.append(fileURL)
+            }
+        }
+        return results.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
     }
 

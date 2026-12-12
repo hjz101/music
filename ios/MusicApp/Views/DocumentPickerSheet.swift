@@ -6,6 +6,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
     case audioFiles
     case folder
     case pluginScripts
+    case pluginFolder
     case backupJSON
     case lrcFiles
     case m3uFiles
@@ -17,7 +18,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
     /// Folders and local audio tracks keep `asCopy: false` to preserve security-scoped bookmarks.
     var opensAsCopy: Bool {
         switch self {
-        case .audioFiles, .folder:
+        case .audioFiles, .folder, .pluginFolder:
             return false
         case .pluginScripts, .backupJSON, .lrcFiles, .m3uFiles:
             return true
@@ -28,7 +29,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
         switch self {
         case .audioFiles, .pluginScripts:
             return true
-        case .folder, .backupJSON, .lrcFiles, .m3uFiles:
+        case .folder, .pluginFolder, .backupJSON, .lrcFiles, .m3uFiles:
             return false
         }
     }
@@ -43,7 +44,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
                 }
             }
             return types
-        case .folder:
+        case .folder, .pluginFolder:
             return [.folder]
         case .pluginScripts:
             // Include `.data` so `.js` files from Safari/WeChat/QQ with generic/dynamic UTIs remain selectable
