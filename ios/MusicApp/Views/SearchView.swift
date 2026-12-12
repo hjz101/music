@@ -25,24 +25,67 @@ struct SearchView: View {
 
     private static let allSourcesId = "__all_sources__"
 
+    private struct SearchScopeGroup: Identifiable {
+        let id: String
+        let title: String
+        let providers: [any MusicSourceProvider]
+    }
+
     private var providers: [any MusicSourceProvider] {
         env.pluginManager.enabledCatalogProviders() + env.remoteLibraryManager.enabledSearchProviders()
     }
 
+    private var scopeGroups: [SearchScopeGroup] {
+        var order: [String] = []
+        var titles: [String: String] = [:]
+        var map: [String: [any MusicSourceProvider]] = [:]
+        for p in providers {
+            let key: String
+            let title: String
+            if let cr3 = p as? CR3ProviderHandle {
+                let plat = cr3.descriptorInfo.platformCode
+                key = "platform::\(plat.code)"
+                title = plat.displayName
+            } else if let mf = p as? MusicFreePluginAdapter {
+                let plat = PlatformCode.normalize(mf.metadata.platformName ?? mf.displayName)
+                if case .custom = plat {
+                    key = "source::\(p.sourceId)"
+                    title = p.displayName
+                } else {
+                    key = "platform::\(plat.code)"
+                    title = plat.displayName
+                }
+            } else {
+                key = "source::\(p.sourceId)"
+                title = p.displayName
+            }
+            if map[key] == nil {
+                order.append(key)
+                titles[key] = title
+                map[key] = []
+            }
+            map[key]?.append(p)
+        }
+        return order.compactMap { k in
+            guard let list = map[k], let t = titles[k], !list.isEmpty else { return nil }
+            return SearchScopeGroup(id: k, title: t, providers: list)
+        }
+    }
+
     private var isAggregatedSearch: Bool {
-        guard providers.count >= 2 else { return false }
+        guard scopeGroups.count >= 2 else { return false }
         if let id = selectedSourceId {
             return id == Self.allSourcesId
         }
         return true
     }
 
-    private var activeProvider: (any MusicSourceProvider)? {
+    private var activeScopeGroup: SearchScopeGroup? {
         if isAggregatedSearch { return nil }
-        if let id = selectedSourceId, let match = providers.first(where: { $0.sourceId == id }) {
+        if let id = selectedSourceId, let match = scopeGroups.first(where: { $0.id == id }) {
             return match
         }
-        return providers.first
+        return scopeGroups.first
     }
 
     var body: some View {
@@ -151,7 +194,7 @@ struct SearchView: View {
             Text("尚未配置可搜索源")
                 .font(.title3.bold())
                 .foregroundStyle(AppTheme.textPrimary)
-            Text("请先前往「控制与设置 → 音源与远端曲库」导入 CR3 / MusicFree 搜索插件，或添加 OpenSubsonic 远端曲库即可开始搜索。")
+            Text("请先前往底部「音源」页导入 CR3 / MusicFree 搜索插件，或添加 OpenSubsonic 远端曲库即可开始搜索。")
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.textSecondary)
                 .multilineTextAlignment(.center)
@@ -171,12 +214,13 @@ struct SearchView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    if providers.count >= 2 {
-                        sourceChip(title: "全部源", sourceId: Self.allSourcesId, selected: isAggregatedSearch)
+                    if scopeGroups.count >= 2 {
+                        sourceChip(title: "全网聚合", sourceId: Self.allSourcesId, selected: isAggregatedSearch)
                     }
-                    ForEach(providers, id: \.sourceId) { provider in
-                        let selected = !isAggregatedSearch && activeProvider?.sourceId == provider.sourceId
-                        sourceChip(title: provider.displayName, sourceId: provider.sourceId, selected: selected)
+                    ForEach(scopeGroups) { scope in
+                        let selected = !isAggregatedSearch && activeScopeGroup?.id == scope.id
+                        let label = scope.providers.count > 1 ? "\(scope.title) · \(scope.providers.count)" : scope.title
+                        sourceChip(title: label, sourceId: scope.id, selected: selected)
                     }
                 }
                 .padding(.vertical, 2)
@@ -456,21 +500,21 @@ struct SearchView: View {
     private func startSearch(reset: Bool) {
         let effectiveQuery: String
         let effectiveAggregated: Bool
-        let effectiveSourceId: String?
+        let effectiveScopeId: String?
         if reset {
             effectiveQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !effectiveQuery.isEmpty else { return }
             recordSearchHistory(effectiveQuery)
             submittedQuery = effectiveQuery
             submittedAggregated = isAggregatedSearch
-            submittedSourceId = activeProvider?.sourceId
+            submittedSourceId = activeScopeGroup?.id
             effectiveAggregated = submittedAggregated
-            effectiveSourceId = submittedSourceId
+            effectiveScopeId = submittedSourceId
         } else {
             effectiveQuery = submittedQuery.isEmpty ? query.trimmingCharacters(in: .whitespacesAndNewlines) : submittedQuery
             guard !effectiveQuery.isEmpty else { return }
             effectiveAggregated = submittedAggregated
-            effectiveSourceId = submittedSourceId ?? activeProvider?.sourceId
+            effectiveScopeId = submittedSourceId ?? activeScopeGroup?.id
         }
         searchTask?.cancel()
         searchGeneration &+= 1
@@ -480,7 +524,7 @@ struct SearchView: View {
             await performSearch(
                 queryText: effectiveQuery,
                 aggregated: effectiveAggregated,
-                sourceId: effectiveSourceId,
+                scopeId: effectiveScopeId,
                 reset: reset,
                 mode: mode,
                 generation: gen
@@ -491,7 +535,7 @@ struct SearchView: View {
     private func performSearch(
         queryText: String,
         aggregated: Bool,
-        sourceId: String?,
+        scopeId: String?,
         reset: Bool,
         mode: SearchType,
         generation: UInt64
@@ -514,6 +558,7 @@ struct SearchView: View {
 
         if aggregated {
             await performAggregatedSearch(
+                pool: providers,
                 query: queryText,
                 targetPage: targetPage,
                 reset: reset,
@@ -523,7 +568,22 @@ struct SearchView: View {
             return
         }
 
-        guard let provider = (sourceId.flatMap { id in providers.first { $0.sourceId == id } } ?? activeProvider) else {
+        guard let scope = (scopeId.flatMap { id in scopeGroups.first { $0.id == id } } ?? activeScopeGroup) else {
+            isEnd = true
+            return
+        }
+        if scope.providers.count > 1 {
+            await performAggregatedSearch(
+                pool: scope.providers,
+                query: queryText,
+                targetPage: targetPage,
+                reset: reset,
+                mode: mode,
+                generation: generation
+            )
+            return
+        }
+        guard let provider = scope.providers.first else {
             isEnd = true
             return
         }
@@ -550,6 +610,7 @@ struct SearchView: View {
     }
 
     private func performAggregatedSearch(
+        pool: [any MusicSourceProvider],
         query: String,
         targetPage: Int,
         reset: Bool,
@@ -557,8 +618,8 @@ struct SearchView: View {
         generation: UInt64
     ) async {
         let targets = reset
-            ? providers
-            : providers.filter { !exhaustedSourceIds.contains($0.sourceId) }
+            ? pool
+            : pool.filter { !exhaustedSourceIds.contains($0.sourceId) }
         guard !targets.isEmpty else {
             isEnd = true
             return
@@ -603,7 +664,7 @@ struct SearchView: View {
             } else {
                 trackResults.append(contentsOf: merged)
             }
-            isEnd = ordered.isEmpty || providers.allSatisfy { exhaustedSourceIds.contains($0.sourceId) }
+            isEnd = ordered.isEmpty || pool.allSatisfy { exhaustedSourceIds.contains($0.sourceId) }
             if !failures.isEmpty {
                 errorMessage = ordered.isEmpty ? failures.joined(separator: "\n") : "部分源未返回：\(failures.count) 个失败"
             }
@@ -646,7 +707,7 @@ struct SearchView: View {
             } else {
                 sheetResults.append(contentsOf: merged)
             }
-            isEnd = ordered.isEmpty || providers.allSatisfy { exhaustedSourceIds.contains($0.sourceId) }
+            isEnd = ordered.isEmpty || pool.allSatisfy { exhaustedSourceIds.contains($0.sourceId) }
             if !failures.isEmpty {
                 errorMessage = ordered.isEmpty ? failures.joined(separator: "\n") : "部分源未返回：\(failures.count) 个失败"
             }

@@ -66,6 +66,21 @@ public final class InstalledPluginRecord {
         }
         return map.keys.sorted()
     }
+
+    public func decodedSupportedQualitiesByPlatform() -> [PlatformCode: [AudioQuality]] {
+        guard let data = supportedPlatformsJSON.data(using: .utf8),
+              let map = try? JSONDecoder().decode([String: [String]].self, from: data) else {
+            return [:]
+        }
+        var result: [PlatformCode: [AudioQuality]] = [:]
+        for (rawPlatform, rawQualities) in map {
+            let platform = PlatformCode.normalize(rawPlatform)
+            let parsed = rawQualities.compactMap { AudioQuality(rawValue: $0.lowercased()) }
+            let merged = Set(result[platform] ?? []).union(parsed)
+            result[platform] = Array(merged).sorted()
+        }
+        return result
+    }
 }
 
 @Model

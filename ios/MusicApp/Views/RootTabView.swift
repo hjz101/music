@@ -22,7 +22,11 @@ struct RootTabView: View {
                     SearchView()
                 }
 
-                Tab("设置", systemImage: "slider.horizontal.3", value: 3) {
+                Tab("音源", systemImage: "music.note.tv.fill", value: 3) {
+                    SourcesHubView()
+                }
+
+                Tab("设置", systemImage: "slider.horizontal.3", value: 4) {
                     SourcesView()
                 }
             }

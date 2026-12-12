@@ -647,8 +647,8 @@ struct SourcesView: View {
 
     private var sourcesSummaryStrip: some View {
         VStack(spacing: 12) {
-            NavigationLink {
-                sourcesManagementDetailView
+            Button {
+                env.selectedTab = 3
             } label: {
                 HStack(spacing: 12) {
                     ZStack {

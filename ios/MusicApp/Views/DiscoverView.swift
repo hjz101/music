@@ -20,17 +20,63 @@ struct DiscoverView: View {
     @State private var loadGeneration: UInt64 = 0
     @State private var forgottenPicks: [ForgottenTrackPick] = []
 
+    private struct DiscoverPlatformScope: Identifiable {
+        let id: String
+        let title: String
+        let providers: [any MusicSourceProvider]
+        var capabilities: SourceCapabilities {
+            providers.reduce(into: SourceCapabilities()) { $0.formUnion($1.capabilities) }
+        }
+    }
+
     private var discoverProviders: [any MusicSourceProvider] {
         env.pluginManager.enabledCatalogProviders().filter {
             $0.capabilities.contains(.topList) || $0.capabilities.contains(.recommendSheets)
         }
     }
 
-    private var activeProvider: (any MusicSourceProvider)? {
-        if let id = selectedSourceId, let found = discoverProviders.first(where: { $0.sourceId == id }) {
+    private var discoverScopes: [DiscoverPlatformScope] {
+        var order: [String] = []
+        var titles: [String: String] = [:]
+        var map: [String: [any MusicSourceProvider]] = [:]
+        for p in discoverProviders {
+            let key: String
+            let title: String
+            if let cr3 = p as? CR3ProviderHandle {
+                let plat = cr3.descriptorInfo.platformCode
+                key = "platform::\(plat.code)"
+                title = plat.displayName
+            } else if let mf = p as? MusicFreePluginAdapter {
+                let plat = PlatformCode.normalize(mf.metadata.platformName ?? mf.displayName)
+                if case .custom = plat {
+                    key = "source::\(p.sourceId)"
+                    title = p.displayName
+                } else {
+                    key = "platform::\(plat.code)"
+                    title = plat.displayName
+                }
+            } else {
+                key = "source::\(p.sourceId)"
+                title = p.displayName
+            }
+            if map[key] == nil {
+                order.append(key)
+                titles[key] = title
+                map[key] = []
+            }
+            map[key]?.append(p)
+        }
+        return order.compactMap { k in
+            guard let list = map[k], let t = titles[k], !list.isEmpty else { return nil }
+            return DiscoverPlatformScope(id: k, title: t, providers: list)
+        }
+    }
+
+    private var activeScope: DiscoverPlatformScope? {
+        if let id = selectedSourceId, let found = discoverScopes.first(where: { $0.id == id }) {
             return found
         }
-        return discoverProviders.first
+        return discoverScopes.first
     }
 
     var body: some View {
@@ -54,7 +100,7 @@ struct DiscoverView: View {
                                 Text("暂无支持榜单或推荐的插件")
                                     .font(.title3.bold())
                                     .foregroundStyle(AppTheme.textPrimary)
-                                Text("前往「控制与设置 → 音源与远端曲库」导入支持排行榜或推荐歌单的 CR3 / MusicFree 插件后即可在此发现新歌。")
+                                Text("前往底部「音源」页导入支持排行榜或推荐歌单的 CR3 / MusicFree 插件后即可在此发现新歌。")
                                     .font(.subheadline)
                                     .foregroundStyle(AppTheme.textSecondary)
                                     .multilineTextAlignment(.center)
@@ -75,8 +121,8 @@ struct DiscoverView: View {
 
                             sourceSelectorStrip
 
-                            if let provider = activeProvider,
-                               provider.capabilities.contains(.topList) && provider.capabilities.contains(.recommendSheets) {
+                            if let scope = activeScope,
+                               scope.capabilities.contains(.topList) && scope.capabilities.contains(.recommendSheets) {
                                 Picker("发现模式", selection: $activeTab) {
                                     ForEach(DiscoverTab.allCases, id: \.self) { tab in
                                         Text(tab.rawValue).tag(tab)
@@ -118,7 +164,7 @@ struct DiscoverView: View {
             }
             .navigationTitle("发现")
             .toolbarBackground(.hidden, for: .navigationBar)
-            .task(id: "\(activeProvider?.sourceId ?? "")-\(effectiveTab.rawValue)") {
+            .task(id: "\(activeScope?.id ?? "")-\(effectiveTab.rawValue)") {
                 await loadContent(reset: true)
             }
             .task(id: forgottenPicksFingerprint) {
@@ -201,11 +247,11 @@ struct DiscoverView: View {
     }
 
     private var effectiveTab: DiscoverTab {
-        guard let provider = activeProvider else { return activeTab }
-        if activeTab == .topLists && !provider.capabilities.contains(.topList) && provider.capabilities.contains(.recommendSheets) {
+        guard let scope = activeScope else { return activeTab }
+        if activeTab == .topLists && !scope.capabilities.contains(.topList) && scope.capabilities.contains(.recommendSheets) {
             return .recommend
         }
-        if activeTab == .recommend && !provider.capabilities.contains(.recommendSheets) && provider.capabilities.contains(.topList) {
+        if activeTab == .recommend && !scope.capabilities.contains(.recommendSheets) && scope.capabilities.contains(.topList) {
             return .topLists
         }
         return activeTab
@@ -218,12 +264,12 @@ struct DiscoverView: View {
     private var sourceSelectorStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(discoverProviders, id: \.sourceId) { provider in
-                    let selected = activeProvider?.sourceId == provider.sourceId
+                ForEach(discoverScopes) { scope in
+                    let selected = activeScope?.id == scope.id
                     Button {
-                        selectedSourceId = provider.sourceId
+                        selectedSourceId = scope.id
                     } label: {
-                        Text(provider.displayName)
+                        Text(scope.providers.count > 1 ? "\(scope.title) · \(scope.providers.count)" : scope.title)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(selected ? AppTheme.accentInkForeground : AppTheme.textSecondary)
                             .padding(.horizontal, 14)
@@ -379,7 +425,7 @@ struct DiscoverView: View {
     }
 
     private func loadContent(reset: Bool) async {
-        guard let provider = activeProvider else { return }
+        guard let scope = activeScope else { return }
         if !reset && isLoading { return }
         loadGeneration &+= 1
         let gen = loadGeneration
@@ -401,31 +447,62 @@ struct DiscoverView: View {
             }
         }
 
-        do {
-            if requestedTab == .topLists {
-                let groups = try await provider.fetchTopLists()
-                guard !Task.isCancelled, loadGeneration == gen else { return }
-                topListGroups = groups
-            } else {
-                let targetPage = reset ? 1 : recommendPage + 1
-                let pageRes = try await provider.fetchRecommendSheets(tag: nil, page: targetPage)
-                guard !Task.isCancelled, loadGeneration == gen else { return }
-                recommendPage = targetPage
-                if reset {
-                    recommendSheets = pageRes.playlists
-                } else {
-                    var seen = Set(recommendSheets.map { "\($0.sourceId)::\($0.id)" })
-                    for item in pageRes.playlists where seen.insert("\(item.sourceId)::\(item.id)").inserted {
-                        recommendSheets.append(item)
+        if requestedTab == .topLists {
+            let candidates = scope.providers.filter { $0.capabilities.contains(.topList) }
+            var lastErr: Error?
+            var mergedGroups: [TopListGroup] = []
+            var seenListIds = Set<String>()
+            for provider in candidates {
+                do {
+                    let groups = try await provider.fetchTopLists()
+                    for g in groups {
+                        let uniqueLists = g.lists.filter { seenListIds.insert($0.id).inserted }
+                        if !uniqueLists.isEmpty {
+                            mergedGroups.append(TopListGroup(id: g.id, title: g.title, lists: uniqueLists))
+                        }
                     }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    lastErr = error
                 }
-                recommendIsEnd = pageRes.isEnd || pageRes.playlists.isEmpty
             }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard loadGeneration == gen else { return }
-            errorMessage = LogRedactor.redact(error.localizedDescription)
+            guard !Task.isCancelled, loadGeneration == gen else { return }
+            topListGroups = mergedGroups
+            if mergedGroups.isEmpty, let lastErr {
+                errorMessage = LogRedactor.redact(lastErr.localizedDescription)
+            }
+        } else {
+            let candidates = scope.providers.filter { $0.capabilities.contains(.recommendSheets) }
+            let targetPage = reset ? 1 : recommendPage + 1
+            var fetchedSheets: [RemotePlaylist] = []
+            var anyHasMore = false
+            var lastErr: Error?
+            for provider in candidates {
+                do {
+                    let pageRes = try await provider.fetchRecommendSheets(tag: nil, page: targetPage)
+                    fetchedSheets.append(contentsOf: pageRes.playlists)
+                    if !pageRes.isEnd && !pageRes.playlists.isEmpty {
+                        anyHasMore = true
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    lastErr = error
+                }
+            }
+            guard !Task.isCancelled, loadGeneration == gen else { return }
+            recommendPage = targetPage
+            var seen = Set(reset ? [] : recommendSheets.map(\.id))
+            var nextList = reset ? [] : recommendSheets
+            for item in fetchedSheets where seen.insert(item.id).inserted {
+                nextList.append(item)
+            }
+            recommendSheets = nextList
+            recommendIsEnd = !anyHasMore || fetchedSheets.isEmpty
+            if nextList.isEmpty, let lastErr {
+                errorMessage = LogRedactor.redact(lastErr.localizedDescription)
+            }
         }
     }
 }
