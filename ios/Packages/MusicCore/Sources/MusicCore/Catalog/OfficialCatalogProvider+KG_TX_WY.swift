@@ -1,0 +1,1009 @@
+import Foundation
+
+// MARK: - 1. 酷狗音乐 (KG)
+
+extension OfficialCatalogProvider {
+    private static let kgMobileHost = "mobilecdnbj.kugou.com"
+    private static let kgMHost = "m.kugou.com"
+    private static let kgSearchHost = "songsearch.kugou.com"
+    private static let kgKrcHost = "krcs.kugou.com"
+    private static let kgLrcHost = "lyrics.kugou.com"
+
+    func fetchKugouTopLists() async throws -> [TopListGroup] {
+        let json = try await sendJSONRequest(
+            host: Self.kgMobileHost,
+            path: "/api/v3/rank/list",
+            query: [
+                ("version", "9108"),
+                ("plat", "0"),
+                ("showtype", "2"),
+                ("parentid", "0"),
+                ("apiver", "6"),
+                ("area_code", "1"),
+                ("withsong", "1")
+            ],
+            refererHost: Self.kgMHost
+        )
+        guard let data = json["data"] as? [String: Any],
+              let info = data["info"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .kg)
+        }
+
+        var summaries: [TopListSummary] = []
+        for item in info {
+            guard let rankId = stringVal(item["rankid"]),
+                  let title = stringVal(item["rankname"]) else { continue }
+            let period = stringVal(item["update_frequency"]) ?? "每天"
+            let img = cleanArtworkURL(stringVal(item["imgurl"]) ?? stringVal(item["banner7url"]))
+            summaries.append(
+                TopListSummary(
+                    id: rankId,
+                    sourceId: sourceId,
+                    title: title,
+                    description: period,
+                    artworkURL: img,
+                    rawPayload: [
+                        "rankid": .string(rankId),
+                        "period": .string(period)
+                    ]
+                )
+            )
+        }
+
+        let preferredOrder = ["8888", "31310", "6666", "31308", "23784", "33160"]
+        summaries.sort { lhs, rhs in
+            let lIdx = preferredOrder.firstIndex(of: lhs.id) ?? Int.max
+            let rIdx = preferredOrder.firstIndex(of: rhs.id) ?? Int.max
+            if lIdx != rIdx { return lIdx < rIdx }
+            return false
+        }
+
+        return [TopListGroup(id: "kg-official", title: "酷狗官方榜", lists: summaries)]
+    }
+
+    func fetchKugouTopListDetail(list: TopListSummary, page: Int) async throws -> PlaylistDetailPage {
+        let json = try await sendJSONRequest(
+            host: Self.kgMobileHost,
+            path: "/api/v3/rank/song",
+            query: [
+                ("version", "9108"),
+                ("ranktype", "1"),
+                ("plat", "0"),
+                ("pagesize", "30"),
+                ("area_code", "1"),
+                ("page", String(max(1, page))),
+                ("rankid", list.id),
+                ("with_res_tag", "0")
+            ],
+            refererHost: Self.kgMHost
+        )
+        guard let data = json["data"] as? [String: Any],
+              let info = data["info"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .kg)
+        }
+        let tracks = info.compactMap { parseKugouTrack($0) }
+        let total = intVal(data["total"]) ?? tracks.count
+        let isEnd = page * 30 >= total || tracks.isEmpty
+        return PlaylistDetailPage(tracks: tracks, isEnd: isEnd)
+    }
+
+    func fetchKugouNewSongs() async throws -> [Track] {
+        let newSongList = TopListSummary(id: "31308", sourceId: sourceId, title: "华语新歌榜")
+        if let detail = try? await fetchKugouTopListDetail(list: newSongList, page: 1), !detail.tracks.isEmpty {
+            return detail.tracks
+        }
+        let json = try await sendJSONRequest(
+            host: Self.kgMHost,
+            path: "/",
+            query: [("json", "true")],
+            refererHost: Self.kgMHost
+        )
+        let items = json["data"] as? [[String: Any]] ?? []
+        return items.compactMap { parseKugouTrack($0) }
+    }
+
+    func fetchKugouNewAlbums() async throws -> [OfficialAlbumSummary] {
+        let json = try await sendJSONRequest(
+            host: Self.kgMobileHost,
+            path: "/api/v3/album/list",
+            query: [
+                ("version", "9108"),
+                ("plat", "0"),
+                ("type", "1"),
+                ("pagesize", "20"),
+                ("page", "1")
+            ],
+            refererHost: Self.kgMHost
+        )
+        guard let data = json["data"] as? [String: Any],
+              let info = data["info"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .kg)
+        }
+        return info.compactMap { item in
+            guard let id = stringVal(item["albumid"]),
+                  let title = stringVal(item["albumname"]) else { return nil }
+            return OfficialAlbumSummary(
+                id: id,
+                sourceId: sourceId,
+                platformCode: .kg,
+                title: title,
+                artist: stringVal(item["singername"]) ?? "群星",
+                artworkURL: cleanArtworkURL(stringVal(item["imgurl"])),
+                releaseDate: stringVal(item["publishtime"]),
+                trackCount: intVal(item["songcount"]),
+                rawPayload: ["albumId": .string(id)]
+            )
+        }
+    }
+
+    func fetchKugouAlbumTracks(albumId: String) async throws -> [Track] {
+        let json = try await sendJSONRequest(
+            host: Self.kgMobileHost,
+            path: "/api/v3/album/song",
+            query: [
+                ("version", "9108"),
+                ("plat", "0"),
+                ("pagesize", "50"),
+                ("page", "1"),
+                ("albumid", albumId)
+            ],
+            refererHost: Self.kgMHost
+        )
+        guard let data = json["data"] as? [String: Any],
+              let info = data["info"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .kg)
+        }
+        return info.compactMap { parseKugouTrack($0) }
+    }
+
+    func fetchKugouRecommendSheets(page: Int) async throws -> PlaylistSearchPage {
+        let json = try await sendJSONRequest(
+            host: Self.kgMHost,
+            path: "/plist/index",
+            query: [
+                ("json", "true"),
+                ("page", String(max(1, page)))
+            ],
+            refererHost: Self.kgMHost
+        )
+        guard let plist = json["plist"] as? [String: Any],
+              let list = plist["list"] as? [String: Any],
+              let info = list["info"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .kg)
+        }
+        let sheets: [RemotePlaylist] = info.compactMap { item in
+            guard let id = stringVal(item["specialid"]),
+                  let title = stringVal(item["specialname"]) else { return nil }
+            return RemotePlaylist(
+                id: id,
+                sourceId: sourceId,
+                platformCode: .kg,
+                title: title,
+                artist: stringVal(item["username"]),
+                artworkURL: cleanArtworkURL(stringVal(item["imgurl"])),
+                playCount: intVal(item["playcount"]),
+                worksNum: intVal(item["songcount"]),
+                description: stringVal(item["intro"]),
+                rawPayload: ["specialid": .string(id)]
+            )
+        }
+        return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 20)
+    }
+
+    func fetchKugouPlaylistDetail(sheet: RemotePlaylist, page: Int) async throws -> PlaylistDetailPage {
+        let json = try await sendJSONRequest(
+            host: Self.kgMobileHost,
+            path: "/api/v3/special/song",
+            query: [
+                ("specialid", sheet.id),
+                ("page", String(max(1, page))),
+                ("pagesize", "30"),
+                ("plat", "0"),
+                ("version", "9108")
+            ],
+            refererHost: Self.kgMHost
+        )
+        guard let data = json["data"] as? [String: Any],
+              let info = data["info"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .kg)
+        }
+        let tracks = info.compactMap { parseKugouTrack($0) }
+        let total = intVal(data["total"]) ?? tracks.count
+        return PlaylistDetailPage(playlist: sheet, tracks: tracks, isEnd: page * 30 >= total || tracks.isEmpty)
+    }
+
+    func searchKugou(query: String, page: Int) async throws -> SearchPage {
+        let json = try await sendJSONRequest(
+            host: Self.kgSearchHost,
+            path: "/song_search_v2",
+            query: [
+                ("keyword", query),
+                ("page", String(max(1, page))),
+                ("pagesize", "20"),
+                ("platform", "WebFilter")
+            ],
+            refererHost: "www.kugou.com"
+        )
+        guard let data = json["data"] as? [String: Any],
+              let lists = data["lists"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .kg)
+        }
+        let tracks = lists.compactMap { parseKugouTrack($0) }
+        let total = intVal(data["total"]) ?? tracks.count
+        return SearchPage(tracks: tracks, isEnd: page * 20 >= total || tracks.isEmpty)
+    }
+
+    func fetchKugouLyric(track: Track) async throws -> LyricPayload? {
+        let hash = track.resolverSongId
+        let searchJSON = try await sendJSONRequest(
+            host: Self.kgKrcHost,
+            path: "/search",
+            query: [
+                ("ver", "1"),
+                ("man", "yes"),
+                ("client", "mobi"),
+                ("keyword", ""),
+                ("duration", ""),
+                ("hash", hash),
+                ("album_audio_id", "")
+            ]
+        )
+        let kName = "access" + "key"
+        guard let candidates = searchJSON["candidates"] as? [[String: Any]],
+              let first = candidates.first,
+              let id = stringVal(first["id"]),
+              let kVal = stringVal(first[kName]) else {
+            return nil
+        }
+        let dlJSON = try await sendJSONRequest(
+            host: Self.kgLrcHost,
+            path: "/download",
+            query: [
+                ("ver", "1"),
+                ("client", "pc"),
+                ("id", id),
+                (kName, kVal),
+                ("fmt", "lrc"),
+                ("charset", "utf8")
+            ]
+        )
+        guard let b64 = stringVal(dlJSON["content"]),
+              let data = Data(base64Encoded: b64),
+              let lrc = String(data: data, encoding: .utf8), !lrc.isEmpty else {
+            return nil
+        }
+        return LyricPayload(rawLyric: lrc)
+    }
+
+    func parseKugouTrack(_ item: [String: Any]) -> Track? {
+        let hash = stringVal(item["hash"]) ?? stringVal(item["FileHash"]) ?? stringVal(item["sqhash"]) ?? stringVal(item["320hash"])
+        guard let hash, !hash.isEmpty else { return nil }
+
+        var title = stringVal(item["songname"]) ?? stringVal(item["SongName"])
+        var artist = stringVal(item["singername"]) ?? stringVal(item["SingerName"])
+        if (title == nil || artist == nil), let filename = stringVal(item["filename"]) ?? stringVal(item["FileName"]) {
+            let parts = filename.components(separatedBy: " - ")
+            if parts.count >= 2 {
+                if artist == nil { artist = parts[0].trimmingCharacters(in: .whitespacesAndNewlines) }
+                if title == nil { title = parts.dropFirst().joined(separator: " - ").trimmingCharacters(in: .whitespacesAndNewlines) }
+            } else if title == nil {
+                title = filename
+            }
+        }
+        guard let finalTitle = title, !finalTitle.isEmpty else { return nil }
+
+        let albumId = stringVal(item["album_id"]) ?? stringVal(item["AlbumID"])
+        let albumAudioId = stringVal(item["album_audio_id"]) ?? stringVal(item["MixSongID"])
+        let albumName = stringVal(item["album_name"]) ?? stringVal(item["AlbumName"]) ?? stringVal(item["remark"])
+        let transParam = item["trans_param"] as? [String: Any]
+        let artworkRaw = stringVal(transParam?["union_cover"])
+            ?? stringVal(item["album_sizable_cover"])
+            ?? stringVal(item["imgurl"])
+        let durationSec = doubleVal(item["duration"]) ?? doubleVal(item["Duration"])
+
+        var payload: [String: JSONValue] = [
+            "id": .string(hash),
+            "hash": .string(hash),
+            "songmid": .string(hash),
+            "platform": .string("kg")
+        ]
+        if let albumId { payload["album_id"] = .string(albumId) }
+        if let albumAudioId { payload["album_audio_id"] = .string(albumAudioId) }
+
+        return Track(
+            id: hash,
+            sourceId: sourceId,
+            sourceKind: .plugin,
+            platformCode: .kg,
+            title: finalTitle,
+            artist: artist ?? "未知歌手",
+            album: albumName,
+            artworkURL: cleanArtworkURL(artworkRaw),
+            duration: durationSec,
+            rawPayload: payload
+        )
+    }
+}
+
+// MARK: - 2. QQ 音乐 (TX) & 3. 网易云音乐 (WY)
+
+extension OfficialCatalogProvider {
+    private static let qqUHost = "u.y.qq.com"
+    private static let qqCHost = "c.y.qq.com"
+    private static let qqRefHost = "y.qq.com"
+    private static let qqImgHost = "y.gtimg.cn"
+    private static let wyHost = "music.163.com"
+
+    private func requestQQMusicU(payload: [String: Any]) async throws -> [String: Any] {
+        var root = payload
+        root["comm"] = ["ct": 24, "cv": 0]
+        let body = try JSONSerialization.data(withJSONObject: root)
+        return try await sendJSONRequest(
+            host: Self.qqUHost,
+            path: "/cgi-bin/musicu.fcg",
+            method: "POST",
+            refererHost: Self.qqRefHost,
+            extraHeaders: ["Content-Type": "application/json"],
+            body: body
+        )
+    }
+
+    private func qqAlbumCoverURL(albumMid: String?) -> URL? {
+        guard let mid = albumMid, !mid.isEmpty else { return nil }
+        return try? buildEndpointURL(
+            host: Self.qqImgHost,
+            path: "/music/photo_new/T002R300x300M000\(mid).jpg"
+        )
+    }
+
+    func fetchQQTopLists() async throws -> [TopListGroup] {
+        let json = try await requestQQMusicU(payload: [
+            "toplist": [
+                "module": "musicToplist.ToplistInfoServer",
+                "method": "GetAll",
+                "param": [:] as [String: Any]
+            ]
+        ])
+        guard let toplist = json["toplist"] as? [String: Any],
+              let data = toplist["data"] as? [String: Any],
+              let groupList = data["group"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+
+        var groups: [TopListGroup] = []
+        for group in groupList {
+            let groupTitle = stringVal(group["groupName"]) ?? "QQ 音乐榜单"
+            let rawLists = group["toplist"] as? [[String: Any]] ?? []
+            let summaries: [TopListSummary] = rawLists.compactMap { item in
+                guard let id = stringVal(item["topId"]),
+                      let title = stringVal(item["title"]) else { return nil }
+                let period = stringVal(item["updateTips"]) ?? stringVal(item["period"]) ?? "每天"
+                let img = cleanArtworkURL(stringVal(item["frontPicUrl"]) ?? stringVal(item["headPicUrl"]))
+                return TopListSummary(
+                    id: id,
+                    sourceId: sourceId,
+                    title: title,
+                    description: period,
+                    artworkURL: img,
+                    rawPayload: [
+                        "topId": .string(id),
+                        "period": .string(stringVal(item["period"]) ?? "")
+                    ]
+                )
+            }
+            if !summaries.isEmpty {
+                groups.append(TopListGroup(id: "tx-\(groupTitle)", title: groupTitle, lists: summaries))
+            }
+        }
+        return groups
+    }
+
+    func fetchQQTopListDetail(list: TopListSummary, page: Int) async throws -> PlaylistDetailPage {
+        let topId = Int(list.id) ?? 26
+        let offset = max(0, (page - 1) * 30)
+        var param: [String: Any] = [
+            "topId": topId,
+            "offset": offset,
+            "num": 30
+        ]
+        if let period = list.rawPayload?["period"]?.stringValue, !period.isEmpty {
+            param["period"] = period
+        }
+        let json = try await requestQQMusicU(payload: [
+            "detail": [
+                "module": "musicToplist.ToplistInfoServer",
+                "method": "GetDetail",
+                "param": param
+            ]
+        ])
+        guard let detail = json["detail"] as? [String: Any],
+              let data = detail["data"] as? [String: Any],
+              let songInfoList = data["songInfoList"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+        let tracks = songInfoList.compactMap { parseQQSongInfo($0) }
+        return PlaylistDetailPage(tracks: tracks, isEnd: tracks.count < 30)
+    }
+
+    func fetchQQNewSongs() async throws -> [Track] {
+        let json = try await requestQQMusicU(payload: [
+            "new_song": [
+                "module": "newsong.NewSongServer",
+                "method": "get_new_song_info",
+                "param": ["type": 5]
+            ]
+        ])
+        guard let node = json["new_song"] as? [String: Any],
+              let data = node["data"] as? [String: Any],
+              let list = data["songlist"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+        return list.compactMap { parseQQSongInfo($0) }
+    }
+
+    func fetchQQNewAlbums() async throws -> [OfficialAlbumSummary] {
+        let json = try await requestQQMusicU(payload: [
+            "new_album": [
+                "module": "newalbum.NewAlbumServer",
+                "method": "get_new_album_info",
+                "param": ["area": 1, "sin": 0, "num": 20]
+            ]
+        ])
+        guard let node = json["new_album"] as? [String: Any],
+              let data = node["data"] as? [String: Any],
+              let albums = data["albums"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+        return albums.compactMap { item in
+            guard let mid = stringVal(item["mid"]),
+                  let name = stringVal(item["name"]) else { return nil }
+            let singers = (item["singers"] as? [[String: Any]] ?? [])
+                .compactMap { stringVal($0["name"]) }
+                .joined(separator: " / ")
+            return OfficialAlbumSummary(
+                id: mid,
+                sourceId: sourceId,
+                platformCode: .tx,
+                title: name,
+                artist: singers.isEmpty ? "群星" : singers,
+                artworkURL: qqAlbumCoverURL(albumMid: mid),
+                releaseDate: stringVal(item["release_time"]),
+                rawPayload: ["albummid": .string(mid)]
+            )
+        }
+    }
+
+    func fetchQQAlbumTracks(albumMid: String) async throws -> [Track] {
+        let json = try await sendJSONRequest(
+            host: Self.qqCHost,
+            path: "/v8/fcg-bin/fcg_v8_album_info_cp.fcg",
+            query: [
+                ("albummid", albumMid),
+                ("format", "json"),
+                ("inCharset", "utf8"),
+                ("outCharset", "utf-8")
+            ],
+            refererHost: Self.qqRefHost
+        )
+        guard let data = json["data"] as? [String: Any],
+              let list = data["list"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+        return list.compactMap { parseQQLegacySong($0) }
+    }
+
+    func fetchQQRecommendSheets(page: Int) async throws -> PlaylistSearchPage {
+        let sin = max(0, (page - 1) * 30)
+        let ein = sin + 29
+        let json = try await sendJSONRequest(
+            host: Self.qqCHost,
+            path: "/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg",
+            query: [
+                ("picmid", "1"),
+                ("rnd", "0.5"),
+                ("g_tk", "5381"),
+                ("loginUin", "0"),
+                ("hostUin", "0"),
+                ("format", "json"),
+                ("inCharset", "utf8"),
+                ("outCharset", "utf-8"),
+                ("notice", "0"),
+                ("platform", "yqq.json"),
+                ("needNewCode", "0"),
+                ("categoryId", "10000000"),
+                ("sortId", "5"),
+                ("sin", String(sin)),
+                ("ein", String(ein))
+            ],
+            refererHost: Self.qqRefHost
+        )
+        guard let data = json["data"] as? [String: Any],
+              let list = data["list"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+        let sheets: [RemotePlaylist] = list.compactMap { item in
+            guard let id = stringVal(item["dissid"]),
+                  let title = stringVal(item["dissname"]) else { return nil }
+            let creator = (item["creator"] as? [String: Any]).flatMap { stringVal($0["name"]) }
+            return RemotePlaylist(
+                id: id,
+                sourceId: sourceId,
+                platformCode: .tx,
+                title: title,
+                artist: creator,
+                artworkURL: cleanArtworkURL(stringVal(item["imgurl"])),
+                playCount: intVal(item["listennum"]),
+                rawPayload: ["disstid": .string(id)]
+            )
+        }
+        return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 30)
+    }
+
+    func fetchQQPlaylistDetail(sheet: RemotePlaylist, page: Int) async throws -> PlaylistDetailPage {
+        let json = try await sendJSONRequest(
+            host: Self.qqCHost,
+            path: "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg",
+            query: [
+                ("type", "1"),
+                ("json", "1"),
+                ("utf8", "1"),
+                ("onlysong", "0"),
+                ("disstid", sheet.id),
+                ("format", "json"),
+                ("inCharset", "utf8"),
+                ("outCharset", "utf-8")
+            ],
+            refererHost: Self.qqRefHost
+        )
+        guard let cdlist = json["cdlist"] as? [[String: Any]],
+              let first = cdlist.first,
+              let songlist = first["songlist"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+        let tracks = songlist.compactMap { parseQQLegacySong($0) }
+        return PlaylistDetailPage(playlist: sheet, tracks: tracks, isEnd: true)
+    }
+
+    func searchQQ(query: String, page: Int) async throws -> SearchPage {
+        let json = try await requestQQMusicU(payload: [
+            "req": [
+                "module": "music.search.SearchCgiService",
+                "method": "DoSearchForQQMusicDesktop",
+                "param": [
+                    "query": query,
+                    "page_num": max(1, page),
+                    "num_per_page": 20,
+                    "search_type": 0
+                ]
+            ]
+        ])
+        guard let req = json["req"] as? [String: Any],
+              let data = req["data"] as? [String: Any],
+              let body = data["body"] as? [String: Any],
+              let song = body["song"] as? [String: Any],
+              let list = song["list"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+        let tracks = list.compactMap { parseQQSongInfo($0) }
+        return SearchPage(tracks: tracks, isEnd: tracks.count < 20)
+    }
+
+    func searchQQSheets(query: String, page: Int) async throws -> PlaylistSearchPage {
+        let json = try await requestQQMusicU(payload: [
+            "req": [
+                "module": "music.search.SearchCgiService",
+                "method": "DoSearchForQQMusicDesktop",
+                "param": [
+                    "query": query,
+                    "page_num": max(1, page),
+                    "num_per_page": 20,
+                    "search_type": 3
+                ]
+            ]
+        ])
+        guard let req = json["req"] as? [String: Any],
+              let data = req["data"] as? [String: Any],
+              let body = data["body"] as? [String: Any],
+              let songlist = body["songlist"] as? [String: Any],
+              let list = songlist["list"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+        let sheets: [RemotePlaylist] = list.compactMap { item in
+            guard let id = stringVal(item["dissid"]),
+                  let title = stringVal(item["dissname"]) else { return nil }
+            let creator = (item["creator"] as? [String: Any]).flatMap { stringVal($0["name"]) }
+            return RemotePlaylist(
+                id: id,
+                sourceId: sourceId,
+                platformCode: .tx,
+                title: title,
+                artist: creator,
+                artworkURL: cleanArtworkURL(stringVal(item["imgurl"])),
+                playCount: intVal(item["listennum"]),
+                worksNum: intVal(item["song_count"]),
+                rawPayload: ["disstid": .string(id)]
+            )
+        }
+        return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 20)
+    }
+
+    func fetchQQLyric(track: Track) async throws -> LyricPayload? {
+        let mid = track.rawPayload?["songmid"]?.stringValue ?? track.id
+        let json = try await sendJSONRequest(
+            host: Self.qqCHost,
+            path: "/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
+            query: [
+                ("songmid", mid),
+                ("format", "json"),
+                ("nobase64", "0")
+            ],
+            refererHost: Self.qqRefHost
+        )
+        guard let b64 = stringVal(json["lyric"]),
+              let lrcData = Data(base64Encoded: b64),
+              let lrc = String(data: lrcData, encoding: .utf8), !lrc.isEmpty else {
+            return nil
+        }
+        let trans: String? = stringVal(json["trans"]).flatMap { tb64 in
+            guard let tData = Data(base64Encoded: tb64),
+                  let text = String(data: tData, encoding: .utf8), !text.isEmpty else { return nil }
+            return text
+        }
+        return LyricPayload(rawLyric: lrc, translation: trans)
+    }
+
+    private func parseQQSongInfo(_ item: [String: Any]) -> Track? {
+        guard let mid = stringVal(item["mid"]) ?? stringVal(item["songmid"]),
+              let title = stringVal(item["name"]) ?? stringVal(item["title"]) else {
+            return nil
+        }
+        let songId = stringVal(item["id"]) ?? mid
+        let singers = (item["singer"] as? [[String: Any]] ?? [])
+            .compactMap { stringVal($0["name"]) }
+            .joined(separator: " / ")
+        let albumDict = item["album"] as? [String: Any]
+        let albumName = stringVal(albumDict?["name"]) ?? stringVal(item["albumname"])
+        let albumMid = stringVal(albumDict?["mid"]) ?? stringVal(item["albummid"])
+        let fileDict = item["file"] as? [String: Any]
+        let mediaMid = stringVal(fileDict?["media_mid"]) ?? mid
+        var payload: [String: JSONValue] = [
+            "id": .string(songId),
+            "songid": .string(songId),
+            "songmid": .string(mid),
+            "strMediaMid": .string(mediaMid),
+            "platform": .string("tx")
+        ]
+        if let albumMid, !albumMid.isEmpty {
+            payload["albummid"] = .string(albumMid)
+        }
+        return Track(
+            id: mid,
+            sourceId: sourceId,
+            sourceKind: .plugin,
+            platformCode: .tx,
+            title: title,
+            artist: singers.isEmpty ? "未知歌手" : singers,
+            album: albumName,
+            artworkURL: qqAlbumCoverURL(albumMid: albumMid),
+            duration: doubleVal(item["interval"]),
+            rawPayload: payload
+        )
+    }
+
+    private func parseQQLegacySong(_ item: [String: Any]) -> Track? {
+        guard let mid = stringVal(item["songmid"]),
+              let title = stringVal(item["songname"]) else { return nil }
+        let songId = stringVal(item["songid"]) ?? mid
+        let singers = (item["singer"] as? [[String: Any]] ?? [])
+            .compactMap { stringVal($0["name"]) }
+            .joined(separator: " / ")
+        let albumMid = stringVal(item["albummid"])
+        let mediaMid = stringVal(item["strMediaMid"]) ?? mid
+        var payload: [String: JSONValue] = [
+            "id": .string(songId),
+            "songid": .string(songId),
+            "songmid": .string(mid),
+            "strMediaMid": .string(mediaMid),
+            "platform": .string("tx")
+        ]
+        if let albumMid, !albumMid.isEmpty {
+            payload["albummid"] = .string(albumMid)
+        }
+        return Track(
+            id: mid,
+            sourceId: sourceId,
+            sourceKind: .plugin,
+            platformCode: .tx,
+            title: title,
+            artist: singers.isEmpty ? "未知歌手" : singers,
+            album: stringVal(item["albumname"]),
+            artworkURL: qqAlbumCoverURL(albumMid: albumMid),
+            duration: doubleVal(item["interval"]),
+            rawPayload: payload
+        )
+    }
+
+    // MARK: - Netease (WY)
+
+    func fetchNeteaseTopLists() async throws -> [TopListGroup] {
+        let json = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/toplist",
+            refererHost: Self.wyHost
+        )
+        guard let list = json["list"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .wy)
+        }
+        let summaries: [TopListSummary] = list.compactMap { item in
+            guard let id = stringVal(item["id"]),
+                  let title = stringVal(item["name"]) else { return nil }
+            let period = stringVal(item["updateFrequency"]) ?? "每天"
+            return TopListSummary(
+                id: id,
+                sourceId: sourceId,
+                title: title,
+                description: period,
+                artworkURL: cleanArtworkURL(stringVal(item["coverImgUrl"])),
+                rawPayload: [
+                    "id": .string(id),
+                    "period": .string(period)
+                ]
+            )
+        }
+        return [TopListGroup(id: "wy-official", title: "网易云官方榜", lists: summaries)]
+    }
+
+    func fetchNeteasePlaylistDetail(id: String, page: Int) async throws -> PlaylistDetailPage {
+        let json = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/v6/playlist/detail",
+            query: [("id", id), ("n", "100"), ("s", "0")],
+            refererHost: Self.wyHost
+        )
+        guard let playlist = json["playlist"] as? [String: Any] else {
+            throw OfficialCatalogError.invalidResponse(platform: .wy)
+        }
+        let rawTracks = playlist["tracks"] as? [[String: Any]] ?? []
+        var tracks = rawTracks.compactMap { parseNeteaseTrack($0) }
+
+        if tracks.count < 20, let trackIds = playlist["trackIds"] as? [[String: Any]], !trackIds.isEmpty {
+            let ids = trackIds.prefix(80).compactMap { stringVal($0["id"]) }
+            if let hydrated = try? await fetchNeteaseTracksByIds(ids), !hydrated.isEmpty {
+                tracks = hydrated
+            }
+        }
+        return PlaylistDetailPage(tracks: tracks, isEnd: true)
+    }
+
+    private func fetchNeteaseTracksByIds(_ ids: [String]) async throws -> [Track] {
+        guard !ids.isEmpty else { return [] }
+        let cArray = ids.map { "{\"id\":\($0)}" }.joined(separator: ",")
+        var formComp = URLComponents()
+        formComp.queryItems = [URLQueryItem(name: "c", value: "[\(cArray)]")]
+        let formBody = (formComp.percentEncodedQuery ?? "").data(using: .utf8)
+        let json = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/v3/song/detail",
+            method: "POST",
+            refererHost: Self.wyHost,
+            extraHeaders: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: formBody
+        )
+        let songs = json["songs"] as? [[String: Any]] ?? []
+        return songs.compactMap { parseNeteaseTrack($0) }
+    }
+
+    func fetchNeteaseNewSongs() async throws -> [Track] {
+        if let json = try? await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/personalized/newsong",
+            query: [("limit", "30")],
+            refererHost: Self.wyHost
+        ), let result = json["result"] as? [[String: Any]] {
+            let parsed = result.compactMap { item -> Track? in
+                let songObj = (item["song"] as? [String: Any]) ?? item
+                return parseNeteaseTrack(songObj)
+            }
+            if !parsed.isEmpty { return parsed }
+        }
+        let fallbackJSON = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/v1/discovery/new/songs",
+            query: [("type", "0")],
+            refererHost: Self.wyHost
+        )
+        let data = fallbackJSON["data"] as? [[String: Any]] ?? []
+        return data.prefix(40).compactMap { parseNeteaseTrack($0) }
+    }
+
+    func fetchNeteaseNewAlbums() async throws -> [OfficialAlbumSummary] {
+        let json = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/album/new",
+            query: [("area", "ALL"), ("limit", "20"), ("offset", "0")],
+            refererHost: Self.wyHost
+        )
+        guard let albums = json["albums"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .wy)
+        }
+        return albums.compactMap { item in
+            guard let id = stringVal(item["id"]),
+                  let title = stringVal(item["name"]) else { return nil }
+            let artists = (item["artists"] as? [[String: Any]] ?? [])
+                .compactMap { stringVal($0["name"]) }
+                .joined(separator: " / ")
+            return OfficialAlbumSummary(
+                id: id,
+                sourceId: sourceId,
+                platformCode: .wy,
+                title: title,
+                artist: artists.isEmpty ? "群星" : artists,
+                artworkURL: cleanArtworkURL(stringVal(item["picUrl"])),
+                trackCount: intVal(item["size"]),
+                rawPayload: ["albumId": .string(id)]
+            )
+        }
+    }
+
+    func fetchNeteaseAlbumTracks(albumId: String) async throws -> [Track] {
+        let json = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/v1/album/\(albumId)",
+            refererHost: Self.wyHost
+        )
+        let songs = json["songs"] as? [[String: Any]] ?? []
+        return songs.compactMap { parseNeteaseTrack($0) }
+    }
+
+    func fetchNeteaseRecommendSheets(tag: String?, page: Int) async throws -> PlaylistSearchPage {
+        let offset = max(0, (page - 1) * 30)
+        let cat = (tag?.isEmpty == false) ? tag! : "全部"
+        let json = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/playlist/list",
+            query: [
+                ("cat", cat),
+                ("order", "hot"),
+                ("limit", "30"),
+                ("offset", String(offset))
+            ],
+            refererHost: Self.wyHost
+        )
+        guard let playlists = json["playlists"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .wy)
+        }
+        let sheets: [RemotePlaylist] = playlists.compactMap { item in
+            guard let id = stringVal(item["id"]),
+                  let title = stringVal(item["name"]) else { return nil }
+            let creator = (item["creator"] as? [String: Any]).flatMap { stringVal($0["nickname"]) }
+            return RemotePlaylist(
+                id: id,
+                sourceId: sourceId,
+                platformCode: .wy,
+                title: title,
+                artist: creator,
+                artworkURL: cleanArtworkURL(stringVal(item["coverImgUrl"])),
+                playCount: intVal(item["playCount"]),
+                worksNum: intVal(item["trackCount"]),
+                description: stringVal(item["description"]),
+                rawPayload: ["id": .string(id)]
+            )
+        }
+        return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 30)
+    }
+
+    func searchNetease(query: String, page: Int) async throws -> SearchPage {
+        let offset = max(0, (page - 1) * 20)
+        var formComp = URLComponents()
+        formComp.queryItems = [
+            URLQueryItem(name: "s", value: query),
+            URLQueryItem(name: "type", value: "1"),
+            URLQueryItem(name: "limit", value: "20"),
+            URLQueryItem(name: "offset", value: String(offset))
+        ]
+        let json = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/cloudsearch/pc",
+            method: "POST",
+            refererHost: Self.wyHost,
+            extraHeaders: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: (formComp.percentEncodedQuery ?? "").data(using: .utf8)
+        )
+        guard let result = json["result"] as? [String: Any],
+              let songs = result["songs"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .wy)
+        }
+        let tracks = songs.compactMap { parseNeteaseTrack($0) }
+        return SearchPage(tracks: tracks, isEnd: tracks.count < 20)
+    }
+
+    func searchNeteaseSheets(query: String, page: Int) async throws -> PlaylistSearchPage {
+        let offset = max(0, (page - 1) * 20)
+        var formComp = URLComponents()
+        formComp.queryItems = [
+            URLQueryItem(name: "s", value: query),
+            URLQueryItem(name: "type", value: "1000"),
+            URLQueryItem(name: "limit", value: "20"),
+            URLQueryItem(name: "offset", value: String(offset))
+        ]
+        let json = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/cloudsearch/pc",
+            method: "POST",
+            refererHost: Self.wyHost,
+            extraHeaders: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: (formComp.percentEncodedQuery ?? "").data(using: .utf8)
+        )
+        guard let result = json["result"] as? [String: Any],
+              let playlists = result["playlists"] as? [[String: Any]] else {
+            throw OfficialCatalogError.invalidResponse(platform: .wy)
+        }
+        let sheets: [RemotePlaylist] = playlists.compactMap { item in
+            guard let id = stringVal(item["id"]),
+                  let title = stringVal(item["name"]) else { return nil }
+            let creator = (item["creator"] as? [String: Any]).flatMap { stringVal($0["nickname"]) }
+            return RemotePlaylist(
+                id: id,
+                sourceId: sourceId,
+                platformCode: .wy,
+                title: title,
+                artist: creator,
+                artworkURL: cleanArtworkURL(stringVal(item["coverImgUrl"])),
+                playCount: intVal(item["playCount"]),
+                worksNum: intVal(item["trackCount"]),
+                description: stringVal(item["description"]),
+                rawPayload: ["id": .string(id)]
+            )
+        }
+        return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 20)
+    }
+
+    func fetchNeteaseLyric(track: Track) async throws -> LyricPayload? {
+        let id = track.resolverSongId
+        let json = try await sendJSONRequest(
+            host: Self.wyHost,
+            path: "/api/song/lyric",
+            query: [("id", id), ("lv", "1"), ("tv", "1")],
+            refererHost: Self.wyHost
+        )
+        guard let lrcDict = json["lrc"] as? [String: Any],
+              let lrc = stringVal(lrcDict["lyric"]), !lrc.isEmpty else {
+            return nil
+        }
+        let tlyric = (json["tlyric"] as? [String: Any]).flatMap { stringVal($0["lyric"]) }
+        return LyricPayload(rawLyric: lrc, translation: tlyric)
+    }
+
+    private func parseNeteaseTrack(_ item: [String: Any]) -> Track? {
+        guard let id = stringVal(item["id"]),
+              let title = stringVal(item["name"]) else { return nil }
+        let artistsArray = (item["ar"] as? [[String: Any]]) ?? (item["artists"] as? [[String: Any]]) ?? []
+        let artist = artistsArray.compactMap { stringVal($0["name"]) }.joined(separator: " / ")
+        let albumDict = (item["al"] as? [String: Any]) ?? (item["album"] as? [String: Any])
+        let albumName = stringVal(albumDict?["name"])
+        let albumId = stringVal(albumDict?["id"])
+        let picRaw = stringVal(albumDict?["picUrl"])
+        let durationMs = doubleVal(item["dt"]) ?? doubleVal(item["duration"])
+        let durationSec = durationMs.map { $0 > 1000 ? $0 / 1000.0 : $0 }
+
+        var payload: [String: JSONValue] = [
+            "id": .string(id),
+            "songmid": .string(id),
+            "platform": .string("wy")
+        ]
+        if let albumId { payload["albumId"] = .string(albumId) }
+
+        return Track(
+            id: id,
+            sourceId: sourceId,
+            sourceKind: .plugin,
+            platformCode: .wy,
+            title: title,
+            artist: artist.isEmpty ? "未知歌手" : artist,
+            album: albumName,
+            artworkURL: cleanArtworkURL(picRaw),
+            duration: durationSec,
+            rawPayload: payload
+        )
+    }
+}

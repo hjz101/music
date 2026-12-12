@@ -516,8 +516,15 @@ struct SourcesHubView: View {
             if !isCollapsed {
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(aggregatedPlatforms) { item in
-                        Button {
-                            selectedAggregatedTile = item
+                        NavigationLink {
+                            PlatformPortalView(
+                                platform: item.platform,
+                                title: item.displayName,
+                                preferredSourceId: nil,
+                                onOpenSourceConfig: {
+                                    selectedAggregatedTile = item
+                                }
+                            )
                         } label: {
                             SourceGradientTile(
                                 title: item.displayName,
@@ -528,6 +535,13 @@ struct SourcesHubView: View {
                             )
                         }
                         .buttonStyle(TactileScaleButtonStyle())
+                        .contextMenu {
+                            Button {
+                                selectedAggregatedTile = item
+                            } label: {
+                                Label("管理参与该平台的脚本", systemImage: "slider.horizontal.3")
+                            }
+                        }
                     }
                 }
             }
@@ -597,8 +611,24 @@ struct SourcesHubView: View {
                     if !isCollapsed {
                         LazyVGrid(columns: columns, spacing: 12) {
                             ForEach(tiles) { tile in
-                                Button {
-                                    handlePluginTileTap(tile)
+                                let scopedSourceId: String? = {
+                                    if tile.plugin.protocolKind == .cr3, let pid = tile.cr3ProviderId {
+                                        return "\(tile.plugin.pluginId)::\(pid)"
+                                    }
+                                    if tile.plugin.protocolKind == .musicFree {
+                                        return tile.plugin.pluginId
+                                    }
+                                    return nil
+                                }()
+                                NavigationLink {
+                                    PlatformPortalView(
+                                        platform: tile.platform,
+                                        title: tile.title,
+                                        preferredSourceId: scopedSourceId,
+                                        onOpenSourceConfig: {
+                                            selectedPluginForConfig = tile.plugin
+                                        }
+                                    )
                                 } label: {
                                     SourceGradientTile(
                                         title: tile.title,

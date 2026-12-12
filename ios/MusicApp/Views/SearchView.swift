@@ -32,7 +32,7 @@ struct SearchView: View {
     }
 
     private var providers: [any MusicSourceProvider] {
-        env.pluginManager.enabledCatalogProviders() + env.remoteLibraryManager.enabledSearchProviders()
+        env.pluginManager.officialFirstCatalogProviders() + env.remoteLibraryManager.enabledSearchProviders()
     }
 
     private var scopeGroups: [SearchScopeGroup] {
@@ -42,7 +42,10 @@ struct SearchView: View {
         for p in providers {
             let key: String
             let title: String
-            if let cr3 = p as? CR3ProviderHandle {
+            if let officialFirst = p as? OfficialFirstPlatformProvider {
+                key = "platform::\(officialFirst.platform.code)"
+                title = officialFirst.platform.displayName
+            } else if let cr3 = p as? CR3ProviderHandle {
                 let plat = cr3.descriptorInfo.platformCode
                 key = "platform::\(plat.code)"
                 title = plat.displayName

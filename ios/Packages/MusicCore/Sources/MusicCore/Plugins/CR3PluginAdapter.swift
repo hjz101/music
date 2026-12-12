@@ -412,8 +412,16 @@ public final class CR3ProviderHandle: MusicSourceProvider, @unchecked Sendable {
             throw PluginError.unsupportedCapability
         }
         let result = try await invoke(group: "charts", method: "list", args: [])
-        guard case .object(let dict) = result,
-              case .array(let items) = dict["items"] ?? dict["data"] else {
+        let items: [JSONValue]
+        switch result {
+        case .object(let dict):
+            guard case .array(let parsed) = dict["items"] ?? dict["data"] else {
+                return []
+            }
+            items = parsed
+        case .array(let parsed):
+            items = parsed
+        default:
             return []
         }
 
@@ -747,7 +755,7 @@ public final class CR3ProviderHandle: MusicSourceProvider, @unchecked Sendable {
             return metaObj
         }()
 
-        let desc = nonEmpty(chartMeta["updateFrequency"]) ?? nonEmpty(obj["subtitle"]) ?? nonEmpty(obj["description"])
+        let desc = nonEmpty(chartMeta["period"]) ?? nonEmpty(chartMeta["updateFrequency"]) ?? nonEmpty(obj["subtitle"]) ?? nonEmpty(obj["description"])
         let artwork = validatedURL(nonEmpty(chartMeta["artworkUrl"]) ?? nonEmpty(metaObj["artworkUrl"]) ?? nonEmpty(obj["artworkUrl"]))
 
         var raw: [String: JSONValue] = [:]

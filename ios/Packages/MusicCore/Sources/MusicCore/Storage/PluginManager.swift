@@ -491,6 +491,13 @@ public final class PluginManager {
     }
 
     public func catalogProvider(forPluginId id: String) -> (any MusicSourceProvider)? {
+        if let officialPlatform = OfficialCatalogProvider.platform(forOfficialSourceId: id) {
+            return OfficialFirstPlatformProvider(
+                platform: officialPlatform,
+                httpClient: httpClient,
+                pluginFallbacks: catalogProviders(forPlatform: officialPlatform)
+            )
+        }
         if let mf = catalogAdapters[id] { return mf }
         for adapter in cr3Adapters.values {
             if let matched = adapter.catalogProvider(forSourceId: id) {
@@ -498,6 +505,89 @@ public final class PluginManager {
             }
         }
         return nil
+    }
+
+    public func catalogProviders(
+        forPlatform platform: PlatformCode,
+        preferredSourceId: String? = nil
+    ) -> [any MusicSourceProvider] {
+        let all = enabledCatalogProviders()
+        let filtered = all.filter { provider in
+            if let cr3 = provider as? CR3ProviderHandle {
+                return cr3.descriptorInfo.platformCode == platform
+            }
+            if let mf = provider as? MusicFreePluginAdapter {
+                let normalized = PlatformCode.normalize(mf.metadata.platformName ?? mf.displayName)
+                return normalized == platform
+            }
+            return false
+        }
+        if let preferred = preferredSourceId,
+           !OfficialCatalogProvider.isOfficialSourceId(preferred),
+           let exact = catalogProvider(forPluginId: preferred) {
+            var ordered: [any MusicSourceProvider] = [exact]
+            for item in filtered where item.sourceId != exact.sourceId {
+                ordered.append(item)
+            }
+            return ordered
+        }
+        return filtered
+    }
+
+    /// Standard platforms backed by at least one enabled catalog plugin or audio resolver (LX / QT / CR3 / MusicFree).
+    public func activePlatforms() -> [PlatformCode] {
+        var present = Set<PlatformCode>()
+        for resolver in enabledMediaResolvers() {
+            for plat in resolver.supportedQualitiesByPlatform.keys {
+                if case .custom = plat { continue }
+                present.insert(plat)
+            }
+        }
+        for provider in enabledCatalogProviders() {
+            if let cr3 = provider as? CR3ProviderHandle {
+                let plat = cr3.descriptorInfo.platformCode
+                if case .custom = plat { continue }
+                present.insert(plat)
+            } else if let mf = provider as? MusicFreePluginAdapter {
+                let plat = PlatformCode.normalize(mf.metadata.platformName ?? mf.displayName)
+                if case .custom = plat { continue }
+                present.insert(plat)
+            }
+        }
+        for record in installedPlugins where record.isEnabled {
+            for plat in record.decodedSupportedQualitiesByPlatform().keys {
+                if case .custom = plat { continue }
+                present.insert(plat)
+            }
+        }
+        return OfficialCatalogProvider.supportedPlatforms.filter { present.contains($0) }
+    }
+
+    /// Returns one `OfficialFirstPlatformProvider` per active standard platform (KG, KW, MG, QS, TX, WY),
+    /// followed by any non-standard custom catalog plugins (e.g. custom MusicFree scripts).
+    public func officialFirstCatalogProviders() -> [any MusicSourceProvider] {
+        var result: [any MusicSourceProvider] = activePlatforms().map { plat in
+            OfficialFirstPlatformProvider(
+                platform: plat,
+                httpClient: httpClient,
+                pluginFallbacks: catalogProviders(forPlatform: plat)
+            )
+        }
+        for provider in enabledCatalogProviders() {
+            if provider is CR3ProviderHandle {
+                if let cr3 = provider as? CR3ProviderHandle, case .custom = cr3.descriptorInfo.platformCode {
+                    result.append(provider)
+                }
+            } else if let mf = provider as? MusicFreePluginAdapter {
+                let plat = PlatformCode.normalize(mf.metadata.platformName ?? mf.displayName)
+                if case .custom = plat {
+                    result.append(provider)
+                }
+            } else {
+                result.append(provider)
+            }
+        }
+        return result
     }
 
     public func enabledMediaResolvers() -> [any MediaURLResolver] {

@@ -82,7 +82,9 @@ struct StorageAndPluginManagerTests {
             _ = try await manager.importPlugin(code: cr3Stub, sourceURL: nil)
             Issue.record("Expected incomplete CR3 stub to throw")
         } catch let err as PluginError {
-            if case .invalidScript = err {
+            // 缺少 activate 属于运行时执行校验失败（bootstrap-cr3.js 的 finish 回调），
+            // 而非语法/格式无效，因此期望 executionFailed。
+            if case .executionFailed = err {
                 // expected
             } else {
                 Issue.record("Unexpected PluginError for incomplete CR3 stub: \(err)")

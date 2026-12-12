@@ -30,7 +30,7 @@ struct DiscoverView: View {
     }
 
     private var discoverProviders: [any MusicSourceProvider] {
-        env.pluginManager.enabledCatalogProviders().filter {
+        env.pluginManager.officialFirstCatalogProviders().filter {
             $0.capabilities.contains(.topList) || $0.capabilities.contains(.recommendSheets)
         }
     }
@@ -42,7 +42,10 @@ struct DiscoverView: View {
         for p in discoverProviders {
             let key: String
             let title: String
-            if let cr3 = p as? CR3ProviderHandle {
+            if let officialFirst = p as? OfficialFirstPlatformProvider {
+                key = "platform::\(officialFirst.platform.code)"
+                title = officialFirst.platform.displayName
+            } else if let cr3 = p as? CR3ProviderHandle {
                 let plat = cr3.descriptorInfo.platformCode
                 key = "platform::\(plat.code)"
                 title = plat.displayName

@@ -259,7 +259,7 @@ struct JSPluginRuntimeTests {
             },
             charts: {
               async list() {
-                return [{ ref: { pluginId: "test.ceru.bundle", providerId: "tx", kind: "chart", id: "hot" }, title: "热歌榜", chart: { period: "每日更新" } }];
+                return { items: [{ ref: { pluginId: "test.ceru.bundle", providerId: "tx", kind: "chart", id: "hot" }, title: "热歌榜", chart: { period: "每日更新" } }] };
               },
               async getTracks(ref) {
                 return { items: [{ ref: { pluginId: "test.ceru.bundle", providerId: "tx", kind: "track", id: "chart_1" }, title: "热歌一号", metadata: { artists: ["歌手A"] } }] };
@@ -320,13 +320,13 @@ struct JSPluginRuntimeTests {
         #expect(lyric?.translation?.contains("Little yellow flower") == true)
 
         let groups = try await tx.fetchTopLists()
-        #expect(groups.first?.items.first?.title == "热歌榜")
-        let chartTracks = try await tx.fetchTopListDetail(groups[0].items[0], page: 1)
+        #expect(groups.first?.lists.first?.title == "热歌榜")
+        let chartTracks = try await tx.fetchTopListDetail(list: groups[0].lists[0], page: 1)
         #expect(chartTracks.tracks.first?.title == "热歌一号")
 
         let recSheets = try await tx.fetchRecommendSheets(tag: nil, page: 1)
         #expect(recSheets.playlists.first?.title == "华语精选")
-        let sheetTracks = try await tx.fetchPlaylistTracks(recSheets.playlists[0], page: 1)
+        let sheetTracks = try await tx.fetchPlaylistDetail(sheet: recSheets.playlists[0], page: 1)
         #expect(sheetTracks.tracks.first?.title == "歌单曲目")
     }
 

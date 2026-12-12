@@ -151,14 +151,40 @@ struct RemotePlaylistDetailView: View {
     }
 
     private func loadNextPage() async {
-        guard !isLoading,
-              let provider = env.pluginManager.catalogProvider(forPluginId: playlist.sourceId)
+        guard !isLoading else { return }
+        let targetPage = page + 1
+
+        if let plat = playlist.platformCode ?? OfficialCatalogProvider.platform(forOfficialSourceId: playlist.sourceId) {
+            isLoading = true
+            errorMessage = nil
+            defer { isLoading = false }
+
+            let fallbackProviders = env.pluginManager.catalogProviders(
+                forPlatform: plat,
+                preferredSourceId: playlist.sourceId
+            )
+            if let res = await OfficialCatalogService.shared.fetchPlaylistDetail(
+                platform: plat,
+                sheet: playlist,
+                page: targetPage,
+                pluginProviders: fallbackProviders
+            ) {
+                page = targetPage
+                tracks.append(contentsOf: res.value.tracks)
+                isEnd = res.value.isEnd || res.value.tracks.isEmpty
+            } else {
+                errorMessage = "未获取到歌单曲目，请稍后重试"
+                isEnd = true
+            }
+            return
+        }
+
+        guard let provider = env.pluginManager.catalogProvider(forPluginId: playlist.sourceId)
                 ?? env.remoteLibraryManager.provider(forSourceId: playlist.sourceId) else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
 
-        let targetPage = page + 1
         do {
             let detail = try await provider.fetchPlaylistDetail(sheet: playlist, page: targetPage)
             page = targetPage
