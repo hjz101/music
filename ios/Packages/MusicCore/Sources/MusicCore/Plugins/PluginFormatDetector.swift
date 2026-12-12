@@ -50,11 +50,11 @@ public enum PluginFormatDetector {
             throw PluginError.invalidScript("脚本内容为空")
         }
 
-        // Reject CeruMusic v3 (ceru-js@1)
+        // CeruMusic v2/v3 (ceru-js@1) protocol
         if trimmed.contains("ceru-js@1")
             || (trimmed.contains("exports.manifest") && trimmed.contains("manifestVersion"))
             || trimmed.contains("__ceruRequire") {
-            throw PluginError.unsupportedCR3Format
+            return .cr3
         }
 
         // LX Music custom source protocol

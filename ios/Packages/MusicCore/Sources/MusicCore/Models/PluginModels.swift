@@ -4,12 +4,14 @@ public enum PluginProtocolKind: String, Codable, Hashable, Sendable {
     case musicFree
     case lxMusic
     case qtPlugin
+    case cr3
 
     public var displayBadge: String {
         switch self {
         case .musicFree: return "MusicFree"
         case .lxMusic: return "LX"
         case .qtPlugin: return "QT"
+        case .cr3: return "CR3"
         }
     }
 }

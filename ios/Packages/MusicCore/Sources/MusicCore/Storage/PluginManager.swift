@@ -27,6 +27,7 @@ public final class PluginManager {
     private let keyCache = PluginKeyCache()
 
     private var catalogAdapters: [String: MusicFreePluginAdapter] = [:]
+    private var cr3Adapters: [String: CR3PluginAdapter] = [:]
     private var lxResolvers: [String: LXPluginResolver] = [:]
     private var qtResolvers: [String: QTPluginResolver] = [:]
     private var toggleGenerationByPluginId: [String: UInt64] = [:]
@@ -47,12 +48,14 @@ public final class PluginManager {
 
     private enum LoadedRuntime {
         case musicFree(MusicFreePluginAdapter)
+        case cr3(CR3PluginAdapter)
         case lx(LXPluginResolver)
         case qt(QTPluginResolver)
 
         var metadata: PluginMetadata {
             switch self {
             case .musicFree(let p): return p.metadata
+            case .cr3(let a): return a.metadata
             case .lx(let r): return r.metadata
             case .qt(let r): return r.metadata
             }
@@ -324,6 +327,30 @@ public final class PluginManager {
                     message: LogRedactor.redact(error.localizedDescription)
                 )
             }
+        case .cr3:
+            guard let adapter = cr3Adapters[pluginId] else {
+                return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "CR3 运行态未加载")
+            }
+            if let firstProvider = adapter.catalogProviders.first {
+                do {
+                    let page = try await firstProvider.search(query: "music", page: 1, type: .music)
+                    let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                    return SourceHealthResult(
+                        isHealthy: true,
+                        latencyMs: ms,
+                        message: "正常（\(adapter.catalogProviders.count) 个平台，返回 \(page.tracks.count) 首）"
+                    )
+                } catch {
+                    let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                    return SourceHealthResult(
+                        isHealthy: false,
+                        latencyMs: ms,
+                        message: LogRedactor.redact(error.localizedDescription)
+                    )
+                }
+            }
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            return SourceHealthResult(isHealthy: true, latencyMs: ms, message: "CR3 运行态就绪")
         case .lxMusic:
             guard lxResolvers[pluginId] != nil else {
                 return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "初始化未完成")
@@ -364,7 +391,7 @@ public final class PluginManager {
     }
 
     public func moveResolver(fromOffsets source: IndexSet, toOffset destination: Int) {
-        var resolvers = installedPlugins.filter { $0.protocolKind != .musicFree }
+        var resolvers = installedPlugins.filter { $0.protocolKind == .lxMusic || $0.protocolKind == .qtPlugin }
         let moving = source.compactMap { resolvers.indices.contains($0) ? resolvers[$0] : nil }
         let adjustedDestination = destination - source.filter { $0 < destination }.count
         for index in source.sorted(by: >) where resolvers.indices.contains(index) {
@@ -413,23 +440,43 @@ public final class PluginManager {
     }
 
     public func enabledCatalogProviders() -> [any MusicSourceProvider] {
-        installedPlugins
-            .filter { $0.isEnabled && $0.protocolKind == .musicFree }
-            .compactMap { catalogAdapters[$0.pluginId] }
+        var providers: [any MusicSourceProvider] = []
+        for record in installedPlugins where record.isEnabled {
+            switch record.protocolKind {
+            case .musicFree:
+                if let mf = catalogAdapters[record.pluginId] {
+                    providers.append(mf)
+                }
+            case .cr3:
+                if let cr3 = cr3Adapters[record.pluginId] {
+                    providers.append(contentsOf: cr3.catalogProviders)
+                }
+            case .lxMusic, .qtPlugin:
+                break
+            }
+        }
+        return providers
     }
 
     public func catalogProvider(forPluginId id: String) -> (any MusicSourceProvider)? {
-        catalogAdapters[id]
+        if let mf = catalogAdapters[id] { return mf }
+        for adapter in cr3Adapters.values {
+            if let matched = adapter.catalogProvider(forSourceId: id) {
+                return matched
+            }
+        }
+        return nil
     }
 
     public func enabledMediaResolvers() -> [any MediaURLResolver] {
         installedPlugins
-            .filter { $0.isEnabled && ($0.protocolKind == .lxMusic || $0.protocolKind == .qtPlugin) }
+            .filter { $0.isEnabled && ($0.protocolKind == .lxMusic || $0.protocolKind == .qtPlugin || $0.protocolKind == .cr3) }
             .sorted { $0.resolverPriority < $1.resolverPriority }
             .compactMap { record -> (any MediaURLResolver)? in
                 switch record.protocolKind {
                 case .lxMusic: return lxResolvers[record.pluginId]
                 case .qtPlugin: return qtResolvers[record.pluginId]
+                case .cr3: return cr3Adapters[record.pluginId]
                 case .musicFree: return nil
                 }
             }
@@ -437,6 +484,7 @@ public final class PluginManager {
 
     public func logs(forPluginId pluginId: String) -> [PluginLogEntry] {
         if let mf = catalogAdapters[pluginId] { return mf.recentLogs() }
+        if let cr3 = cr3Adapters[pluginId] { return cr3.recentLogs() }
         if let lx = lxResolvers[pluginId] { return lx.recentLogs() }
         if let qt = qtResolvers[pluginId] { return qt.recentLogs() }
         return []
@@ -513,6 +561,19 @@ public final class PluginManager {
             )
             return .musicFree(provider)
 
+        case .cr3:
+            let store = secretStore
+            let cache = keyCache
+            let adapter = try await CR3PluginAdapter(
+                pluginId: pluginId,
+                code: code,
+                httpClient: httpClient,
+                userVariablesProvider: {
+                    Self.readAllSecrets(store: store, pluginId: pluginId, keys: cache.get(pluginId: pluginId))
+                }
+            )
+            return .cr3(adapter)
+
         case .lxMusic:
             let resolver = try await LXPluginResolver(pluginId: pluginId, code: code, httpClient: httpClient)
             return .lx(resolver)
@@ -528,6 +589,9 @@ public final class PluginManager {
         case .musicFree(let provider):
             keyCache.set(pluginId: pluginId, keys: provider.metadata.userVariables.map(\.key))
             catalogAdapters[pluginId] = provider
+        case .cr3(let adapter):
+            keyCache.set(pluginId: pluginId, keys: adapter.metadata.userVariables.map(\.key))
+            cr3Adapters[pluginId] = adapter
         case .lx(let resolver):
             lxResolvers[pluginId] = resolver
         case .qt(let resolver):
@@ -537,6 +601,7 @@ public final class PluginManager {
 
     private func unloadRuntime(pluginId: String) {
         catalogAdapters.removeValue(forKey: pluginId)
+        cr3Adapters.removeValue(forKey: pluginId)
         lxResolvers.removeValue(forKey: pluginId)
         qtResolvers.removeValue(forKey: pluginId)
     }

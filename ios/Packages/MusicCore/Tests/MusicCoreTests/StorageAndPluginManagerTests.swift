@@ -76,15 +76,68 @@ struct StorageAndPluginManagerTests {
             Issue.record("Expected syntax error to throw")
         } catch {}
 
-        // CR3 rejected atomically
-        let cr3 = try loadFixtureText("mock-cr3.js")
-        await #expect(throws: PluginError.unsupportedCR3Format) {
-            _ = try await manager.importPlugin(code: cr3, sourceURL: nil)
+        // Incomplete CR3 stub (missing activate) rejected atomically
+        let cr3Stub = try loadFixtureText("mock-cr3.js")
+        do {
+            _ = try await manager.importPlugin(code: cr3Stub, sourceURL: nil)
+            Issue.record("Expected incomplete CR3 stub to throw")
+        } catch let err as PluginError {
+            if case .invalidScript = err {
+                // expected
+            } else {
+                Issue.record("Unexpected PluginError for incomplete CR3 stub: \(err)")
+            }
         }
 
         let filesAfter = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
         #expect(filesAfter.count == 3)
         #expect(manager.installedPlugins.count == 3)
+
+        // Complete CR3 plugin imports and exposes catalog providers + resolver
+        let validCR3 = """
+        "use strict";
+        exports.manifest = {
+          manifestVersion: 3,
+          id: "demo.cr3.plugin",
+          name: "DemoCR3",
+          version: "1.0.0",
+          contributes: {
+            providers: [
+              { id: "tx", name: "QQ音乐" },
+              { id: "wy", name: "网易云音乐" }
+            ]
+          }
+        };
+        exports.activate = function (ctx) {
+          ctx.providers.register("tx", {
+            tracks: {
+              async search(req) {
+                return { items: [{ ref: { pluginId: "demo.cr3.plugin", providerId: "tx", kind: "track", id: "tx_1" }, title: req.query, metadata: { artists: ["周杰伦"], durationMs: 240000 } }] };
+              },
+              async resolve(ref) {
+                return { ok: true, url: "https://cdn.cr3.test/" + ref.id + ".flac" };
+              }
+            }
+          });
+          ctx.providers.register("wy", {
+            tracks: {
+              async search(req) {
+                return { items: [] };
+              }
+            }
+          });
+        };
+        """
+        let cr3Rec = try await manager.importPlugin(code: validCR3, sourceURL: nil)
+        #expect(cr3Rec.protocolKind == .cr3)
+        #expect(cr3Rec.name == "DemoCR3")
+        #expect(manager.enabledCatalogProviders().count == 3)
+        #expect(manager.enabledMediaResolvers().count == 3)
+        let txProvider = manager.catalogProvider(forPluginId: "\(cr3Rec.pluginId)::tx")
+        #expect(txProvider != nil)
+        let searchPage = try await txProvider!.search(query: "晴天", page: 1, type: .music)
+        #expect(searchPage.tracks.count == 1)
+        #expect(searchPage.tracks[0].title == "晴天")
     }
 
     @Test @MainActor func importsSubscriptionJSONBatch() async throws {

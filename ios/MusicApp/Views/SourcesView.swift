@@ -48,11 +48,11 @@ struct SourcesView: View {
     ]
 
     private var catalogPlugins: [InstalledPluginRecord] {
-        env.pluginManager.installedPlugins.filter { $0.protocolKind == .musicFree }
+        env.pluginManager.installedPlugins.filter { $0.protocolKind == .musicFree || $0.protocolKind == .cr3 }
     }
 
     private var resolverPlugins: [InstalledPluginRecord] {
-        env.pluginManager.installedPlugins.filter { $0.protocolKind != .musicFree }
+        env.pluginManager.installedPlugins.filter { $0.protocolKind == .lxMusic || $0.protocolKind == .qtPlugin }
     }
 
     private var enabledPluginsCount: Int {
@@ -834,7 +834,7 @@ struct SourcesView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         GlassSectionHeader(
                             title: "目录 / 搜索插件",
-                            subtitle: "MusicFree 协议，提供搜歌、歌单与歌词",
+                            subtitle: "MusicFree / CR3 协议，提供搜歌、榜单、歌单与歌词",
                             actionTitle: "导入",
                             action: { presentPluginFilePicker() }
                         )
@@ -1450,7 +1450,7 @@ struct SourcesView: View {
                         .lineLimit(1)
                     GlassBadge(
                         text: plugin.protocolKind.displayBadge,
-                        tint: plugin.protocolKind == .musicFree ? AppTheme.accentSecondary : AppTheme.accentPrimary
+                        tint: plugin.protocolKind == .cr3 ? AppTheme.accentMint : (plugin.protocolKind == .musicFree ? AppTheme.accentSecondary : AppTheme.accentPrimary)
                     )
                 }
                 HStack(spacing: 6) {
