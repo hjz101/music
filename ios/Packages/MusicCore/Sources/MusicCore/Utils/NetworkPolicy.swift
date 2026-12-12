@@ -37,20 +37,24 @@ public final class NetworkMonitor {
 
     public init() {
         self.monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
+        Self.installPathHandler(on: monitor, owner: self)
+        monitor.start(queue: queue)
+    }
+
+    private nonisolated static func installPathHandler(on monitor: NWPathMonitor, owner: NetworkMonitor) {
+        monitor.pathUpdateHandler = { [weak owner] path in
             let connected = (path.status == .satisfied)
             let cellular = path.usesInterfaceType(.cellular) || path.isExpensive
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let changed = (self.isConnected != connected) || (self.isCellular != cellular)
-                self.isConnected = connected
-                self.isCellular = cellular
+            Task { @MainActor [weak owner] in
+                guard let owner else { return }
+                let changed = (owner.isConnected != connected) || (owner.isCellular != cellular)
+                owner.isConnected = connected
+                owner.isCellular = cellular
                 if changed {
-                    self.onNetworkChanged?(connected, cellular)
+                    owner.onNetworkChanged?(connected, cellular)
                 }
             }
         }
-        monitor.start(queue: queue)
     }
 
     deinit {

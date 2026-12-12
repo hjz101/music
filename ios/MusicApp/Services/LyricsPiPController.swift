@@ -60,15 +60,22 @@ final class LyricsPiPController: NSObject {
         controller.requiresLinearPlayback = false
         self.pipController = controller
 
-        possibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] ctrl, _ in
+        possibleObservation = Self.makePossibleObservation(for: controller, owner: self)
+    }
+
+    private nonisolated static func makePossibleObservation(
+        for controller: AVPictureInPictureController,
+        owner: LyricsPiPController
+    ) -> NSKeyValueObservation {
+        controller.observe(\.isPictureInPicturePossible, options: [.new]) { [weak owner] ctrl, _ in
             let possible = ctrl.isPictureInPicturePossible
-            Task { @MainActor [weak self] in
-                guard let self, possible, self.wantsStartWhenPossible else { return }
-                self.wantsStartWhenPossible = false
-                self.pendingStartTask?.cancel()
-                self.pendingStartTask = nil
-                self.renderCurrentFrame(force: true)
-                self.pipController?.startPictureInPicture()
+            Task { @MainActor [weak owner] in
+                guard let owner, possible, owner.wantsStartWhenPossible else { return }
+                owner.wantsStartWhenPossible = false
+                owner.pendingStartTask?.cancel()
+                owner.pendingStartTask = nil
+                owner.renderCurrentFrame(force: true)
+                owner.pipController?.startPictureInPicture()
             }
         }
     }
@@ -171,9 +178,13 @@ final class LyricsPiPController: NSObject {
 
     private func startRefreshTimer() {
         refreshTimer?.invalidate()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.renderCurrentFrame(force: false)
+        refreshTimer = Self.makeRefreshTimer(owner: self)
+    }
+
+    private nonisolated static func makeRefreshTimer(owner: LyricsPiPController) -> Timer {
+        Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak owner] _ in
+            Task { @MainActor [weak owner] in
+                owner?.renderCurrentFrame(force: false)
             }
         }
     }

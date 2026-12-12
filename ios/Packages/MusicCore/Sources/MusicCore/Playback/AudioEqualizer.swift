@@ -1002,8 +1002,7 @@ final class EqualizerTapController: @unchecked Sendable {
         os_unfair_lock_unlock(lockPtr)
     }
 
-    @MainActor
-    func makeAudioMix(for asset: AVAsset) async -> AVAudioMix? {
+    nonisolated func makeAudioMix(for asset: AVAsset) async -> AVAudioMix? {
         guard let audioTracks = try? await asset.loadTracks(withMediaType: .audio),
               let track = audioTracks.first else {
             return nil
@@ -1014,38 +1013,11 @@ final class EqualizerTapController: @unchecked Sendable {
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
             clientInfo: retainedInstance,
-            init: { _, clientInfo, tapStorageOut in
-                tapStorageOut.pointee = clientInfo
-            },
-            finalize: { tap in
-                let storage = MTAudioProcessingTapGetStorage(tap)
-                Unmanaged<EqualizerTapInstance>.fromOpaque(storage).release()
-            },
-            prepare: { tap, maxFrames, processingFormat in
-                let storage = MTAudioProcessingTapGetStorage(tap)
-                let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
-                inst.prepare(maxFrames: maxFrames, format: processingFormat.pointee)
-            },
-            unprepare: { tap in
-                let storage = MTAudioProcessingTapGetStorage(tap)
-                let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
-                inst.unprepare()
-            },
-            process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
-                let status = MTAudioProcessingTapGetSourceAudio(
-                    tap,
-                    numberFrames,
-                    bufferListInOut,
-                    flagsOut,
-                    nil,
-                    numberFramesOut
-                )
-                guard status == noErr else { return }
-                let storage = MTAudioProcessingTapGetStorage(tap)
-                let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
-                let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
-                inst.process(bufferList: buffers, frameCount: numberFramesOut.pointee)
-            }
+            init: eqTapInit,
+            finalize: eqTapFinalize,
+            prepare: eqTapPrepare,
+            unprepare: eqTapUnprepare,
+            process: eqTapProcess
         )
 
         var tap: MTAudioProcessingTap?
@@ -1066,4 +1038,58 @@ final class EqualizerTapController: @unchecked Sendable {
         mix.inputParameters = [params]
         return mix
     }
+}
+
+// MARK: - Nonisolated CoreAudio Real-Time Tap C Callbacks
+
+private func eqTapInit(
+    tap: MTAudioProcessingTap,
+    clientInfo: UnsafeMutableRawPointer?,
+    tapStorageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>
+) {
+    tapStorageOut.pointee = clientInfo
+}
+
+private func eqTapFinalize(tap: MTAudioProcessingTap) {
+    let storage = MTAudioProcessingTapGetStorage(tap)
+    Unmanaged<EqualizerTapInstance>.fromOpaque(storage).release()
+}
+
+private func eqTapPrepare(
+    tap: MTAudioProcessingTap,
+    maxFrames: CMItemCount,
+    processingFormat: UnsafePointer<AudioStreamBasicDescription>
+) {
+    let storage = MTAudioProcessingTapGetStorage(tap)
+    let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
+    inst.prepare(maxFrames: maxFrames, format: processingFormat.pointee)
+}
+
+private func eqTapUnprepare(tap: MTAudioProcessingTap) {
+    let storage = MTAudioProcessingTapGetStorage(tap)
+    let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
+    inst.unprepare()
+}
+
+private func eqTapProcess(
+    tap: MTAudioProcessingTap,
+    numberFrames: CMItemCount,
+    flags: MTAudioProcessingTapFlags,
+    bufferListInOut: UnsafeMutablePointer<AudioBufferList>,
+    numberFramesOut: UnsafeMutablePointer<CMItemCount>,
+    flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>
+) {
+    let status = MTAudioProcessingTapGetSourceAudio(
+        tap,
+        numberFrames,
+        bufferListInOut,
+        flagsOut,
+        nil,
+        numberFramesOut
+    )
+    guard status == noErr else { return }
+    let storage = MTAudioProcessingTapGetStorage(tap)
+    let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
+    let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
+    inst.process(bufferList: buffers, frameCount: numberFramesOut.pointee)
 }

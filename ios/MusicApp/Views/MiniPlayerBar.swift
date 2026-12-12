@@ -7,8 +7,9 @@ struct MiniPlayerBar: View {
 
     private var progressRatio: Double {
         let dur = env.playerService.duration
-        guard dur > 0 else { return 0 }
-        return min(1, max(0, env.playerService.currentTime / dur))
+        let cur = env.playerService.currentTime
+        guard dur.isFinite, dur > 0, cur.isFinite else { return 0 }
+        return min(1, max(0, cur / dur))
     }
 
     var body: some View {
@@ -78,10 +79,11 @@ struct MiniPlayerBar: View {
 
                 // Hairline progress bar
                 GeometryReader { geo in
+                    let barWidth = geo.size.width.isFinite ? max(0, geo.size.width * progressRatio) : 0
                     ZStack(alignment: .leading) {
                         AppTheme.surfaceSubtle
                         AppTheme.accentInk.opacity(0.42)
-                            .frame(width: geo.size.width * progressRatio)
+                            .frame(width: barWidth)
                     }
                 }
                 .frame(height: 2)

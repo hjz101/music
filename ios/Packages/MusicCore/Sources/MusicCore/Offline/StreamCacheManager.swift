@@ -291,7 +291,8 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
     private var activeSession: URLSession?
     private var isInvalidated = false
 
-    private var session: URLSession {
+    private func acquireSessionLocked() -> URLSession? {
+        guard !isInvalidated else { return nil }
         if let activeSession { return activeSession }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 30
@@ -320,8 +321,14 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
     /// Cancels all in-flight loading tasks, breaks the `URLSession(delegate: self)` retain cycle,
     /// and cleans up any unpersisted temporary cache file.
     public func invalidate() {
-        let (tasks, contexts, existingSession): ([URLSessionDataTask], [TaskContext], URLSession?) = lock.withLock {
-            guard !isInvalidated else { return ([], [], nil) }
+        let (tasks, contexts, existingSession, tempHandle, tempURL): (
+            [URLSessionDataTask],
+            [TaskContext],
+            URLSession?,
+            FileHandle?,
+            URL?
+        ) = lock.withLock {
+            guard !isInvalidated else { return ([], [], nil, nil, nil) }
             isInvalidated = true
             let allTasks = Array(tasksByRequestId.values)
             let allContexts = Array(taskContexts.values)
@@ -329,9 +336,10 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
             taskContexts.removeAll()
             let s = activeSession
             activeSession = nil
-            cleanupTempCacheFile()
-            return (allTasks, allContexts, s)
+            let (handle, url) = detachTempCacheFileLocked()
+            return (allTasks, allContexts, s, handle, url)
         }
+        Self.closeAndRemoveTempFile(handle: tempHandle, url: tempURL)
         for task in tasks {
             task.cancel()
         }
@@ -345,7 +353,8 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
 
     deinit {
         activeSession?.invalidateAndCancel()
-        cleanupTempCacheFile()
+        let (handle, url) = detachTempCacheFileLocked()
+        Self.closeAndRemoveTempFile(handle: handle, url: url)
     }
 
     // MARK: - Testable Helpers
@@ -412,7 +421,6 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
             }
         }
 
-        let task = session.dataTask(with: req)
         let ctx = TaskContext(
             loadingRequest: loadingRequest,
             upstreamURL: upstreamURL,
@@ -421,9 +429,15 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
             requestsAllToEnd: requestsAll
         )
         let reqId = ObjectIdentifier(loadingRequest)
-        lock.withLock {
-            taskContexts[task.taskIdentifier] = ctx
-            tasksByRequestId[reqId] = task
+        let task: URLSessionDataTask? = lock.withLock {
+            guard let activeSession = acquireSessionLocked() else { return nil }
+            let createdTask = activeSession.dataTask(with: req)
+            taskContexts[createdTask.taskIdentifier] = ctx
+            tasksByRequestId[reqId] = createdTask
+            return createdTask
+        }
+        guard let task else {
+            return false
         }
         task.resume()
         return true
@@ -537,27 +551,32 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
 
     // MARK: - Disk-Backed Progressive Cache
 
-    private func bypassCache() {
-        lock.withLock {
-            cacheBypassed = true
-            try? tempCacheHandle?.close()
-            tempCacheHandle = nil
-            if let tmp = tempCacheFileURL {
-                try? FileManager.default.removeItem(at: tmp)
-                tempCacheFileURL = nil
-            }
+    private func detachTempCacheFileLocked() -> (FileHandle?, URL?) {
+        let handle = tempCacheHandle
+        let url = tempCacheFileURL
+        tempCacheHandle = nil
+        tempCacheFileURL = nil
+        return (handle, url)
+    }
+
+    private static func closeAndRemoveTempFile(handle: FileHandle?, url: URL?) {
+        try? handle?.close()
+        if let url {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
-    private func cleanupTempCacheFile() {
-        lock.withLock {
-            try? tempCacheHandle?.close()
-            tempCacheHandle = nil
-            if let tmp = tempCacheFileURL {
-                try? FileManager.default.removeItem(at: tmp)
-                tempCacheFileURL = nil
-            }
+    private func bypassCache() {
+        let (handle, url) = lock.withLock { () -> (FileHandle?, URL?) in
+            cacheBypassed = true
+            return detachTempCacheFileLocked()
         }
+        Self.closeAndRemoveTempFile(handle: handle, url: url)
+    }
+
+    private func cleanupTempCacheFile() {
+        let (handle, url) = lock.withLock { detachTempCacheFileLocked() }
+        Self.closeAndRemoveTempFile(handle: handle, url: url)
     }
 
     private func writeChunkToDiskCache(

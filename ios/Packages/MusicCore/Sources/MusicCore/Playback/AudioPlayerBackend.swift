@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Foundation
 import MediaPlayer
 #if os(iOS)
@@ -257,35 +257,10 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
         activeItem = item
 
-        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.activeItem === observedItem else { return }
-                self.handleObservedStatus(for: observedItem)
-            }
-        }
-
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.activeItem === item else { return }
-                self.onDidPlayToEnd?()
-            }
-        }
-
-        failObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemFailedToPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { [weak self] note in
-            let err = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "播放中断"
-            Task { @MainActor [weak self] in
-                guard let self, self.activeItem === item else { return }
-                self.onPlaybackFailed?(LogRedactor.redact(err))
-            }
-        }
+        let itemObservers = Self.makeItemObservers(for: item, owner: self)
+        itemStatusObservation = itemObservers.statusObservation
+        endObserver = itemObservers.endObserver
+        failObserver = itemObservers.failObserver
 
         if promotedGaplessly {
             // AVQueuePlayer already advanced sample-accurately to `item`; keep it playing without resetting!
@@ -530,18 +505,14 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     }
 
     private func installTimeObserver() {
-        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
-        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
-            let secs = cmTime.seconds
-            guard secs.isFinite else { return }
-            MainActor.assumeIsolated {
-                guard let self,
-                      self.isCurrentItemReady,
-                      self.pendingSeekTime == nil,
-                      self.player.currentItem === self.activeItem else { return }
-                self.onTimeUpdate?(secs)
-            }
-        }
+        timeObserver = Self.makePeriodicTimeObserver(for: player, owner: self)
+    }
+
+    private func handlePeriodicTimeTick(_ secs: TimeInterval) {
+        guard isCurrentItemReady,
+              pendingSeekTime == nil,
+              player.currentItem === activeItem else { return }
+        onTimeUpdate?(secs)
     }
 
     private func cleanupItemObservers() {
@@ -561,57 +532,9 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default)
-
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: session,
-            queue: .main
-        ) { [weak self] note in
-            guard let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
-            let optionsVal = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsVal).contains(.shouldResume)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                switch type {
-                case .began:
-                    self.onRemoteCommand?(.pause)
-                case .ended:
-                    if shouldResume {
-                        self.onRemoteCommand?(.play)
-                    }
-                @unknown default:
-                    break
-                }
-            }
-        }
-
-        routeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: session,
-            queue: .main
-        ) { [weak self] note in
-            guard let reasonVal = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
-            let prevRoute = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
-            let hadExternal = prevRoute.map { Self.hasExternalHeadphoneOutput(in: $0) } ?? false
-            let hasExternal = Self.hasExternalHeadphoneOutput(in: session.currentRoute)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                switch reason {
-                case .oldDeviceUnavailable:
-                    if self.routePolicy.pauseOnHeadphonesDisconnect && (prevRoute == nil || (hadExternal && !hasExternal)) {
-                        self.onRemoteCommand?(.headphoneDisconnected)
-                    }
-                case .newDeviceAvailable:
-                    if self.routePolicy.resumeOnHeadphonesConnect && !hadExternal && hasExternal {
-                        self.onRemoteCommand?(.resumeIfPaused)
-                    }
-                default:
-                    break
-                }
-            }
-        }
+        let observers = Self.makeAudioSessionObservers(session: session, owner: self)
+        interruptionObserver = observers.interruption
+        routeObserver = observers.route
         #endif
     }
 
@@ -636,39 +559,10 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private func configureRemoteCommands() {
         #if os(iOS)
         let center = MPRemoteCommandCenter.shared()
-        remoteCommandTargets.append((center.playCommand, center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.onRemoteCommand?(.play) }
-            return .success
-        }))
-        remoteCommandTargets.append((center.pauseCommand, center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.onRemoteCommand?(.pause) }
-            return .success
-        }))
-        remoteCommandTargets.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.onRemoteCommand?(.togglePlayPause) }
-            return .success
-        }))
-        remoteCommandTargets.append((center.nextTrackCommand, center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.onRemoteCommand?(.next) }
-            return .success
-        }))
-        remoteCommandTargets.append((center.previousTrackCommand, center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.onRemoteCommand?(.previous) }
-            return .success
-        }))
-        remoteCommandTargets.append((center.changePlaybackPositionCommand, center.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            let pos = posEvent.positionTime
-            Task { @MainActor [weak self] in self?.onRemoteCommand?(.seek(pos)) }
-            return .success
-        }))
         center.likeCommand.isEnabled = false
         center.likeCommand.localizedTitle = "我喜欢"
         center.likeCommand.localizedShortTitle = "喜欢"
-        remoteCommandTargets.append((center.likeCommand, center.likeCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.onRemoteCommand?(.toggleLike) }
-            return .success
-        }))
+        remoteCommandTargets = Self.installRemoteCommandTargets(center: center, owner: self)
         #endif
     }
 
@@ -685,18 +579,196 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         artworkTask?.cancel()
         cachedArtworkURL = url
         artworkTask = Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: data),
+            guard let artwork = await Self.fetchMediaItemArtwork(from: url),
                   !Task.isCancelled else { return }
-            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-            await MainActor.run { [weak self] in
-                guard let self, self.cachedArtworkURL == url else { return }
-                self.cachedArtwork = artwork
-                var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? baseInfo
-                updated[MPMediaItemPropertyArtwork] = artwork
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
+            guard let self, self.cachedArtworkURL == url else { return }
+            self.cachedArtwork = artwork
+            var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? baseInfo
+            updated[MPMediaItemPropertyArtwork] = artwork
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
+        }
+    }
+    #endif
+
+    // MARK: - Nonisolated Objective-C Block Factories (Prevents Swift 6 SE-0423 MainActor Thunk Traps)
+
+    private nonisolated static func makeItemObservers(
+        for item: AVPlayerItem,
+        owner: AVAudioPlayerBackend
+    ) -> (
+        statusObservation: NSKeyValueObservation,
+        endObserver: NSObjectProtocol,
+        failObserver: NSObjectProtocol
+    ) {
+        // AVFoundation fires AVPlayerItem.status KVO on an internal background queue;
+        // forming this closure in a `nonisolated` context prevents Swift 6 from injecting a MainActor assertion.
+        let statusObservation = item.observe(\.status, options: [.new]) { [weak owner] observedItem, _ in
+            Task { @MainActor [weak owner] in
+                guard let owner, owner.activeItem === observedItem else { return }
+                owner.handleObservedStatus(for: observedItem)
             }
         }
+
+        let endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak owner, weak item] _ in
+            Task { @MainActor [weak owner, weak item] in
+                guard let owner, let item, owner.activeItem === item else { return }
+                owner.onDidPlayToEnd?()
+            }
+        }
+
+        let failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak owner, weak item] note in
+            let err = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "播放中断"
+            Task { @MainActor [weak owner, weak item] in
+                guard let owner, let item, owner.activeItem === item else { return }
+                owner.onPlaybackFailed?(LogRedactor.redact(err))
+            }
+        }
+
+        return (statusObservation, endObserver, failObserver)
+    }
+
+    private nonisolated static func makePeriodicTimeObserver(
+        for player: AVPlayer,
+        owner: AVAudioPlayerBackend
+    ) -> Any {
+        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
+        return player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak owner] cmTime in
+            let secs = cmTime.seconds
+            guard secs.isFinite else { return }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    owner?.handlePeriodicTimeTick(secs)
+                }
+            } else {
+                Task { @MainActor [weak owner] in
+                    owner?.handlePeriodicTimeTick(secs)
+                }
+            }
+        }
+    }
+
+    #if os(iOS)
+    private nonisolated static func makeAudioSessionObservers(
+        session: AVAudioSession,
+        owner: AVAudioPlayerBackend
+    ) -> (interruption: NSObjectProtocol, route: NSObjectProtocol) {
+        let interruption = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: session,
+            queue: .main
+        ) { [weak owner] note in
+            guard let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+            let optionsVal = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsVal).contains(.shouldResume)
+            Task { @MainActor [weak owner] in
+                guard let owner else { return }
+                switch type {
+                case .began:
+                    owner.onRemoteCommand?(.pause)
+                case .ended:
+                    if shouldResume {
+                        owner.onRemoteCommand?(.play)
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        let route = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: session,
+            queue: .main
+        ) { [weak owner] note in
+            guard let reasonVal = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
+            let prevRoute = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let hadExternal = prevRoute.map { Self.hasExternalHeadphoneOutput(in: $0) } ?? false
+            let hasExternal = Self.hasExternalHeadphoneOutput(in: session.currentRoute)
+            Task { @MainActor [weak owner] in
+                guard let owner else { return }
+                switch reason {
+                case .oldDeviceUnavailable:
+                    if owner.routePolicy.pauseOnHeadphonesDisconnect && (prevRoute == nil || (hadExternal && !hasExternal)) {
+                        owner.onRemoteCommand?(.headphoneDisconnected)
+                    }
+                case .newDeviceAvailable:
+                    if owner.routePolicy.resumeOnHeadphonesConnect && !hadExternal && hasExternal {
+                        owner.onRemoteCommand?(.resumeIfPaused)
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        return (interruption, route)
+    }
+
+    private nonisolated static func installRemoteCommandTargets(
+        center: MPRemoteCommandCenter,
+        owner: AVAudioPlayerBackend
+    ) -> [(MPRemoteCommand, Any)] {
+        var targets: [(MPRemoteCommand, Any)] = []
+        targets.append((center.playCommand, center.playCommand.addTarget { [weak owner] _ in
+            Task { @MainActor [weak owner] in owner?.onRemoteCommand?(.play) }
+            return .success
+        }))
+        targets.append((center.pauseCommand, center.pauseCommand.addTarget { [weak owner] _ in
+            Task { @MainActor [weak owner] in owner?.onRemoteCommand?(.pause) }
+            return .success
+        }))
+        targets.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { [weak owner] _ in
+            Task { @MainActor [weak owner] in owner?.onRemoteCommand?(.togglePlayPause) }
+            return .success
+        }))
+        targets.append((center.nextTrackCommand, center.nextTrackCommand.addTarget { [weak owner] _ in
+            Task { @MainActor [weak owner] in owner?.onRemoteCommand?(.next) }
+            return .success
+        }))
+        targets.append((center.previousTrackCommand, center.previousTrackCommand.addTarget { [weak owner] _ in
+            Task { @MainActor [weak owner] in owner?.onRemoteCommand?(.previous) }
+            return .success
+        }))
+        targets.append((center.changePlaybackPositionCommand, center.changePlaybackPositionCommand.addTarget { [weak owner] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let pos = posEvent.positionTime
+            Task { @MainActor [weak owner] in owner?.onRemoteCommand?(.seek(pos)) }
+            return .success
+        }))
+        targets.append((center.likeCommand, center.likeCommand.addTarget { [weak owner] _ in
+            Task { @MainActor [weak owner] in owner?.onRemoteCommand?(.toggleLike) }
+            return .success
+        }))
+        return targets
+    }
+
+    private nonisolated static func fetchMediaItemArtwork(from url: URL) async -> MPMediaItemArtwork? {
+        let data: Data?
+        if url.isFileURL {
+            data = try? Data(contentsOf: url)
+        } else {
+            data = (try? await URLSession.shared.data(from: url))?.0
+        }
+        guard let data,
+              !Task.isCancelled,
+              let image = UIImage(data: data),
+              image.size.width > 0,
+              image.size.height > 0 else {
+            return nil
+        }
+        // MPNowPlayingInfoCenter invokes this requestHandler on a background XPC artwork-resizing queue;
+        // creating MPMediaItemArtwork in a `nonisolated` function avoids Swift 6 MainActor thunk traps.
+        return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
     #endif
 }
