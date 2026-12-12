@@ -22,7 +22,7 @@ struct RootTabView: View {
                     SearchView()
                 }
 
-                Tab("源管理", systemImage: "gearshape", value: 3) {
+                Tab("设置", systemImage: "slider.horizontal.3", value: 3) {
                     SourcesView()
                 }
             }

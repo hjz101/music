@@ -13,6 +13,10 @@ struct SourcesView: View {
     @State private var selectedPluginForConfig: InstalledPluginRecord?
     @State private var showAddRemoteSource = false
     @State private var showEqualizer = false
+    @State private var showAppearanceSheet = false
+    @State private var isPlaybackDrawerExpanded = false
+    @State private var isSystemDrawerExpanded = false
+    @State private var isBatchHealthChecking = false
     @State private var cacheUsageBytes: Int64 = 0
     @State private var cacheCapMB: Int = 1024
     @State private var healthById: [String: SourceHealthResult] = [:]
@@ -51,6 +55,56 @@ struct SourcesView: View {
         env.pluginManager.installedPlugins.filter { $0.protocolKind != .musicFree }
     }
 
+    private var enabledPluginsCount: Int {
+        env.pluginManager.installedPlugins.filter(\.isEnabled).count
+    }
+
+    private var totalSourcesCount: Int {
+        env.pluginManager.installedPlugins.count + env.remoteLibraryManager.sources.count
+    }
+
+    private var fastestHealthyLatencyMs: Int? {
+        healthById.values
+            .filter(\.isHealthy)
+            .map(\.latencyMs)
+            .min()
+    }
+
+    private var cacheUsageRatio: Double {
+        let capBytes = max(1.0, Double(cacheCapMB) * 1024.0 * 1024.0)
+        return min(1.0, max(0.0, Double(cacheUsageBytes) / capBytes))
+    }
+
+    private var activeEQCurveGains: [Double] {
+        if env.equalizerSettings.use10BandMode {
+            return env.equalizerSettings.tenBandGainsDB
+        }
+        return env.equalizerSettings.bandGainsDB
+    }
+
+    private var currentIconChoice: AlternateIconChoice {
+        Self.alternateIcons.first(where: { $0.iconName == activeAppIconName }) ?? Self.alternateIcons[0]
+    }
+
+    private var playbackSummaryText: String {
+        var tags: [String] = []
+        if env.crossfadeDuration > 0 {
+            tags.append("淡入 \(String(format: "%.1fs", env.crossfadeDuration))")
+        }
+        if env.nextTrackPreloadEnabled { tags.append("预加载") }
+        if env.spectrumVisualizerEnabled { tags.append("频谱") }
+        if env.shakeToSkipEnabled { tags.append("摇一摇") }
+        if env.keepScreenAwakeOnNowPlaying { tags.append("常亮") }
+        return tags.isEmpty ? "默认播放行为" : tags.prefix(3).joined(separator: " · ")
+    }
+
+    private var systemSummaryText: String {
+        let netCap = env.dataSaverSettings.cellularQualityCap?.displayName ?? "蜂窝不限"
+        let wifiTag = env.dataSaverSettings.wifiOnlyDownloads ? "仅 Wi-Fi 下载" : "全网络下载"
+        let spotTag = env.spotlightIndexer.isEnabled ? "Spotlight 开" : "Spotlight 关"
+        return "\(netCap) · \(wifiTag) · \(spotTag)"
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -60,171 +114,46 @@ struct SourcesView: View {
                 )
 
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 22) {
-                        playbackAndCacheSection
+                    VStack(alignment: .leading, spacing: 18) {
+                        bentoDashboardGrid
 
-                        if !env.pluginManager.subscriptions.isEmpty {
-                            subscriptionsSection
-                        }
+                        sourcesSummaryStrip
 
-                        VStack(alignment: .leading, spacing: 10) {
-                            GlassSectionHeader(
-                                title: "目录 / 搜索插件",
-                                subtitle: "MusicFree 协议，提供搜歌、歌单与歌词",
-                                actionTitle: "导入",
-                                action: { presentPluginFilePicker() }
-                            )
-                            if catalogPlugins.isEmpty {
-                                emptyGlassHint("暂未导入目录插件，点击右上角 + 通过 URL 订阅或本地 .js 文件导入")
-                            } else {
-                                VStack(spacing: 10) {
-                                    ForEach(catalogPlugins, id: \.pluginId) { plugin in
-                                        pluginCard(plugin, resolverIndex: nil, resolverTotal: 0)
-                                    }
-                                }
+                        VStack(spacing: 12) {
+                            CollapsibleBentoDrawer(
+                                title: "播放与设备交互",
+                                subtitle: playbackSummaryText,
+                                systemImage: "waveform.and.person.filled",
+                                tint: AppTheme.accentLavender,
+                                isExpanded: $isPlaybackDrawerExpanded
+                            ) {
+                                playbackInteractionDrawerContent
+                            }
+
+                            CollapsibleBentoDrawer(
+                                title: "网络、备份与系统",
+                                subtitle: systemSummaryText,
+                                systemImage: "externaldrive.badge.icloud",
+                                tint: AppTheme.accentMint,
+                                isExpanded: $isSystemDrawerExpanded
+                            ) {
+                                networkBackupSystemDrawerContent
                             }
                         }
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            GlassSectionHeader(
-                                title: "直链解析源",
-                                subtitle: "LX Music / QT 协议，按顺序优先尝试高音质解析"
-                            )
-                            if resolverPlugins.isEmpty {
-                                emptyGlassHint("暂未导入直链解析源，导入 .js 脚本后即可自动接管无损与 Hi-Res 解析")
-                            } else {
-                                VStack(spacing: 10) {
-                                    ForEach(Array(resolverPlugins.enumerated()), id: \.element.pluginId) { idx, plugin in
-                                        pluginCard(plugin, resolverIndex: idx, resolverTotal: resolverPlugins.count)
-                                    }
-                                }
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            GlassSectionHeader(
-                                title: "远端曲库",
-                                subtitle: "WebDAV（NAS/网盘）与 OpenSubsonic（Navidrome/Jellyfin）",
-                                actionTitle: "添加",
-                                action: { showAddRemoteSource = true }
-                            )
-                            if env.remoteLibraryManager.sources.isEmpty {
-                                Button {
-                                    showAddRemoteSource = true
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: "plus.circle.fill")
-                                            .font(.title3)
-                                            .foregroundStyle(AppTheme.mintGradient)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("添加 WebDAV / OpenSubsonic 曲库")
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(AppTheme.textPrimary)
-                                            Text("密码仅加密存储于系统 Keychain")
-                                                .font(.caption)
-                                                .foregroundStyle(AppTheme.textSecondary)
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption.bold())
-                                            .foregroundStyle(AppTheme.textTertiary)
-                                    }
-                                    .padding(14)
-                                    .glassCard(cornerRadius: 20)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                VStack(spacing: 10) {
-                                    ForEach(env.remoteLibraryManager.sources, id: \.sourceId) { source in
-                                        remoteSourceCard(source)
-                                    }
-                                }
-                            }
-                        }
-
-                        backupAndRestoreSection
                     }
                     .padding(.horizontal, 18)
-                    .padding(.top, 8)
+                    .padding(.top, 10)
                     .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if isImporting || importFeedback != nil {
-                        VStack(spacing: 8) {
-                            if isImporting {
-                                HStack(spacing: 10) {
-                                    ProgressView()
-                                        .tint(AppTheme.accentPrimary)
-                                    Text("正在解析并导入音源插件...")
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(AppTheme.textPrimary)
-                                    Spacer()
-                                }
-                                .padding(12)
-                                .glassCard(cornerRadius: 16)
-                            }
-                            if let importFeedback {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "info.circle.fill")
-                                        .foregroundStyle(AppTheme.accentPrimary)
-                                    Text(importFeedback)
-                                        .font(.footnote)
-                                        .foregroundStyle(AppTheme.textPrimary)
-                                    Spacer()
-                                    Button {
-                                        self.importFeedback = nil
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.caption.bold())
-                                            .foregroundStyle(AppTheme.textSecondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(14)
-                                .glassCard(cornerRadius: 18)
-                            }
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 6)
-                        .padding(.bottom, 6)
-                    }
+                    importFeedbackBanner
                 }
             }
-            .navigationTitle("源管理")
+            .navigationTitle("控制与设置")
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            importURLString = ""
-                            showURLImport = true
-                        } label: {
-                            Label("从 URL / 订阅导入", systemImage: "link")
-                        }
-                        Button {
-                            presentPluginFilePicker()
-                        } label: {
-                            Label("导入本地 .js 文件", systemImage: "doc")
-                        }
-                        Button {
-                            presentPluginFolderPicker()
-                        } label: {
-                            Label("从文件夹导入 .js 插件", systemImage: "folder.badge.plus")
-                        }
-                        Button {
-                            showAddRemoteSource = true
-                        } label: {
-                            Label("添加 WebDAV / OpenSubsonic", systemImage: "server.rack")
-                        }
-                    } label: {
-                        if isImporting {
-                            ProgressView().tint(AppTheme.accentInk)
-                        } else {
-                            Image(systemName: "plus")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(AppTheme.textPrimary)
-                        }
-                    }
+                    importSourceToolbarMenu
                 }
             }
             .alert("输入插件或订阅 URL", isPresented: $showURLImport) {
@@ -235,9 +164,6 @@ struct SourcesView: View {
                 Button("导入") {
                     Task { await runURLImport() }
                 }
-            }
-            .onAppear {
-                activeAppIconName = UIApplication.shared.alternateIconName
             }
             .alert(
                 "更新远端密码",
@@ -279,7 +205,14 @@ struct SourcesView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+            .sheet(isPresented: $showAppearanceSheet) {
+                appearanceAndIconSheet
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
             .onAppear {
+                activeAppIconName = UIApplication.shared.alternateIconName
                 cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
                 cacheCapMB = max(500, Int(env.streamCacheManager.maxBytes / (1024 * 1024)))
                 lastWebDAVSync = WebDAVBackupSyncService.loadLastSyncRecord()
@@ -319,238 +252,682 @@ struct SourcesView: View {
         }
     }
 
-    private var playbackAndCacheSection: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                Menu {
-                    ForEach(AudioQuality.allCases, id: \.self) { quality in
-                        Button {
-                            env.playerService.preferredQuality = quality
-                        } label: {
-                            if quality == env.playerService.preferredQuality {
-                                Label(quality.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(quality.displayName)
-                            }
-                        }
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Image(systemName: "hifispeaker.fill")
-                                .foregroundStyle(AppTheme.lavenderGradient)
-                            Spacer()
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2)
-                                .foregroundStyle(AppTheme.textTertiary)
-                        }
-                        Text("默认音质")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
-                        Text(env.playerService.preferredQuality.displayName)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                            .lineLimit(1)
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .glassCard(cornerRadius: 20)
-                }
+    // MARK: - Shared Toolbar & Feedback Banner
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Image(systemName: "internaldrive.fill")
-                            .foregroundStyle(AppTheme.skyGradient)
+    @ViewBuilder
+    private var importFeedbackBanner: some View {
+        if isImporting || importFeedback != nil {
+            VStack(spacing: 8) {
+                if isImporting {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .tint(AppTheme.accentPrimary)
+                        Text("正在解析并导入音源插件...")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(AppTheme.textPrimary)
                         Spacer()
-                        Menu {
-                            Button("上限 500 MB") { updateCacheCap(500) }
-                            Button("上限 1 GB") { updateCacheCap(1024) }
-                            Button("上限 2 GB") { updateCacheCap(2048) }
-                            Divider()
-                            Button("清空播放缓存", role: .destructive) {
-                                try? env.streamCacheManager.clearAll()
-                                cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
-                            }
+                    }
+                    .padding(12)
+                    .glassCard(cornerRadius: 16)
+                }
+                if let importFeedback {
+                    HStack(spacing: 10) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(AppTheme.accentPrimary)
+                        Text(importFeedback)
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Spacer()
+                        Button {
+                            self.importFeedback = nil
                         } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.subheadline)
+                            Image(systemName: "xmark")
+                                .font(.caption.bold())
                                 .foregroundStyle(AppTheme.textSecondary)
                         }
+                        .buttonStyle(.plain)
                     }
-                    Text("离线 \(env.downloadManager.downloadedRecords.count) 首 · 缓存")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                    Text(formatByteSize(cacheUsageBytes))
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .lineLimit(1)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassCard(cornerRadius: 20)
-            }
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.playerService.preferExternalResolvers },
-                    set: { newValue in
-                        env.playerService.preferExternalResolvers = newValue
-                        env.downloadManager.preferExternalResolvers = newValue
-                    }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("优先使用独立解析源（LX / QT）")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("开启后优先走直链解析脚本，失败自动回退原目录源")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
+                    .padding(14)
+                    .glassCard(cornerRadius: 18)
                 }
             }
-            .tint(AppTheme.accentPrimary)
-            .padding(14)
-            .glassCard(cornerRadius: 20)
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
+            .padding(.bottom, 6)
+        }
+    }
 
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("界面主题")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("雾白玻璃 / 暗夜极光 / 跟随系统")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-                Spacer()
-                Picker(
-                    "主题",
-                    selection: Binding(
-                        get: { env.appearanceMode },
-                        set: { env.appearanceMode = $0 }
-                    )
-                ) {
-                    ForEach(AppAppearanceMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 196)
-            }
-            .padding(14)
-            .glassCard(cornerRadius: 20)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.dynamicArtworkThemeEnabled },
-                    set: { env.dynamicArtworkThemeEnabled = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("动态封面取色主题")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("实时提取当前封面主辅色调驱动播放页光晕与频谱渐变")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
-            .padding(14)
-            .glassCard(cornerRadius: 20)
-
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("桌面图标（Liquid Glass）")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("切换主屏幕应用图标风格")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(Self.alternateIcons) { choice in
-                            let selected = activeAppIconName == choice.iconName
-                            Button {
-                                applyAlternateIcon(choice.iconName)
-                            } label: {
-                                VStack(spacing: 6) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(
-                                                LinearGradient(
-                                                    colors: choice.colors,
-                                                    startPoint: .topLeading,
-                                                    endPoint: .bottomTrailing
-                                                )
-                                            )
-                                            .frame(width: 52, height: 52)
-                                            .overlay(
-                                                Circle()
-                                                    .fill(.white.opacity(0.18))
-                                                    .frame(width: 34, height: 34)
-                                            )
-                                            .overlay(
-                                                Image(systemName: "music.note")
-                                                    .font(.system(size: 20, weight: .bold))
-                                                    .foregroundStyle(.white)
-                                            )
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                    .strokeBorder(
-                                                        selected ? AppTheme.accentPrimary : Color.white.opacity(0.35),
-                                                        lineWidth: selected ? 2.5 : 1
-                                                    )
-                                            )
-                                        if selected {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.caption)
-                                                .foregroundStyle(.white, AppTheme.accentPrimary)
-                                                .offset(x: 20, y: -20)
-                                        }
-                                    }
-                                    Text(choice.title)
-                                        .font(.caption2.weight(selected ? .semibold : .regular))
-                                        .foregroundStyle(selected ? AppTheme.textPrimary : AppTheme.textSecondary)
-                                }
-                                .padding(.vertical, 2)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-            .padding(14)
-            .glassCard(cornerRadius: 20)
-
+    private var importSourceToolbarMenu: some View {
+        Menu {
             Button {
-                showEqualizer = true
+                importURLString = ""
+                showURLImport = true
             } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "slider.vertical.3")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.primaryGradient)
-                        .frame(width: 34, height: 34)
-                        .background(AppTheme.surfaceSubtle, in: Circle())
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("均衡器（5 段 EQ）")
+                Label("从 URL / 订阅导入", systemImage: "link")
+            }
+            Button {
+                presentPluginFilePicker()
+            } label: {
+                Label("导入本地 .js 文件", systemImage: "doc")
+            }
+            Button {
+                presentPluginFolderPicker()
+            } label: {
+                Label("从文件夹导入 .js 插件", systemImage: "folder.badge.plus")
+            }
+            Button {
+                showAddRemoteSource = true
+            } label: {
+                Label("添加 WebDAV / OpenSubsonic", systemImage: "server.rack")
+            }
+        } label: {
+            if isImporting {
+                ProgressView().tint(AppTheme.accentInk)
+            } else {
+                Image(systemName: "plus")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+        }
+    }
+
+    // MARK: - 2×2 Bento Dashboard Grid
+
+    private var bentoDashboardGrid: some View {
+        let columns = [
+            GridItem(.flexible(), spacing: 12),
+            GridItem(.flexible(), spacing: 12)
+        ]
+
+        return LazyVGrid(columns: columns, spacing: 12) {
+            qualityBentoTile
+            equalizerBentoTile
+            cacheBentoTile
+            appearanceBentoTile
+        }
+    }
+
+    private var qualityBentoTile: some View {
+        Menu {
+            ForEach(AudioQuality.allCases, id: \.self) { quality in
+                Button {
+                    env.playerService.preferredQuality = quality
+                } label: {
+                    if quality == env.playerService.preferredQuality {
+                        Label(quality.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(quality.displayName)
+                    }
+                }
+            }
+            Divider()
+            Button {
+                let next = !env.playerService.preferExternalResolvers
+                env.playerService.preferExternalResolvers = next
+                env.downloadManager.preferExternalResolvers = next
+            } label: {
+                Label(
+                    env.playerService.preferExternalResolvers ? "关闭 LX / QT 优先解析" : "开启 LX / QT 优先解析",
+                    systemImage: env.playerService.preferExternalResolvers ? "bolt.slash" : "bolt.fill"
+                )
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(AppTheme.accentLavender.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "hifispeaker.fill")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text(env.equalizerSettings.isEffectivelyActive ? "已启用 · \(env.equalizerSettings.preset.displayName)" : "直通（已关闭）")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
+                            .foregroundStyle(AppTheme.lavenderGradient)
                     }
                     Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AppTheme.textTertiary)
+                        .padding(6)
+                        .background(AppTheme.surfaceSubtle, in: Circle())
+                }
+
+                Spacer(minLength: 10)
+
+                // Mini quality wave bars
+                HStack(alignment: .bottom, spacing: 3) {
+                    ForEach(0..<7, id: \.self) { idx in
+                        let heights: [CGFloat] = [8, 15, 22, 13, 25, 17, 11]
+                        Capsule()
+                            .fill(AppTheme.lavenderGradient)
+                            .frame(width: 4, height: heights[idx])
+                            .opacity(idx < 5 ? 0.92 : 0.45)
+                    }
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(env.playerService.preferExternalResolvers ? AppTheme.accentMint : AppTheme.textTertiary)
+                            .frame(width: 6, height: 6)
+                        Text(env.playerService.preferExternalResolvers ? "解析优先" : "目录直出")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+                .padding(.bottom, 10)
+
+                Text("默认音质")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary)
+                Text(env.playerService.preferredQuality.displayName)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 146, alignment: .leading)
+            .glassCard(cornerRadius: 22, tint: AppTheme.accentLavender)
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    private var equalizerBentoTile: some View {
+        let isActive = env.equalizerSettings.isEffectivelyActive
+        let eqModeLabel = env.equalizerSettings.use10BandMode ? "10 段 EQ" : "5 段 EQ"
+        let statusText: String = {
+            if !isActive { return "直通（已关闭）" }
+            if env.equalizerSettings.headphoneProfile != .none {
+                return "\(env.equalizerSettings.preset.displayName) · AutoEQ"
+            }
+            return env.equalizerSettings.preset.displayName
+        }()
+
+        return Button {
+            showEqualizer = true
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(AppTheme.accentPrimary.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "slider.vertical.3")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.primaryGradient)
+                    }
+                    Spacer()
+                    GlassBadge(
+                        text: isActive ? "已启用" : "直通",
+                        tint: isActive ? AppTheme.accentPrimary : AppTheme.textTertiary
+                    )
+                }
+
+                Spacer(minLength: 8)
+
+                BentoEQCurvePreview(
+                    gainsDB: activeEQCurveGains,
+                    isActive: isActive
+                )
+                .frame(height: 30)
+                .padding(.bottom, 8)
+
+                Text("\(eqModeLabel) · AutoEQ")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
+                Text(statusText)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 146, alignment: .leading)
+            .glassCard(cornerRadius: 22, tint: AppTheme.accentPrimary)
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    private var cacheBentoTile: some View {
+        let capLabel = cacheCapMB >= 1024
+            ? "\(cacheCapMB / 1024) GB"
+            : "\(cacheCapMB) MB"
+
+        return Menu {
+            Section("流媒体缓存上限") {
+                Button {
+                    updateCacheCap(500)
+                } label: {
+                    if cacheCapMB == 500 {
+                        Label("上限 500 MB", systemImage: "checkmark")
+                    } else {
+                        Text("上限 500 MB")
+                    }
+                }
+                Button {
+                    updateCacheCap(1024)
+                } label: {
+                    if cacheCapMB == 1024 {
+                        Label("上限 1 GB", systemImage: "checkmark")
+                    } else {
+                        Text("上限 1 GB")
+                    }
+                }
+                Button {
+                    updateCacheCap(2048)
+                } label: {
+                    if cacheCapMB == 2048 {
+                        Label("上限 2 GB", systemImage: "checkmark")
+                    } else {
+                        Text("上限 2 GB")
+                    }
+                }
+            }
+            Divider()
+            Button("清空播放缓存", role: .destructive) {
+                try? env.streamCacheManager.clearAll()
+                cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
+                importFeedback = "已清空播放缓存"
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(AppTheme.accentSecondary.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "internaldrive.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.skyGradient)
+                    }
+                    Spacer()
+                    ZStack {
+                        Circle()
+                            .stroke(AppTheme.surfaceSubtle, lineWidth: 3.5)
+                        Circle()
+                            .trim(from: 0, to: max(0.06, cacheUsageRatio))
+                            .stroke(
+                                AppTheme.skyGradient,
+                                style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-90))
+                        Text("\(Int((cacheUsageRatio * 100).rounded()))%")
+                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    .frame(width: 34, height: 34)
+                }
+
+                Spacer(minLength: 10)
+
+                Text("上限 \(capLabel) · 离线 \(env.downloadManager.downloadedRecords.count) 首")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.textTertiary)
+                    .lineLimit(1)
+                    .padding(.bottom, 6)
+
+                Text("缓存与离线")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary)
+                Text(formatByteSize(cacheUsageBytes))
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 146, alignment: .leading)
+            .glassCard(cornerRadius: 22, tint: AppTheme.accentSecondary)
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    private var appearanceBentoTile: some View {
+        Button {
+            showAppearanceSheet = true
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(AppTheme.accentRose.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "paintpalette.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.roseGradient)
+                    }
+                    Spacer()
+                    // Fanned Liquid Glass app icon preview
+                    ZStack {
+                        ForEach(Array(Self.alternateIcons.prefix(3).enumerated()), id: \.element.id) { idx, choice in
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: choice.colors,
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 24, height: 24)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(.white.opacity(0.55), lineWidth: 0.7)
+                                )
+                                .rotationEffect(.degrees(Double(idx - 1) * 10))
+                                .offset(x: CGFloat(idx - 1) * 8)
+                        }
+                    }
+                    .frame(width: 44, height: 28)
+                }
+
+                Spacer(minLength: 10)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(env.dynamicArtworkThemeEnabled ? AppTheme.accentRose : AppTheme.textTertiary)
+                        .frame(width: 6, height: 6)
+                    Text(env.dynamicArtworkThemeEnabled ? "动态封面取色开" : "动态取色已关")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                .padding(.bottom, 6)
+
+                Text("主题与图标")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary)
+                Text("\(env.appearanceMode.displayName) · \(currentIconChoice.title)")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 146, alignment: .leading)
+            .glassCard(cornerRadius: 22, tint: AppTheme.accentRose)
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    // MARK: - Middle Full-Width Sources Strip
+
+    private var sourcesSummaryStrip: some View {
+        VStack(spacing: 12) {
+            NavigationLink {
+                sourcesManagementDetailView
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(AppTheme.primaryGradient)
+                            .frame(width: 42, height: 42)
+                        Image(systemName: "puzzlepiece.extension.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text("音源与远端曲库")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            if let latency = fastestHealthyLatencyMs {
+                                GlassBadge(text: "\(latency)ms", tint: AppTheme.accentMint)
+                            }
+                        }
+
+                        HStack(spacing: 6) {
+                            sourceStatusDots
+                            Text(sourcesStripSubtitle)
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
                     Image(systemName: "chevron.right")
                         .font(.caption.bold())
                         .foregroundStyle(AppTheme.textTertiary)
                 }
-                .padding(14)
-                .glassCard(cornerRadius: 20)
             }
             .buttonStyle(.plain)
 
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await runAllHealthChecks() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isBatchHealthChecking {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "waveform.path.ecg")
+                        }
+                        Text(isBatchHealthChecking ? "测速中..." : "一键测速")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.accentPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(AppTheme.surfacePill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+                .disabled(isBatchHealthChecking || totalSourcesCount == 0)
+
+                Button {
+                    presentPluginFilePicker()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.badge.plus")
+                        Text("导入 .js")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(AppTheme.surfacePill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if !env.pluginManager.subscriptions.isEmpty {
+                    Button {
+                        guard !isRefreshingSubs else { return }
+                        Task { await refreshAllSubscriptions() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isRefreshingSubs {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                            Text("更新订阅")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRefreshingSubs)
+                }
+            }
+        }
+        .padding(15)
+        .glassCard(cornerRadius: 22, tint: AppTheme.accentPrimary)
+    }
+
+    private var sourcesStripSubtitle: String {
+        let remoteCount = env.remoteLibraryManager.sources.count
+        if totalSourcesCount == 0 {
+            return "暂未配置插件或远端源，点击进入导入"
+        }
+        var parts: [String] = []
+        parts.append("插件 \(enabledPluginsCount)/\(env.pluginManager.installedPlugins.count) 已启用")
+        if remoteCount > 0 {
+            parts.append("远端 \(remoteCount) 个")
+        }
+        if !env.pluginManager.subscriptions.isEmpty {
+            parts.append("订阅 \(env.pluginManager.subscriptions.count)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var sourceStatusDots: some View {
+        let ids: [String] = Array(
+            (env.pluginManager.installedPlugins.map(\.pluginId) + env.remoteLibraryManager.sources.map(\.sourceId))
+                .prefix(4)
+        )
+        if !ids.isEmpty {
+            HStack(spacing: 3) {
+                ForEach(ids, id: \.self) { id in
+                    let dotColor: Color = {
+                        if let health = healthById[id] {
+                            return health.isHealthy ? AppTheme.accentMint : AppTheme.accentRose
+                        }
+                        return AppTheme.accentPrimary.opacity(0.65)
+                    }()
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                }
+            }
+        }
+    }
+
+    // MARK: - Dedicated Sources Detail Page
+
+    private var sourcesManagementDetailView: some View {
+        ZStack {
+            PastelMeshBackground(
+                artworkURL: env.playerService.currentTrack?.artworkURL,
+                artworkOpacity: 0.14
+            )
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    Toggle(
+                        isOn: Binding(
+                            get: { env.playerService.preferExternalResolvers },
+                            set: { newValue in
+                                env.playerService.preferExternalResolvers = newValue
+                                env.downloadManager.preferExternalResolvers = newValue
+                            }
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("优先使用独立解析源（LX / QT）")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("开启后优先走直链解析脚本，失败自动回退原目录源")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    .tint(AppTheme.accentPrimary)
+                    .padding(14)
+                    .glassCard(cornerRadius: 20)
+
+                    if !env.pluginManager.subscriptions.isEmpty {
+                        subscriptionsSection
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        GlassSectionHeader(
+                            title: "目录 / 搜索插件",
+                            subtitle: "MusicFree 协议，提供搜歌、歌单与歌词",
+                            actionTitle: "导入",
+                            action: { presentPluginFilePicker() }
+                        )
+                        if catalogPlugins.isEmpty {
+                            emptyGlassHint("暂未导入目录插件，点击右上角 + 通过 URL 订阅、本地 .js 或文件夹导入")
+                        } else {
+                            VStack(spacing: 10) {
+                                ForEach(catalogPlugins, id: \.pluginId) { plugin in
+                                    pluginCard(plugin, resolverIndex: nil, resolverTotal: 0)
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        GlassSectionHeader(
+                            title: "直链解析源",
+                            subtitle: "LX Music / QT 协议，按顺序优先尝试高音质解析"
+                        )
+                        if resolverPlugins.isEmpty {
+                            emptyGlassHint("暂未导入直链解析源，导入 .js 脚本后即可自动接管无损与 Hi-Res 解析")
+                        } else {
+                            VStack(spacing: 10) {
+                                ForEach(Array(resolverPlugins.enumerated()), id: \.element.pluginId) { idx, plugin in
+                                    pluginCard(plugin, resolverIndex: idx, resolverTotal: resolverPlugins.count)
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        GlassSectionHeader(
+                            title: "远端曲库",
+                            subtitle: "WebDAV（NAS/网盘）与 OpenSubsonic（Navidrome/Jellyfin）",
+                            actionTitle: "添加",
+                            action: { showAddRemoteSource = true }
+                        )
+                        if env.remoteLibraryManager.sources.isEmpty {
+                            Button {
+                                showAddRemoteSource = true
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "plus.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(AppTheme.mintGradient)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("添加 WebDAV / OpenSubsonic 曲库")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                        Text("密码仅加密存储于系统 Keychain")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(AppTheme.textTertiary)
+                                }
+                                .padding(14)
+                                .glassCard(cornerRadius: 20)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            VStack(spacing: 10) {
+                                ForEach(env.remoteLibraryManager.sources, id: \.sourceId) { source in
+                                    remoteSourceCard(source)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                importFeedbackBanner
+            }
+        }
+        .navigationTitle("音源与远端曲库")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                importSourceToolbarMenu
+            }
+        }
+    }
+
+    // MARK: - Drawer 1: Playback & Device Interaction
+
+    private var playbackInteractionDrawerContent: some View {
+        VStack(spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("切歌淡入淡出")
@@ -574,10 +951,10 @@ struct SourcesView: View {
                     Text("5s").tag(5.0 as TimeInterval)
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 196)
+                .frame(maxWidth: 188)
             }
-            .padding(14)
-            .glassCard(cornerRadius: 20)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
 
             Toggle(
                 isOn: Binding(
@@ -595,8 +972,8 @@ struct SourcesView: View {
                 }
             }
             .tint(AppTheme.accentPrimary)
-            .padding(14)
-            .glassCard(cornerRadius: 20)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
 
             Toggle(
                 isOn: Binding(
@@ -608,14 +985,14 @@ struct SourcesView: View {
                     Text("实时音频频谱可视化")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppTheme.textPrimary)
-                    Text("基于 Accelerate FFT 实时驱动播放页与驾驶模式频谱条（退后台自动休眠）")
+                    Text("基于 Accelerate FFT 驱动播放页与驾驶模式频谱条（退后台自动休眠）")
                         .font(.caption)
                         .foregroundStyle(AppTheme.textSecondary)
                 }
             }
             .tint(AppTheme.accentPrimary)
-            .padding(14)
-            .glassCard(cornerRadius: 20)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
 
             Toggle(
                 isOn: Binding(
@@ -633,8 +1010,8 @@ struct SourcesView: View {
                 }
             }
             .tint(AppTheme.accentPrimary)
-            .padding(14)
-            .glassCard(cornerRadius: 20)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
 
             Toggle(
                 isOn: Binding(
@@ -652,137 +1029,137 @@ struct SourcesView: View {
                 }
             }
             .tint(AppTheme.accentPrimary)
-            .padding(14)
-            .glassCard(cornerRadius: 20)
 
-            VStack(spacing: 12) {
-                Toggle(
-                    isOn: Binding(
-                        get: { env.audioRoutePolicy.pauseOnHeadphonesDisconnect },
-                        set: { enabled in
-                            var next = env.audioRoutePolicy
-                            next.pauseOnHeadphonesDisconnect = enabled
-                            env.audioRoutePolicy = next
-                        }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("耳机/蓝牙断开时自动暂停")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text("拔出有线耳机或断开蓝牙音频时避免外放")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.audioRoutePolicy.pauseOnHeadphonesDisconnect },
+                    set: { enabled in
+                        var next = env.audioRoutePolicy
+                        next.pauseOnHeadphonesDisconnect = enabled
+                        env.audioRoutePolicy = next
                     }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("耳机/蓝牙断开时自动暂停")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("拔出有线耳机或断开蓝牙音频时避免外放")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
                 }
-                .tint(AppTheme.accentPrimary)
-
-                Divider().opacity(0.35)
-
-                Toggle(
-                    isOn: Binding(
-                        get: { env.audioRoutePolicy.resumeOnHeadphonesConnect },
-                        set: { enabled in
-                            var next = env.audioRoutePolicy
-                            next.resumeOnHeadphonesConnect = enabled
-                            env.audioRoutePolicy = next
-                        }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("连接耳机/蓝牙时自动续播")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text("仅在已有暂停曲目且接入蓝牙/有线耳机或车载音频时自动恢复播放")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
-                    }
-                }
-                .tint(AppTheme.accentPrimary)
             }
-            .padding(14)
-            .glassCard(cornerRadius: 20)
+            .tint(AppTheme.accentPrimary)
 
-            VStack(spacing: 12) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text("蜂窝网络音质上限")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.textPrimary)
-                            GlassBadge(
-                                text: !env.networkMonitor.isConnected ? "离线" : (env.networkMonitor.isCellular ? "蜂窝" : "Wi-Fi"),
-                                tint: env.networkMonitor.isCellular ? .orange : AppTheme.accentMint
-                            )
-                        }
-                        Text("使用移动数据时自动限档，离线与本地文件不受影响")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.audioRoutePolicy.resumeOnHeadphonesConnect },
+                    set: { enabled in
+                        var next = env.audioRoutePolicy
+                        next.resumeOnHeadphonesConnect = enabled
+                        env.audioRoutePolicy = next
                     }
-                    Spacer()
-                    Menu {
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("连接耳机/蓝牙时自动续播")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("仅在已有暂停曲目且接入蓝牙/有线耳机或车载音频时自动恢复播放")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+        }
+    }
+
+    // MARK: - Drawer 2: Network, Backup & System
+
+    private var networkBackupSystemDrawerContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("蜂窝网络音质上限")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        GlassBadge(
+                            text: !env.networkMonitor.isConnected ? "离线" : (env.networkMonitor.isCellular ? "蜂窝" : "Wi-Fi"),
+                            tint: env.networkMonitor.isCellular ? .orange : AppTheme.accentMint
+                        )
+                    }
+                    Text("使用移动数据时自动限档，离线与本地文件不受影响")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                Spacer()
+                Menu {
+                    Button {
+                        var next = env.dataSaverSettings
+                        next.cellularQualityCap = nil
+                        env.dataSaverSettings = next
+                    } label: {
+                        if env.dataSaverSettings.cellularQualityCap == nil {
+                            Label("不限制", systemImage: "checkmark")
+                        } else {
+                            Text("不限制")
+                        }
+                    }
+                    ForEach([AudioQuality.flac, .q320k, .q128k], id: \.self) { cap in
                         Button {
                             var next = env.dataSaverSettings
-                            next.cellularQualityCap = nil
+                            next.cellularQualityCap = cap
                             env.dataSaverSettings = next
                         } label: {
-                            if env.dataSaverSettings.cellularQualityCap == nil {
-                                Label("不限制", systemImage: "checkmark")
+                            if env.dataSaverSettings.cellularQualityCap == cap {
+                                Label(cap.displayName, systemImage: "checkmark")
                             } else {
-                                Text("不限制")
+                                Text(cap.displayName)
                             }
                         }
-                        ForEach([AudioQuality.flac, .q320k, .q128k], id: \.self) { cap in
-                            Button {
-                                var next = env.dataSaverSettings
-                                next.cellularQualityCap = cap
-                                env.dataSaverSettings = next
-                            } label: {
-                                if env.dataSaverSettings.cellularQualityCap == cap {
-                                    Label(cap.displayName, systemImage: "checkmark")
-                                } else {
-                                    Text(cap.displayName)
-                                }
-                            }
-                        }
-                    } label: {
-                        Text(env.dataSaverSettings.cellularQualityCap?.displayName ?? "不限制")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.accentPrimary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(AppTheme.surfacePill, in: Capsule())
-                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                     }
+                } label: {
+                    Text(env.dataSaverSettings.cellularQualityCap?.displayName ?? "不限制")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.surfacePill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                 }
-
-                Divider().overlay(AppTheme.surfaceSubtle)
-
-                Toggle(
-                    isOn: Binding(
-                        get: { env.dataSaverSettings.wifiOnlyDownloads },
-                        set: { newVal in
-                            var next = env.dataSaverSettings
-                            next.wifiOnlyDownloads = newVal
-                            env.dataSaverSettings = next
-                        }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("仅在 Wi-Fi 下离线下载")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text("切换蜂窝网络时自动暂停下载，连接 Wi-Fi 后自动恢复")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
-                    }
-                }
-                .tint(AppTheme.accentPrimary)
             }
-            .padding(14)
-            .glassCard(cornerRadius: 20)
 
-            VStack(spacing: 12) {
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.dataSaverSettings.wifiOnlyDownloads },
+                    set: { newVal in
+                        var next = env.dataSaverSettings
+                        next.wifiOnlyDownloads = newVal
+                        env.dataSaverSettings = next
+                    }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("仅在 Wi-Fi 下离线下载")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("切换蜂窝网络时自动暂停下载，连接 Wi-Fi 后自动恢复")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            VStack(spacing: 10) {
                 Toggle(
                     isOn: Binding(
                         get: { env.spotlightIndexer.isEnabled },
@@ -806,7 +1183,6 @@ struct SourcesView: View {
                 .tint(AppTheme.accentPrimary)
 
                 if env.spotlightIndexer.isEnabled {
-                    Divider().overlay(AppTheme.surfaceSubtle)
                     HStack {
                         Text(
                             !env.spotlightIndexer.isIndexingAvailable
@@ -850,10 +1226,215 @@ struct SourcesView: View {
                     }
                 }
             }
-            .padding(14)
-            .glassCard(cornerRadius: 20)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本地 JSON 备份与恢复")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("仅包含收藏、歌单、订阅链接及远端配置，绝不导出密码或 API Key")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        prepareBackupExport()
+                    } label: {
+                        Label("生成备份", systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        DocumentPickerPresenter.shared.present(mode: .backupJSON) { urls in
+                            if let url = urls.first {
+                                handleBackupImport(url: url)
+                            }
+                        }
+                    } label: {
+                        Label("导入 JSON", systemImage: "square.and.arrow.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let exportedBackupURL {
+                    ShareLink(item: exportedBackupURL) {
+                        Label("分享 / 保存备份文件（\(exportedBackupURL.lastPathComponent)）", systemImage: "doc.badge.arrow.up")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentInkForeground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.accentInk, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            webDAVCloudSyncRow
         }
     }
+
+    // MARK: - Appearance & App Icon Sheet
+
+    private var appearanceAndIconSheet: some View {
+        NavigationStack {
+            ZStack {
+                PastelMeshBackground(
+                    artworkURL: env.playerService.currentTrack?.artworkURL,
+                    artworkOpacity: 0.14
+                )
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("界面主题")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Text("雾白玻璃 / 暗夜极光 / 跟随系统")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+                            Picker(
+                                "主题",
+                                selection: Binding(
+                                    get: { env.appearanceMode },
+                                    set: { env.appearanceMode = $0 }
+                                )
+                            ) {
+                                ForEach(AppAppearanceMode.allCases) { mode in
+                                    Text(mode.displayName).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        .padding(14)
+                        .glassCard(cornerRadius: 20)
+
+                        Toggle(
+                            isOn: Binding(
+                                get: { env.dynamicArtworkThemeEnabled },
+                                set: { env.dynamicArtworkThemeEnabled = $0 }
+                            )
+                        ) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("动态封面取色主题")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Text("实时提取当前封面主辅色调驱动播放页光晕与频谱渐变")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+                        }
+                        .tint(AppTheme.accentPrimary)
+                        .padding(14)
+                        .glassCard(cornerRadius: 20)
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("桌面图标（Liquid Glass）")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Text("切换主屏幕应用图标风格")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: 64), spacing: 12)],
+                                spacing: 14
+                            ) {
+                                ForEach(Self.alternateIcons) { choice in
+                                    let selected = activeAppIconName == choice.iconName
+                                    Button {
+                                        applyAlternateIcon(choice.iconName)
+                                    } label: {
+                                        VStack(spacing: 6) {
+                                            ZStack {
+                                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                                    .fill(
+                                                        LinearGradient(
+                                                            colors: choice.colors,
+                                                            startPoint: .topLeading,
+                                                            endPoint: .bottomTrailing
+                                                        )
+                                                    )
+                                                    .frame(width: 56, height: 56)
+                                                    .overlay(
+                                                        Circle()
+                                                            .fill(.white.opacity(0.18))
+                                                            .frame(width: 36, height: 36)
+                                                    )
+                                                    .overlay(
+                                                        Image(systemName: "music.note")
+                                                            .font(.system(size: 21, weight: .bold))
+                                                            .foregroundStyle(.white)
+                                                    )
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                                            .strokeBorder(
+                                                                selected ? AppTheme.accentPrimary : Color.white.opacity(0.35),
+                                                                lineWidth: selected ? 2.5 : 1
+                                                            )
+                                                    )
+                                                if selected {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .font(.caption)
+                                                        .foregroundStyle(.white, AppTheme.accentPrimary)
+                                                        .offset(x: 22, y: -22)
+                                                }
+                                            }
+                                            Text(choice.title)
+                                                .font(.caption2.weight(selected ? .semibold : .regular))
+                                                .foregroundStyle(selected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .glassCard(cornerRadius: 20)
+                    }
+                    .padding(18)
+                }
+            }
+            .navigationTitle("主题与图标")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") {
+                        showAppearanceSheet = false
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+
+    // MARK: - Plugin, Remote Source & Subscription Cards
 
     private func pluginCard(
         _ plugin: InstalledPluginRecord,
@@ -1128,71 +1709,7 @@ struct SourcesView: View {
         }
     }
 
-    private var backupAndRestoreSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            GlassSectionHeader(
-                title: "数据备份与恢复",
-                subtitle: "仅包含收藏、歌单、订阅链接及远端配置，绝不导出密码或 API Key"
-            )
-            VStack(spacing: 10) {
-                HStack(spacing: 12) {
-                    Button {
-                        prepareBackupExport()
-                    } label: {
-                        Label("生成备份", systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        DocumentPickerPresenter.shared.present(mode: .backupJSON) { urls in
-                            if let url = urls.first {
-                                handleBackupImport(url: url)
-                            }
-                        }
-                    } label: {
-                        Label("导入 JSON", systemImage: "square.and.arrow.down")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.accentPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if let exportedBackupURL {
-                    ShareLink(item: exportedBackupURL) {
-                        Label("分享 / 保存备份文件（\(exportedBackupURL.lastPathComponent)）", systemImage: "doc.badge.arrow.up")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.accentInkForeground)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(AppTheme.accentInk, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Divider().overlay(AppTheme.surfaceSubtle)
-
-                webDAVCloudSyncRow
-            }
-            .padding(14)
-            .glassCard(cornerRadius: 20)
-        }
-    }
+    // MARK: - WebDAV Cloud Sync
 
     private var activeWebDAVSource: RemoteSourceRecord? {
         let sources = env.remoteLibraryManager.webDAVSources
@@ -1254,7 +1771,7 @@ struct SourcesView: View {
             }
 
             if let active = activeWebDAVSource {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Button {
                         Task { await runWebDAVBackupUpload(source: active) }
                     } label: {
@@ -1300,10 +1817,49 @@ struct SourcesView: View {
                     .disabled(isSyncingWebDAV)
                 }
             } else {
-                Text("在上方「远端曲库」添加任意 WebDAV 源后即可启用云端同步。")
+                Text("在上方「音源与远端曲库」添加任意 WebDAV 源后即可启用云端同步。")
                     .font(.caption)
                     .foregroundStyle(AppTheme.textTertiary)
             }
+        }
+    }
+
+    // MARK: - Actions & Helpers
+
+    private func runAllHealthChecks() async {
+        guard !isBatchHealthChecking else { return }
+        let pluginIds = env.pluginManager.installedPlugins.map(\.pluginId)
+        let remoteIds = env.remoteLibraryManager.sources.map(\.sourceId)
+        guard !pluginIds.isEmpty || !remoteIds.isEmpty else { return }
+
+        isBatchHealthChecking = true
+        defer { isBatchHealthChecking = false }
+
+        var healthyCount = 0
+        var totalCount = 0
+
+        for pluginId in pluginIds {
+            checkingHealthIds.insert(pluginId)
+            let res = await env.pluginManager.checkHealth(pluginId: pluginId)
+            healthById[pluginId] = res
+            checkingHealthIds.remove(pluginId)
+            totalCount += 1
+            if res.isHealthy { healthyCount += 1 }
+        }
+
+        for sourceId in remoteIds {
+            checkingHealthIds.insert(sourceId)
+            let res = await env.remoteLibraryManager.checkHealth(sourceId: sourceId)
+            healthById[sourceId] = res
+            checkingHealthIds.remove(sourceId)
+            totalCount += 1
+            if res.isHealthy { healthyCount += 1 }
+        }
+
+        if let best = fastestHealthyLatencyMs {
+            importFeedback = "测速完成：\(healthyCount)/\(totalCount) 可用，最快延迟 \(best) ms"
+        } else {
+            importFeedback = "测速完成：\(healthyCount)/\(totalCount) 可用"
         }
     }
 
@@ -1406,7 +1962,7 @@ struct SourcesView: View {
                 msg += "。请在远端源卡片长按补充 Keychain 密码。"
             }
             if summary.subscriptionsAdded > 0 {
-                msg += " 可点击上方「全部更新」同步订阅插件。"
+                msg += " 可点击上方「更新订阅」同步订阅插件。"
             }
             if !summary.pluginSourceURLs.isEmpty {
                 msg += " 备份另含 \(summary.pluginSourceURLs.count) 个独立插件链接，可通过右上角「从 URL 导入」恢复。"
@@ -1487,7 +2043,7 @@ struct SourcesView: View {
 
             var msg = "已从「\(preview.sourceName)」合并恢复：收藏 +\(summary.favoritesAdded)、歌单 +\(summary.playlistsAdded)、订阅 +\(summary.subscriptionsAdded)、远端源 +\(summary.remoteSourcesAdded)。"
             if summary.remoteSourcesAdded > 0 {
-                msg += " 新增远端源请在上方长按补充 Keychain 密码。"
+                msg += " 新增远端源请在「音源与远端曲库」中长按补充 Keychain 密码。"
             }
             importFeedback = msg
         } catch {
@@ -1656,5 +2212,154 @@ struct SourcesView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Bento Supporting Views
+
+private struct BentoEQCurvePreview: View {
+    let gainsDB: [Double]
+    let isActive: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            let points = normalizedPoints(in: geo.size)
+            ZStack {
+                // Zero dB baseline
+                Path { path in
+                    let midY = geo.size.height * 0.5
+                    path.move(to: CGPoint(x: 0, y: midY))
+                    path.addLine(to: CGPoint(x: geo.size.width, y: midY))
+                }
+                .stroke(AppTheme.surfaceSubtle, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                if points.count >= 2 {
+                    // Soft area fill under curve
+                    Path { path in
+                        path.move(to: CGPoint(x: points[0].x, y: geo.size.height))
+                        path.addLine(to: points[0])
+                        for idx in 1..<points.count {
+                            let prev = points[idx - 1]
+                            let cur = points[idx]
+                            let midX = (prev.x + cur.x) * 0.5
+                            path.addCurve(
+                                to: cur,
+                                control1: CGPoint(x: midX, y: prev.y),
+                                control2: CGPoint(x: midX, y: cur.y)
+                            )
+                        }
+                        if let last = points.last {
+                            path.addLine(to: CGPoint(x: last.x, y: geo.size.height))
+                        }
+                        path.closeSubpath()
+                    }
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                (isActive ? AppTheme.accentPrimary : AppTheme.textTertiary).opacity(0.26),
+                                (isActive ? AppTheme.accentSecondary : AppTheme.textTertiary).opacity(0.02)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                    // Smooth curve stroke
+                    Path { path in
+                        path.move(to: points[0])
+                        for idx in 1..<points.count {
+                            let prev = points[idx - 1]
+                            let cur = points[idx]
+                            let midX = (prev.x + cur.x) * 0.5
+                            path.addCurve(
+                                to: cur,
+                                control1: CGPoint(x: midX, y: prev.y),
+                                control2: CGPoint(x: midX, y: cur.y)
+                            )
+                        }
+                    }
+                    .stroke(
+                        isActive ? AnyShapeStyle(AppTheme.primaryGradient) : AnyShapeStyle(AppTheme.textTertiary.opacity(0.55)),
+                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                    )
+                }
+            }
+        }
+    }
+
+    private func normalizedPoints(in size: CGSize) -> [CGPoint] {
+        let values = gainsDB.isEmpty ? [0, 0, 0, 0, 0] : gainsDB
+        let count = max(2, values.count)
+        let stepX = size.width / CGFloat(count - 1)
+        let padY: CGFloat = 4
+        let usableH = max(1, size.height - padY * 2)
+        return values.enumerated().map { idx, db in
+            let clamped = min(12.0, max(-12.0, db))
+            let ratio = (clamped + 12.0) / 24.0
+            let y = padY + usableH * CGFloat(1.0 - ratio)
+            return CGPoint(x: CGFloat(idx) * stepX, y: y)
+        }
+    }
+}
+
+private struct CollapsibleBentoDrawer<Content: View>: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+    @Binding var isExpanded: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(tint.opacity(0.15))
+                            .frame(width: 36, height: 36)
+                        Image(systemName: systemImage)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tint)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 6)
+
+                    Image(systemName: "chevron.down")
+                        .font(.caption.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                        .frame(width: 28, height: 28)
+                        .background(AppTheme.surfaceSubtle, in: Circle())
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                Divider()
+                    .overlay(AppTheme.surfaceSubtle)
+                    .padding(.vertical, 14)
+
+                content()
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(15)
+        .glassCard(cornerRadius: 22, tint: isExpanded ? tint : .clear)
     }
 }
