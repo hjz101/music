@@ -200,7 +200,10 @@ struct DownloadManagerTests {
 
         let tracks = (1...4).map { Track(id: "c\($0)", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "C\($0)", artist: "A") }
         for t in tracks { manager.enqueue(track: t, preferredQuality: .q320k) }
-        try await Task.sleep(nanoseconds: 350_000_000)
+        let deadline = Date().addingTimeInterval(5)
+        while !tracks.allSatisfy({ manager.isDownloaded($0) }) && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
 
         #expect(transportCounter.peakConcurrency <= 2)
         #expect(tracks.allSatisfy { manager.isDownloaded($0) })
