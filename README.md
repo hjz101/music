@@ -37,6 +37,38 @@ APP_GROUP_IDENTIFIER = group.com.yourname.music
 swift test --package-path ios/Packages/MusicCore
 ```
 
+> **本机若报 `sandbox-exec: sandbox_apply: Operation not permitted`**：说明执行环境禁用了 `sandbox-exec`，需改为
+> `swift test --package-path ios/Packages/MusicCore --disable-sandbox`。
+
+### 2.1 本地构建（模拟器）
+
+```bash
+xcodebuild -project ios/MusicApp.xcodeproj \
+  -scheme MusicApp \
+  -configuration Debug \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro Max' \
+  -derivedDataPath /tmp/music-dd \
+  -IDEPackageSupportDisableManifestSandbox=1 \
+  OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox' \
+  build
+```
+
+上面两个沙箱参数在**禁用 `sandbox-exec` 的环境下是必需的**，否则会分别导致：
+
+| 现象 | 原因 | 参数 |
+| :--- | :--- | :--- |
+| `Could not resolve package dependencies` | SwiftPM 解析依赖需沙箱 | `-IDEPackageSupportDisableManifestSandbox=1` |
+| 所有 `@Observable`/`@Model` 报 `swift-plugin-server produced malformed response` | 宏展开插件进程启动失败 | `OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox'` |
+
+第二种报错会指向业务代码行，但**代码本身没有错**，加参数即可通过。若环境正常（`sandbox-exec` 可用），这两个参数可省略。
+
+安装并启动到模拟器：
+
+```bash
+xcrun simctl install booted /tmp/music-dd/Build/Products/Debug-iphonesimulator/MusicApp.app
+xcrun simctl launch booted com.hjz101.music
+```
+
 ### 3. 打包未签名 `.ipa`（适用于 AltStore / SideStore / Sideloadly）
 
 ```bash
@@ -46,6 +78,8 @@ xcodebuild -project ios/MusicApp.xcodeproj \
   -destination 'generic/platform=iOS' \
   -archivePath build/MusicApp.xcarchive \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+  -IDEPackageSupportDisableManifestSandbox=1 \
+  OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox' \
   archive
 
 rm -rf build/Payload build/MusicApp.ipa
@@ -53,6 +87,8 @@ mkdir -p build/Payload
 cp -R build/MusicApp.xcarchive/Products/Applications/MusicApp.app build/Payload/
 (cd build && zip -r -9 MusicApp.ipa Payload)
 ```
+
+> 归档同样受 `sandbox-exec` 限制影响，因此上面也带了那两个参数。
 
 ## 自动构建（GitHub Actions）
 

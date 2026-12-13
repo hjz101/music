@@ -15,6 +15,7 @@
 # Xcode & SwiftPM
 ios/Config/LocalSigning.xcconfig
 ios/build/
+/build/
 *.ipa
 *.xcarchive
 *.xcuserstate
