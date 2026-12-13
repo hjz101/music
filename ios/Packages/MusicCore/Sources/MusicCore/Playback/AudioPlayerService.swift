@@ -444,6 +444,7 @@ public final class AudioPlayerService {
 
     public func play(tracks: [Track], startIndex: Int = 0) {
         guard !tracks.isEmpty else { return }
+        finishCurrentTrackBeforeQueueMutation()
         invalidatePreload()
         let safeIndex = max(0, min(startIndex, tracks.count - 1))
         queue = tracks
@@ -519,21 +520,24 @@ public final class AudioPlayerService {
 
     public func removeFromQueue(at index: Int) {
         guard queue.indices.contains(index) else { return }
+        let removedCurrent = currentIndex == index
+        if removedCurrent {
+            finishCurrentTrackBeforeQueueMutation()
+        }
         queue.remove(at: index)
         if queueEntryIds.indices.contains(index) {
             queueEntryIds.remove(at: index)
         }
         if queue.isEmpty {
             clearQueue()
+        } else if removedCurrent {
+            let nextIdx = min(index, queue.count - 1)
+            invalidatePreload()
+            loadAndPlay(index: nextIdx, seekTo: 0)
             return
         } else if let cur = currentIndex {
             if index < cur {
                 currentIndex = cur - 1
-            } else if index == cur {
-                let nextIdx = min(cur, queue.count - 1)
-                invalidatePreload()
-                loadAndPlay(index: nextIdx, seekTo: 0)
-                return
             }
         }
         invalidatePreload()
@@ -1553,6 +1557,13 @@ public final class AudioPlayerService {
         let seconds = pendingListenSeconds
         pendingListenSeconds = 0
         onListenSecondsAccumulated?(track, seconds)
+    }
+
+    private func finishCurrentTrackBeforeQueueMutation() {
+        guard currentTrack != nil else { return }
+        checkpointLongAudioProgress(forceFlush: true)
+        flushPendingListenSeconds()
+        currentIndex = nil
     }
 
     private func persistSnapshot() {

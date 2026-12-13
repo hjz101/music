@@ -45,6 +45,40 @@ private func makeTrack(_ id: String) -> Track {
 
 @Suite("AudioPlayerService")
 struct AudioPlayerServiceTests {
+    @Test(arguments: [false, true]) @MainActor
+    func changingQueueSavesProgressForOutgoingTrack(removeCurrent: Bool) {
+        let backend = MockAudioPlayerBackend()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LongAudioBookmarkStore(directory: directory, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        var listened: [String: TimeInterval] = [:]
+        let service = AudioPlayerService(
+            backend: backend, originProviderLookup: { _ in nil }, resolversProvider: { [] },
+            localMediaLookup: { track, quality in
+                ResolvedMediaSource(url: URL(fileURLWithPath: "/tmp/\(track.id).mp3"), quality: quality,
+                                    isLocalFile: true, resolverId: "local")
+            },
+            onListenSecondsAccumulated: { track, seconds in listened[track.id, default: 0] += seconds }
+        )
+        service.longAudioBookmarkStore = store
+        let a = Track(id: "A", sourceId: "local", sourceKind: .local, title: "A", artist: "", duration: 3600)
+        let b = Track(id: "B", sourceId: "local", sourceKind: .local, title: "B", artist: "", duration: 3600)
+        store.recordProgress(500, duration: 3600, for: b, forceFlush: true)
+        service.play(tracks: removeCurrent ? [a, b] : [a])
+        backend.onTimeUpdate?(120)
+        backend.onTimeUpdate?(123)
+        if removeCurrent {
+            service.removeFromQueue(at: 0)
+        } else {
+            service.play(tracks: [b])
+        }
+
+        #expect(listened == ["A": 3])
+        #expect(store.savedResumePosition(for: a) == 123)
+        #expect(service.currentTrack?.id == "B")
+        #expect(service.currentTime == 500)
+    }
+
     @Test @MainActor func playTracksResolvesForwardsHeadersAndStartsPlayback() async throws {
         let backend = MockAudioPlayerBackend()
         let resolver = DelayedResolver(resolverId: "lx-1") { track, q in
