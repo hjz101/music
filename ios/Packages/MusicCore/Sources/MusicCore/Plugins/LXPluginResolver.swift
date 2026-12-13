@@ -57,10 +57,13 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
 
         var supported: [PlatformCode: [AudioQuality]] = [:]
         var declaredKeys: [PlatformCode: String] = [:]
+        let ignoredPseudoKeys: Set<String> = ["git", "local", "temp", "default", "all"]
         if let data = initedJson.data(using: .utf8),
            let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let sources = dict["sources"] as? [String: Any] {
             for (platformKey, value) in sources {
+                let trimmedKey = platformKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ignoredPseudoKeys.contains(trimmedKey) { continue }
                 guard let info = value as? [String: Any] else { continue }
                 let actions = info["actions"] as? [String] ?? ["musicUrl"]
                 guard actions.contains("musicUrl") else { continue }

@@ -722,14 +722,22 @@ struct PlatformPortalView: View {
     // MARK: - Empty Catalog Fallback
 
     private var emptyCatalogCapabilityView: some View {
-        VStack(spacing: 16) {
+        let isCustomPlatform: Bool = {
+            if case .custom = platform { return true }
+            return false
+        }()
+        return VStack(spacing: 16) {
             Image(systemName: "waveform.badge.magnifyingglass")
                 .font(.system(size: 46))
                 .foregroundStyle(AppTheme.primaryGradient)
             Text("暂未获取到 \(title) 目录数据")
                 .font(.headline)
                 .foregroundStyle(AppTheme.textPrimary)
-            Text("\(title) 官方公开接口当前受限或网络不可达，且尚未安装支持 \(title) 目录查询的 CR3 / MusicFree 插件。导入对应目录插件后将自动回退展示。")
+            Text(
+                isCustomPlatform
+                    ? "该自定义平台暂无内置官方目录接口，需安装支持「\(title)」目录查询的 CR3 / MusicFree 插件后才能浏览榜单与歌单。"
+                    : "\(title) 官方公开接口当前受限或网络不可达，且尚未安装支持 \(title) 目录查询的 CR3 / MusicFree 插件。导入对应目录插件后将自动回退展示。"
+            )
                 .font(.footnote)
                 .foregroundStyle(AppTheme.textSecondary)
                 .multilineTextAlignment(.center)

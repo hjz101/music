@@ -175,6 +175,12 @@ struct SourcesHubView: View {
 
         return allPlatforms.compactMap { platform in
             guard let contributors = buckets[platform], !contributors.isEmpty else { return nil }
+            let hasCatalog = hasSearchByPlatform[platform] ?? false
+            // Hide non-standard custom keys (e.g. LX pseudo-sources like "git", "local", "temp")
+            // unless an actual catalog plugin (CR3 / MusicFree) provides directory data for them.
+            if case .custom = platform, !hasCatalog {
+                return nil
+            }
             let enabledContributors = contributors.filter(\.isEnabled)
             let qualityPool = (enabledContributors.isEmpty ? contributors : enabledContributors).compactMap(\.maxQuality)
             let bestQ = qualityPool.max()
@@ -182,7 +188,7 @@ struct SourcesHubView: View {
                 platform: platform,
                 displayName: spacedPlatformTitle(for: platform, fallback: namesByPlatform[platform] ?? platform.displayName),
                 maxQuality: bestQ,
-                hasCatalogSearch: hasSearchByPlatform[platform] ?? false,
+                hasCatalogSearch: hasCatalog,
                 hasExternalResolver: hasResolverByPlatform[platform] ?? false,
                 isAnyCatalogActive: hasActiveSearchByPlatform[platform] ?? false,
                 contributors: contributors
@@ -723,7 +729,18 @@ struct SourcesHubView: View {
             break
         }
 
-        let sortedPlatforms = qualityMap.keys.sorted { lhs, rhs in
+        let visiblePlatforms: [PlatformCode] = {
+            let keys = Array(qualityMap.keys)
+            if plugin.protocolKind == .lxMusic || plugin.protocolKind == .qtPlugin {
+                let standardOnly = keys.filter {
+                    if case .custom = $0 { return false }
+                    return true
+                }
+                if !standardOnly.isEmpty { return standardOnly }
+            }
+            return keys
+        }()
+        let sortedPlatforms = visiblePlatforms.sorted { lhs, rhs in
             let lIdx = standardOrder.firstIndex(of: lhs) ?? 999
             let rIdx = standardOrder.firstIndex(of: rhs) ?? 999
             if lIdx != rIdx { return lIdx < rIdx }
