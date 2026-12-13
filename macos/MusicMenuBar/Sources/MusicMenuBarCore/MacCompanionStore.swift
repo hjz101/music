@@ -119,7 +119,7 @@ public final class MacCompanionStore {
         let lrcCache = LyricCacheStore(directory: lyricCacheDir)
 
         let providerLookup: @MainActor (String) -> (any MusicSourceProvider)? = { sourceId in
-            plugManager.catalogProvider(forPluginId: sourceId) ?? remoteManager.provider(forSourceId: sourceId)
+            plugManager.playbackProvider(forSourceId: sourceId) ?? remoteManager.provider(forSourceId: sourceId)
         }
 
         self.libraryStore = libStore

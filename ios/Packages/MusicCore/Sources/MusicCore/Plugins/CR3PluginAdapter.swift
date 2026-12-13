@@ -106,11 +106,9 @@ public final class CR3PluginAdapter: MediaURLResolver, @unchecked Sendable {
                 )
                 descriptors.append(descriptor)
 
-                if caps.contains(.resolveMedia) {
+                if caps.contains(.resolveMedia), platformToProviderId[normalizedPlatform] == nil {
                     supportedByPlatform[normalizedPlatform] = qualities
-                    if platformToProviderId[normalizedPlatform] == nil {
-                        platformToProviderId[normalizedPlatform] = pid
-                    }
+                    platformToProviderId[normalizedPlatform] = pid
                 }
             }
         }
@@ -171,6 +169,29 @@ public final class CR3PluginAdapter: MediaURLResolver, @unchecked Sendable {
         guard let providerId = providerByPlatform[platform] else {
             throw PluginError.unsupportedCapability
         }
+        return try await resolveURL(providerId: providerId, track: track, quality: quality)
+    }
+
+    /// Capture the enabled routes for this playback request without mutating the shared JS runtime.
+    func resolver(for orderedProviders: [CR3ProviderDescriptor]) -> any MediaURLResolver {
+        let routes = Dictionary(orderedProviders.map { ($0.platformCode, $0) }, uniquingKeysWith: { first, _ in first })
+        return ActiveResolver(adapter: self, routes: routes)
+    }
+
+    private struct ActiveResolver: MediaURLResolver {
+        let adapter: CR3PluginAdapter
+        let routes: [PlatformCode: CR3ProviderDescriptor]
+        var resolverId: String { adapter.pluginId }
+        var displayName: String { adapter.displayName }
+        var supportedQualitiesByPlatform: [PlatformCode: [AudioQuality]] { routes.mapValues(\.qualities) }
+
+        func resolveURL(platform: PlatformCode, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+            guard let route = routes[platform] else { throw PluginError.unsupportedCapability }
+            return try await adapter.resolveURL(providerId: route.id, track: track, quality: quality)
+        }
+    }
+
+    private func resolveURL(providerId: String, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
         let ref = Self.buildTrackRef(
             track: track,
             defaultPluginId: cr3PluginId,

@@ -90,7 +90,7 @@ public actor OfficialCatalogService {
 
     private let httpClient: any HTTPBridgeClient
     private let cacheTTL: TimeInterval
-    private var snapshotCache: [String: PlatformPortalSnapshot] = [:]
+    private var snapshotCache: [String: (sources: [String], snapshot: PlatformPortalSnapshot)] = [:]
 
     public init(
         httpClient: any HTTPBridgeClient = URLSessionHTTPBridgeClient(),
@@ -116,11 +116,12 @@ public actor OfficialCatalogService {
         date: Date = Date(),
         forceRefresh: Bool = false
     ) async -> PlatformPortalSnapshot {
+        let sourceIds = pluginProviders.map(\.sourceId)
         if !forceRefresh,
            let cached = snapshotCache[platform.code],
-           !cached.isEmpty,
-           date.timeIntervalSince(cached.fetchedAt) < cacheTTL {
-            return cached
+           cached.sources == sourceIds,
+           date.timeIntervalSince(cached.snapshot.fetchedAt) < cacheTTL {
+            return cached.snapshot
         }
 
         async let topListsResult = fetchTopLists(platform: platform, pluginProviders: pluginProviders)
@@ -221,7 +222,7 @@ public actor OfficialCatalogService {
             fetchedAt: date
         )
         if !snapshot.isEmpty {
-            snapshotCache[platform.code] = snapshot
+            snapshotCache[platform.code] = (sourceIds, snapshot)
         }
         return snapshot
     }

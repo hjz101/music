@@ -42,6 +42,58 @@ private func makeInMemoryContainer() throws -> ModelContainer {
 
 @Suite("Storage & PluginManager")
 struct StorageAndPluginManagerTests {
+    @Test @MainActor func disabledCR3ProvidersStayOutOfDiscoveryAndExternalPlayback() async throws {
+        let container = try makeInMemoryContainer()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manager = PluginManager(modelContext: container.mainContext, pluginsDirectory: dir,
+                                    secretStore: InMemorySecretStore(), httpClient: MapHTTPClient([:]))
+        let code = """
+        exports.manifest = { manifestVersion: 3, id: 'demo.toggles', name: 'Toggles', version: '1.0.0',
+          contributes: { providers: [{id:'tx'}, {id:'qq'}, {id:'wy'}] } };
+        exports.activate = function(ctx) {
+          for (const id of ['tx', 'qq', 'wy']) {
+            const tracks = { async resolve() { return {ok:true, url:'https://cdn.test/' + id + '.mp3'}; } };
+            if (id !== 'wy') tracks.search = async function() { return {items:[]}; };
+            ctx.providers.register(id, {tracks});
+          }
+        };
+        """
+        let record = try await manager.importPlugin(code: code, sourceURL: nil)
+        let pluginId = record.pluginId
+        let sourceId = "\(pluginId)::tx"
+        let track = Track(id: "1", sourceId: "official::tx", sourceKind: .plugin, platformCode: .tx, title: "Song", artist: "")
+        func resolve() async -> String? {
+            let result = try? await PlaybackResolver().resolve(
+                track: track, preferredQuality: .q320k, resolvers: manager.enabledMediaResolvers(),
+                originProvider: manager.catalogProvider(forPluginId: track.sourceId)
+            )
+            return result?.url.lastPathComponent
+        }
+        #expect(await resolve() == "tx.mp3")
+        manager.moveCR3SubProvider(pluginId: pluginId, fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        #expect(await resolve() == "qq.mp3")
+        manager.setCR3SubProviderEnabled(pluginId: pluginId, providerId: "tx", isEnabled: false)
+        #expect(manager.catalogProviders(forPlatform: .tx, preferredSourceId: sourceId).map(\.sourceId) == ["\(pluginId)::qq"])
+        #expect(manager.catalogProvider(forPluginId: pluginId)?.sourceId == "\(pluginId)::qq")
+        #expect(await resolve() == "qq.mp3")
+        manager.setCR3SubProviderEnabled(pluginId: pluginId, providerId: "qq", isEnabled: false)
+        #expect(manager.catalogProvider(forPluginId: pluginId) == nil)
+        #expect(manager.catalogProvider(forPluginId: sourceId) == nil)
+        #expect(manager.activePlatforms() == [.wy])
+        #expect(await resolve() == nil)
+        let saved = Track(id: "1", sourceId: sourceId, sourceKind: .plugin, platformCode: .tx, title: "Song", artist: "")
+        let origin = try #require(manager.playbackProvider(forSourceId: sourceId))
+        let media = try await origin.resolveMedia(track: saved, quality: .q320k)
+        #expect(media.url.lastPathComponent == "tx.mp3")
+        let resolver = try #require(manager.enabledMediaResolvers().first)
+        await #expect(throws: PluginError.unsupportedCapability) {
+            try await resolver.resolveURL(platform: .tx, track: track, quality: .q320k)
+        }
+        manager.setCR3SubProviderEnabled(pluginId: pluginId, providerId: "tx", isEnabled: true)
+        #expect(await resolve() == "tx.mp3")
+    }
+
     @Test @MainActor func importsMusicFreeLXAndQTPluginsAndRejectsBrokenOrCR3Atomically() async throws {
         let container = try makeInMemoryContainer()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("plugins-\(UUID().uuidString)")
@@ -154,7 +206,7 @@ struct StorageAndPluginManagerTests {
         manager.setCR3SubProviderEnabled(pluginId: cr3Rec.pluginId, providerId: "wy", isEnabled: false)
         #expect(manager.enabledCatalogProviders().count == 2) // 1 MusicFree + 1 enabled CR3 (tx)
         // Direct lookup by sourceId still works for already-saved favorites/playlists
-        #expect(manager.catalogProvider(forPluginId: "\(cr3Rec.pluginId)::wy") != nil)
+        #expect(manager.playbackProvider(forSourceId: "\(cr3Rec.pluginId)::wy") != nil)
     }
 
     @Test @MainActor func importsSubscriptionJSONBatch() async throws {

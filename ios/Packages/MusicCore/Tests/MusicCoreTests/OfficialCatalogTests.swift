@@ -75,6 +75,20 @@ private struct MockFallbackPluginProvider: MusicSourceProvider {
 
 @Suite("OfficialCatalogService Tests")
 struct OfficialCatalogTests {
+    @Test func portalCacheFollowsEnabledProviderOrder() async {
+        let service = OfficialCatalogService(httpClient: MockCatalogHTTPClient { _ in
+            HTTPBridgeResponse(statusCode: 503, body: "Unavailable")
+        })
+        let first = MockFallbackPluginProvider(sourceId: "one::qs", displayName: "First", platform: .qs)
+        let second = MockFallbackPluginProvider(sourceId: "two::qs", displayName: "Second", platform: .qs)
+        let original = await service.loadPortalSnapshot(platform: .qs, pluginProviders: [first, second])
+        #expect(original.primaryOrigin == .plugin(displayName: "First"))
+        let reordered = await service.loadPortalSnapshot(platform: .qs, pluginProviders: [second, first])
+        #expect(reordered.primaryOrigin == .plugin(displayName: "Second"))
+        let disabled = await service.loadPortalSnapshot(platform: .qs, pluginProviders: [])
+        #expect(disabled.isEmpty)
+    }
+
     @Test("Official Kugou catalog parses charts & tracks with canonical hash resolverSongId")
     func kugouOfficialPrimarySuccess() async throws {
         let client = MockCatalogHTTPClient { req in

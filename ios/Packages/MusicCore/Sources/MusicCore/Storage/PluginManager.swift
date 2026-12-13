@@ -358,7 +358,7 @@ public final class PluginManager {
                 return SourceHealthResult(isHealthy: false, latencyMs: 0, message: "CR3 运行态未加载")
             }
             let activeHandles = activeCR3CatalogHandles(for: adapter, pluginId: pluginId)
-            if let firstProvider = activeHandles.first ?? adapter.catalogProviders.first {
+            if let firstProvider = activeHandles.first {
                 do {
                     let page = try await firstProvider.search(query: "music", page: 1, type: .music)
                     let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
@@ -499,12 +499,18 @@ public final class PluginManager {
             )
         }
         if let mf = catalogAdapters[id] { return mf }
-        for adapter in cr3Adapters.values {
-            if let matched = adapter.catalogProvider(forSourceId: id) {
-                return matched
-            }
+        if let adapter = cr3Adapters[id] {
+            return activeCR3CatalogHandles(for: adapter, pluginId: id).first
         }
-        return nil
+        return enabledCatalogProviders().first { $0.sourceId == id }
+    }
+
+    /// A saved track can still use its exact original CR3 source for playback and lyrics.
+    public func playbackProvider(forSourceId id: String) -> (any MusicSourceProvider)? {
+        for adapter in cr3Adapters.values where id.hasPrefix("\(adapter.pluginId)::") {
+            if let origin = adapter.catalogProvider(forSourceId: id) { return origin }
+        }
+        return catalogProvider(forPluginId: id)
     }
 
     public func catalogProviders(
@@ -523,8 +529,7 @@ public final class PluginManager {
             return false
         }
         if let preferred = preferredSourceId,
-           !OfficialCatalogProvider.isOfficialSourceId(preferred),
-           let exact = catalogProvider(forPluginId: preferred) {
+           let exact = filtered.first(where: { $0.sourceId == preferred }) {
             var ordered: [any MusicSourceProvider] = [exact]
             for item in filtered where item.sourceId != exact.sourceId {
                 ordered.append(item)
@@ -554,7 +559,7 @@ public final class PluginManager {
                 present.insert(plat)
             }
         }
-        for record in installedPlugins where record.isEnabled {
+        for record in installedPlugins where record.isEnabled && record.protocolKind != .cr3 {
             for plat in record.decodedSupportedQualitiesByPlatform().keys {
                 if case .custom = plat { continue }
                 present.insert(plat)
@@ -605,7 +610,16 @@ public final class PluginManager {
             switch record.protocolKind {
             case .lxMusic: return lxResolvers[record.pluginId]
             case .qtPlugin: return qtResolvers[record.pluginId]
-            case .cr3: return cr3Adapters[record.pluginId]
+            case .cr3:
+                guard let adapter = cr3Adapters[record.pluginId] else { return nil }
+                let prefs = cr3PreferencesByPluginId[record.pluginId] ?? CR3SubProviderPreferences()
+                let enabled = adapter.providerDescriptors.filter {
+                    $0.capabilities.contains(.resolveMedia) && !prefs.disabledProviderIds.contains($0.id)
+                }.sorted {
+                    (prefs.orderedProviderIds.firstIndex(of: $0.id) ?? Int.max)
+                        < (prefs.orderedProviderIds.firstIndex(of: $1.id) ?? Int.max)
+                }
+                return enabled.isEmpty ? nil : adapter.resolver(for: enabled)
             case .musicFree: return nil
             }
         }

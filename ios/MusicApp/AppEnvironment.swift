@@ -224,7 +224,7 @@ final class AppEnvironment {
         let cacheManager = StreamCacheManager(directory: streamCacheDir, maxBytes: initialCacheBytes)
 
         let providerLookup: @MainActor (String) -> (any MusicSourceProvider)? = { sourceId in
-            plugManager.catalogProvider(forPluginId: sourceId)
+            plugManager.playbackProvider(forSourceId: sourceId)
                 ?? remoteManager.provider(forSourceId: sourceId)
         }
 

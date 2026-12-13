@@ -142,7 +142,7 @@ struct PlatformPortalView: View {
                 }
             }
         }
-        .task(id: "\(platform.code)-\(preferredSourceId ?? "")-\(matchingProviders.count)") {
+        .task(id: [platform.code, preferredSourceId ?? ""] + matchingProviders.map(\.sourceId)) {
             await loadPortalData(forceRefresh: false)
         }
         .sheet(isPresented: $showAllChartsSheet) {
