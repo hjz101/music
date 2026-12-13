@@ -11,6 +11,8 @@ public struct BackupPlaylist: Codable, Equatable, Sendable {
 }
 
 public struct BackupRemoteSource: Codable, Equatable, Sendable {
+    // Earlier v1 backups omitted the link between the source and its tracks.
+    public let sourceId: String?
     public let name: String
     public let kind: RemoteSourceKind
     public let baseURLString: String
@@ -22,8 +24,10 @@ public struct BackupRemoteSource: Codable, Equatable, Sendable {
         kind: RemoteSourceKind,
         baseURLString: String,
         basePath: String,
-        username: String
+        username: String,
+        sourceId: String? = nil
     ) {
+        self.sourceId = sourceId
         self.name = name
         self.kind = kind
         self.baseURLString = baseURLString
@@ -137,7 +141,8 @@ public enum LibraryBackupService {
                 kind: source.kind,
                 baseURLString: source.baseURLString,
                 basePath: source.basePath,
-                username: source.username
+                username: source.username,
+                sourceId: source.sourceId
             )
         }
 
@@ -197,8 +202,47 @@ public enum LibraryBackupService {
     ) throws -> BackupImportSummary {
         let payload = try inspectJSON(data)
 
+        var remoteSourcesAdded = 0
+        var destinations: [String: RemoteSourceRecord] = [:]
+        for remote in payload.remoteSources {
+            guard isSafeHTTPURLString(remote.baseURLString),
+                  WebDAVProvider.isSafePathString(remote.basePath),
+                  LogRedactor.redact(remote.basePath) == remote.basePath,
+                  let baseURL = URL(string: remote.baseURLString),
+                  WebDAVProvider.isSafePathString(baseURL.path) else { continue }
+            let destination: RemoteSourceRecord
+            if let existing = remoteLibraryManager.sources.first(where: {
+                $0.kind == remote.kind && $0.baseURLString == remote.baseURLString
+                    && $0.basePath == remote.basePath && $0.username == remote.username
+            }) {
+                destination = existing
+            } else {
+                guard let added = try? remoteLibraryManager.addSource(
+                    name: remote.name, kind: remote.kind, baseURL: baseURL,
+                    basePath: remote.basePath, username: remote.username
+                ) else { continue }
+                destination = added
+                remoteSourcesAdded += 1
+            }
+            if let oldId = remote.sourceId, !oldId.isEmpty {
+                destinations[oldId] = destination
+            }
+        }
+
+        func restoredTrack(_ track: Track) -> Track {
+            guard let destination = destinations[track.sourceId],
+                  destination.kind.rawValue == track.sourceKind.rawValue,
+                  destination.sourceId != track.sourceId else { return track }
+            return Track(
+                id: track.id, sourceId: destination.sourceId, sourceKind: track.sourceKind,
+                platformCode: track.platformCode, title: track.title, artist: track.artist,
+                album: track.album, artworkURL: track.artworkURL, duration: track.duration, rawPayload: track.rawPayload
+            )
+        }
+
         var favoritesAdded = 0
-        for track in payload.favorites.reversed() {
+        for favorite in payload.favorites.reversed() {
+            let track = restoredTrack(favorite)
             if !libraryStore.isFavorite(track) {
                 libraryStore.toggleFavorite(track)
                 favoritesAdded += 1
@@ -211,10 +255,13 @@ public enum LibraryBackupService {
             return "\(record.name)|\(keys)"
         })
         for playlist in payload.playlists {
-            let keys = playlist.tracks.map { "\($0.sourceId)::\($0.id)" }.joined(separator: ",")
+            // Two source aliases can collapse to one destination. Match importPlaylist's deduplication.
+            var seen = Set<String>()
+            let tracks = playlist.tracks.map(restoredTrack).filter { seen.insert("\($0.sourceId)::\($0.id)").inserted }
+            let keys = tracks.map { "\($0.sourceId)::\($0.id)" }.joined(separator: ",")
             let sig = "\(playlist.name)|\(keys)"
             if existingPlaylistSignatures.insert(sig).inserted {
-                libraryStore.importPlaylist(name: playlist.name, tracks: playlist.tracks)
+                libraryStore.importPlaylist(name: playlist.name, tracks: tracks)
                 playlistsAdded += 1
             }
         }
@@ -228,34 +275,9 @@ public enum LibraryBackupService {
             }
         }
 
-        var remoteSourcesAdded = 0
-        var existingRemotes = Set(remoteLibraryManager.sources.map {
-            "\($0.kindRaw)|\($0.baseURLString)|\($0.basePath)|\($0.username)"
-        })
-        for remote in payload.remoteSources {
-            let sig = "\(remote.kind.rawValue)|\(remote.baseURLString)|\(remote.basePath)|\(remote.username)"
-            guard isSafeHTTPURLString(remote.baseURLString),
-                  WebDAVProvider.isSafePathString(remote.basePath),
-                  LogRedactor.redact(remote.basePath) == remote.basePath,
-                  !existingRemotes.contains(sig),
-                  let baseURL = URL(string: remote.baseURLString),
-                  WebDAVProvider.isSafePathString(baseURL.path) else { continue }
-            if (try? remoteLibraryManager.addSource(
-                name: remote.name,
-                kind: remote.kind,
-                baseURL: baseURL,
-                basePath: remote.basePath,
-                username: remote.username,
-                password: ""
-            )) != nil {
-                existingRemotes.insert(sig)
-                remoteSourcesAdded += 1
-            }
-        }
-
         let curationMerge: TrackCurationMergeResult?
         if let curationStore, let incoming = payload.curation {
-            curationMerge = curationStore.mergeBackup(incoming)
+            curationMerge = curationStore.mergeBackup(incoming, sourceIds: destinations.mapValues(\.sourceId))
         } else {
             curationMerge = nil
         }

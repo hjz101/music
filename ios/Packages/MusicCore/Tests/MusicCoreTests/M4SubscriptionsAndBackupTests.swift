@@ -106,6 +106,57 @@ struct M4SubscriptionsAndBackupTests {
         #expect(health.latencyMs >= 1)
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func backupRebindsRemoteTracksToDestinationLibrary(existingSource: Bool) throws {
+        let http = M4MockHTTPClient { _ in HTTPBridgeResponse(statusCode: 404, body: "{}") }
+        let (container1, lib1, pm1, rm1, _, dir1) = try makeStack(http: http)
+        let (container2, lib2, pm2, rm2, _, dir2) = try makeStack(http: http)
+        defer {
+            _ = (container1, container2)
+            for dir in [dir1, dir2] { try? FileManager.default.removeItem(at: dir) }
+        }
+        let url = URL(string: "https://nas.example/audio")!
+        let source = try rm1.addSource(name: "NAS", kind: .opensubsonic, baseURL: url, username: "alice")
+        let alias = try rm1.addSource(name: "NAS copy", kind: .opensubsonic, baseURL: url, username: "alice")
+        let dav = try rm1.addSource(name: "Files", kind: .webdav, baseURL: url, username: "alice")
+        if existingSource {
+            try rm2.addSource(name: "Home", kind: .opensubsonic, baseURL: url, username: "alice")
+        }
+        let song = Track(id: "27", sourceId: source.sourceId, sourceKind: .opensubsonic, title: "Song", artist: "Band")
+        let copy = Track(id: "27", sourceId: alias.sourceId, sourceKind: .opensubsonic, title: "Song", artist: "Band")
+        let file = Track(id: "/a::b.mp3", sourceId: dav.sourceId, sourceKind: .webdav, title: "File", artist: "Band")
+        let plugin = Track(id: "27", sourceId: "official::tx", sourceKind: .plugin, title: "Other", artist: "Band")
+        lib1.toggleFavorite(song)
+        lib1.importPlaylist(name: "Mix", tracks: [song, file, plugin, copy])
+        let curation1 = TrackCurationStore(directory: dir1)
+        curation1.setTags(["Live"], for: song)
+        curation1.setRating(4, for: file)
+        curation1.setTrackSkippedInShuffle(true, for: file)
+        let data = try LibraryBackupService.exportJSON(
+            libraryStore: lib1, pluginManager: pm1, remoteLibraryManager: rm1, curationStore: curation1
+        )
+        let curation2 = TrackCurationStore(directory: dir2)
+        let summary = try LibraryBackupService.importJSON(
+            data, libraryStore: lib2, pluginManager: pm2, remoteLibraryManager: rm2, curationStore: curation2
+        )
+        #expect(summary.remoteSourcesAdded == (existingSource ? 1 : 2))
+        let favorite = try #require(lib2.favorites.first)
+        let tracks = try #require(lib2.playlists.first?.decodedTracks())
+        try #require(tracks.count == 3)
+        #expect(rm2.openSubsonicProvider(forSourceId: favorite.sourceId) != nil)
+        #expect(tracks[0] == favorite)
+        #expect(rm2.webDAVProvider(forSourceId: tracks[1].sourceId) != nil)
+        #expect(tracks[2] == plugin)
+        #expect(curation2.tags(for: favorite) == ["Live"])
+        #expect(curation2.rating(for: tracks[1]) == 4)
+        #expect(curation2.isTrackSkippedInShuffle(tracks[1]))
+
+        let again = try LibraryBackupService.importJSON(data, libraryStore: lib2, pluginManager: pm2, remoteLibraryManager: rm2)
+        #expect(again.remoteSourcesAdded == 0)
+        #expect(again.playlistsAdded == 0)
+        #expect(again.favoritesAdded == 0)
+    }
+
     @Test("Backup export excludes all secrets and secret-bearing URLs, and import merges idempotently")
     @MainActor
     func backupExportAndImportZeroSecrets() async throws {

@@ -384,7 +384,14 @@ public final class TrackCurationStore {
     }
 
     @discardableResult
-    public func mergeBackup(_ backup: TrackCurationBackup) -> TrackCurationMergeResult {
+    public func mergeBackup(_ backup: TrackCurationBackup, sourceIds: [String: String] = [:]) -> TrackCurationMergeResult {
+        func restoredKey(_ raw: String) -> String {
+            let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let separator = key.range(of: "::"),
+                  let destination = sourceIds[String(key[..<separator.lowerBound])] else { return key }
+            return destination + key[separator.lowerBound...]
+        }
+
         var taggedAdded = 0
         var ratingsAdded = 0
         var skippedAdded = 0
@@ -392,7 +399,7 @@ public final class TrackCurationStore {
         var blacklistChanged = false
 
         for (key, rawTags) in backup.tagsByTrackKey {
-            let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanKey = restoredKey(key)
             guard cleanKey.contains("::") else { continue }
             let cleanIncoming = sanitizeTagList(rawTags)
             guard !cleanIncoming.isEmpty else { continue }
@@ -406,7 +413,7 @@ public final class TrackCurationStore {
         }
 
         for (key, rawRating) in backup.ratingsByTrackKey {
-            let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanKey = restoredKey(key)
             guard cleanKey.contains("::"), (1...5).contains(rawRating) else { continue }
             if ratingsByTrackKey[cleanKey] == nil {
                 ratingsByTrackKey[cleanKey] = rawRating
@@ -416,7 +423,7 @@ public final class TrackCurationStore {
         }
 
         for key in backup.skippedTrackKeys {
-            let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanKey = restoredKey(key)
             guard cleanKey.contains("::") else { continue }
             if skippedTrackKeys.insert(cleanKey).inserted {
                 skippedAdded += 1
