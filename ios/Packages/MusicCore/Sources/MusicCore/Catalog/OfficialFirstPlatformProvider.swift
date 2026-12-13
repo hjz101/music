@@ -24,20 +24,25 @@ public struct OfficialFirstPlatformProvider: MusicSourceProvider, Sendable {
     public var capabilities: SourceCapabilities {
         var union = official.capabilities
         for p in pluginFallbacks {
-            union.formUnion(p.capabilities)
+            // CR3 already participates in PlaybackResolver's external chain.
+            union.formUnion(p is CR3ProviderHandle ? p.capabilities.subtracting(.resolveMedia) : p.capabilities)
         }
-        // Audio stream URL resolution remains delegated to `PlaybackResolver` external resolvers + plugin origin.
-        union.remove(.resolveMedia)
         return union
     }
 
     public func resolveMedia(track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
-        for p in pluginFallbacks where p.capabilities.contains(.resolveMedia) {
-            if let resolved = try? await p.resolveMedia(track: track, quality: quality) {
-                return resolved
+        var lastError: Error?
+        for p in pluginFallbacks where !(p is CR3ProviderHandle) && p.capabilities.contains(.resolveMedia) {
+            try Task.checkCancellation()
+            do {
+                return try await p.resolveMedia(track: track, quality: quality)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
             }
         }
-        throw PluginError.unsupportedCapability
+        throw lastError ?? PluginError.unsupportedCapability
     }
 
     public func fetchLyric(track: Track) async throws -> LyricPayload? {

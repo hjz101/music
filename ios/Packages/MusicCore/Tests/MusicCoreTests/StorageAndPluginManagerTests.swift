@@ -42,6 +42,42 @@ private func makeInMemoryContainer() throws -> ModelContainer {
 
 @Suite("Storage & PluginManager")
 struct StorageAndPluginManagerTests {
+    @Test @MainActor func musicFreeAloneCanPlayAnOfficialSearchResult() async throws {
+        let container = try makeInMemoryContainer()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let client = MapHTTPClient([
+            "https://u.y.qq.com/cgi-bin/musicu.fcg":
+                #"{"req":{"data":{"body":{"song":{"list":[{"id":1001,"mid":"M1234","name":"Mock"}]}}}}}"#
+        ])
+        let manager = PluginManager(modelContext: container.mainContext, pluginsDirectory: dir,
+                                    secretStore: InMemorySecretStore(), httpClient: client)
+        let code = """
+        module.exports = {
+          platform: 'QQ音乐', version: '1.0.0', author: 'Test',
+          async search() { return {isEnd: true, data: []}; },
+          async getMediaSource(track, quality) {
+            return {url: 'https://cdn.test/' + track.songmid + '-' + quality + '.mp3'};
+          }
+        };
+        """
+        let plugin = try await manager.importPlugin(code: code, sourceURL: nil)
+        let provider = try #require(manager.officialFirstCatalogProviders().first)
+        let results = try await provider.search(query: "Mock", page: 1, type: .music)
+        let track = try #require(results.tracks.first)
+        #expect(track.sourceId == "official::tx")
+        #expect(manager.enabledMediaResolvers().isEmpty)
+        let origin = try #require(manager.playbackProvider(forSourceId: track.sourceId))
+        let media = try await PlaybackResolver().resolve(
+            track: track, preferredQuality: .q320k, resolvers: manager.enabledMediaResolvers(), originProvider: origin
+        )
+        #expect(media.url.lastPathComponent == "M1234-standard.mp3")
+        #expect(media.resolverId == plugin.pluginId)
+        try await manager.setEnabled(false, forPluginId: plugin.pluginId)
+        let disabled = try #require(manager.playbackProvider(forSourceId: track.sourceId))
+        #expect(!disabled.capabilities.contains(.resolveMedia))
+    }
+
     @Test @MainActor func disabledCR3ProvidersStayOutOfDiscoveryAndExternalPlayback() async throws {
         let container = try makeInMemoryContainer()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -71,6 +107,8 @@ struct StorageAndPluginManagerTests {
             return result?.url.lastPathComponent
         }
         #expect(await resolve() == "tx.mp3")
+        let official = try #require(manager.playbackProvider(forSourceId: track.sourceId))
+        #expect(!official.capabilities.contains(.resolveMedia)) // Already handled by the CR3 external resolver.
         manager.moveCR3SubProvider(pluginId: pluginId, fromOffsets: IndexSet(integer: 1), toOffset: 0)
         #expect(await resolve() == "qq.mp3")
         manager.setCR3SubProviderEnabled(pluginId: pluginId, providerId: "tx", isEnabled: false)
