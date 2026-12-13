@@ -625,12 +625,16 @@ public final class AudioPlayerService {
     }
 
     public func pause() {
+        let wasLoading = status == .loading
         pausedByHeadphoneDisconnect = false
         silenceDetectedSince = nil
         lastSilenceCheckTime = nil
         checkpointLongAudioProgress(forceFlush: true)
         flushPendingListenSeconds()
         activeLoadTask?.cancel()
+        if wasLoading {
+            lastLoadedTrackKey = nil
+        }
         activeLyricTask?.cancel()
         playbackGeneration &+= 1
         pruneExpiredPreloadIfNeeded()
@@ -1424,7 +1428,7 @@ public final class AudioPlayerService {
             case .togglePlayPause:
                 self.togglePlayPause()
             case .headphoneDisconnected:
-                if self.status == .playing {
+                if self.status == .playing || self.status == .loading {
                     self.pause()
                     self.pausedByHeadphoneDisconnect = true
                 }

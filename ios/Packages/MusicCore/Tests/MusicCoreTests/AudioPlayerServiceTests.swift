@@ -235,6 +235,28 @@ struct AudioPlayerServiceTests {
         #expect(persisted.first == snapshot)
     }
 
+    @Test @MainActor func disconnectWhileLoadingPausesBeforeResolutionFinishes() async throws {
+        let backend = MockAudioPlayerBackend()
+        let resolver = DelayedResolver(resolverId: "disconnect") { _, quality in
+            ResolvedMediaSource(url: URL(string: "https://cdn.test/loading.mp3")!, quality: quality, resolverId: "disconnect")
+        }
+        let service = AudioPlayerService(
+            backend: backend,
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [resolver] }
+        )
+
+        service.play(tracks: [makeTrack("loading")])
+        #expect(service.status == .loading)
+        backend.onRemoteCommand?(.headphoneDisconnected)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await service.waitUntilLoadSettles()
+
+        #expect(service.status == .paused)
+        #expect(backend.isPlaying == false)
+        #expect(backend.loadedSources.isEmpty)
+    }
+
     @Test @MainActor func resolutionFailureSetsFailedStatusWithoutCrashing() async throws {
         let backend = MockAudioPlayerBackend()
         let resolver = DelayedResolver(resolverId: "lx-1") { track, q in
