@@ -404,8 +404,18 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
         )
         var req = URLRequest(url: upstreamURL)
         req.httpMethod = "GET"
+        var hasUserAgent = false
         for (k, v) in headers {
+            if k.caseInsensitiveCompare("User-Agent") == .orderedSame {
+                hasUserAgent = true
+            }
             req.setValue(v, forHTTPHeaderField: k)
+        }
+        if !hasUserAgent {
+            req.setValue(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                forHTTPHeaderField: "User-Agent"
+            )
         }
 
         let requestedOffset = loadingRequest.dataRequest?.requestedOffset ?? 0
@@ -476,14 +486,29 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
             return
         }
 
+        let effectiveURL = http.url ?? ctx.upstreamURL
+        let rawContentType = http.value(forHTTPHeaderField: "Content-Type")
+        if Self.isNonAudioErrorContentType(rawContentType) {
+            if !ctx.loadingRequest.isCancelled {
+                let err = NSError(
+                    domain: "MusicCore.StreamCache",
+                    code: -1016,
+                    userInfo: [NSLocalizedDescriptionKey: "音源返回了非音频页面，请切换音质或音源"]
+                )
+                ctx.loadingRequest.finishLoading(with: err)
+            }
+            completionHandler(.cancel)
+            return
+        }
+
         ctx.statusCode = http.statusCode
-        ctx.contentType = http.value(forHTTPHeaderField: "Content-Type")
+        ctx.contentType = rawContentType
         ctx.totalLength = Self.parseTotalLength(from: http)
         ctx.isFullFileResponse = (http.statusCode == 200)
         ctx.streamCursor = http.statusCode == 206 ? Self.parseRangeStart(from: http) ?? ctx.requestedOffset : 0
 
         let isHLS = URLSessionFileDownloadTransport.isHLSContentType(ctx.contentType)
-            || URLSessionFileDownloadTransport.isHLSURL(ctx.upstreamURL)
+            || URLSessionFileDownloadTransport.isHLSURL(effectiveURL)
 
         if isHLS || ctx.totalLength == nil {
             bypassCache()
@@ -496,7 +521,13 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
             if let total = ctx.totalLength {
                 infoReq.contentLength = total
             }
-            infoReq.contentType = Self.utiString(from: ctx.contentType, url: ctx.upstreamURL)
+            let disposition = http.value(forHTTPHeaderField: "Content-Disposition")
+            infoReq.contentType = Self.utiString(
+                from: ctx.contentType,
+                url: effectiveURL,
+                contentDisposition: disposition,
+                quality: quality
+            )
         }
 
         completionHandler(.allow)
@@ -507,8 +538,10 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
         let chunkOffset = ctx.streamCursor
         ctx.streamCursor += Int64(data.count)
 
+        var shouldCompleteEarly = false
         if !ctx.loadingRequest.isCancelled {
-            if ctx.isFullFileResponse && ctx.requestedOffset > 0 {
+            let needsSlice = ctx.isFullFileResponse && (ctx.requestedOffset > 0 || (!ctx.requestsAllToEnd && ctx.requestedLength > 0))
+            if needsSlice {
                 if let slice = Self.sliceBytesForDelivery(
                     chunk: data,
                     streamOffsetBeforeChunk: chunkOffset,
@@ -517,6 +550,12 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
                     requestsAllToEnd: ctx.requestsAllToEnd
                 ) {
                     ctx.loadingRequest.dataRequest?.respond(with: slice)
+                }
+                if !ctx.requestsAllToEnd && ctx.requestedLength > 0 {
+                    let reqEnd = ctx.requestedOffset + Int64(ctx.requestedLength)
+                    if ctx.streamCursor >= reqEnd {
+                        shouldCompleteEarly = true
+                    }
                 }
             } else {
                 ctx.loadingRequest.dataRequest?.respond(with: data)
@@ -530,6 +569,20 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
                 totalLength: ctx.totalLength,
                 contentType: ctx.contentType
             )
+        }
+
+        if shouldCompleteEarly {
+            let removed = lock.withLock { () -> TaskContext? in
+                let r = taskContexts.removeValue(forKey: dataTask.taskIdentifier)
+                if let req = r?.loadingRequest {
+                    tasksByRequestId.removeValue(forKey: ObjectIdentifier(req))
+                }
+                return r
+            }
+            if let removed, !removed.loadingRequest.isCancelled, !removed.loadingRequest.isFinished {
+                removed.loadingRequest.finishLoading()
+            }
+            dataTask.cancel()
         }
     }
 
@@ -678,16 +731,92 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
         return Int64(contentRange[bytesRange.upperBound..<dash].trimmingCharacters(in: .whitespaces))
     }
 
-    private static func utiString(from mimeType: String?, url: URL) -> String {
-        if let mime = mimeType?.split(separator: ";").first.map(String.init),
-           let ut = UTType(mimeType: mime) {
-            return ut.identifier
+    public static func isNonAudioErrorContentType(_ mimeType: String?) -> Bool {
+        guard let raw = mimeType?.split(separator: ";").first else { return false }
+        let mime = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return mime == "text/html"
+            || mime == "application/xhtml+xml"
+            || mime == "application/json"
+            || mime == "text/json"
+            || mime == "text/plain"
+            || mime == "application/xml"
+            || mime == "text/xml"
+    }
+
+    public static func utiString(
+        from mimeType: String?,
+        url: URL,
+        contentDisposition: String? = nil,
+        quality: AudioQuality? = nil
+    ) -> String {
+        if let rawMime = mimeType?.split(separator: ";").first {
+            let mime = rawMime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch mime {
+            case "audio/flac", "audio/x-flac", "application/flac":
+                return "org.xiph.flac"
+            case "audio/mpeg", "audio/mp3", "audio/x-mpeg", "audio/mpeg3", "audio/x-mp3":
+                return UTType.mp3.identifier
+            case "audio/mp4", "audio/x-m4a", "audio/m4a":
+                return UTType.mpeg4Audio.identifier
+            case "audio/aac", "audio/aacp", "audio/x-aac":
+                return "public.aac-audio"
+            case "audio/wav", "audio/x-wav", "audio/wave":
+                return UTType.wav.identifier
+            case "audio/ogg", "application/ogg":
+                return "org.xiph.ogg"
+            case "", "application/octet-stream", "binary/octet-stream", "application/force-download", "application/download", "*/*":
+                // Generic binary MIME must never be passed as "public.data" to AVFoundation
+                // (causes AVFoundationErrorDomain -11800 "The operation could not be completed").
+                break
+            default:
+                if let ut = UTType(mimeType: mime),
+                   ut.conforms(to: .audio) || ut.conforms(to: .audiovisualContent) {
+                    return ut.identifier
+                }
+            }
         }
-        if !url.pathExtension.isEmpty,
-           let ut = UTType(filenameExtension: url.pathExtension) {
-            return ut.identifier
+
+        if let ext = inferredAudioExtension(url: url, contentDisposition: contentDisposition) {
+            switch ext {
+            case "flac": return "org.xiph.flac"
+            case "mp3": return UTType.mp3.identifier
+            case "m4a", "mp4": return UTType.mpeg4Audio.identifier
+            case "aac": return "public.aac-audio"
+            case "wav": return UTType.wav.identifier
+            case "aif", "aiff": return UTType.aiff.identifier
+            case "ogg": return "org.xiph.ogg"
+            default:
+                if let ut = UTType(filenameExtension: ext),
+                   ut.conforms(to: .audio) || ut.conforms(to: .audiovisualContent) {
+                    return ut.identifier
+                }
+            }
+        }
+
+        if let quality, quality == .flac || quality == .flac24bit {
+            return "org.xiph.flac"
         }
         return UTType.mp3.identifier
+    }
+
+    private static func inferredAudioExtension(url: URL, contentDisposition: String?) -> String? {
+        let known: Set<String> = ["flac", "mp3", "m4a", "mp4", "aac", "wav", "aif", "aiff", "ogg", "alac"]
+        let pathExt = url.pathExtension.lowercased()
+        if known.contains(pathExt) {
+            return pathExt
+        }
+        if let disposition = contentDisposition {
+            let lowered = disposition.lowercased()
+            for ext in known where lowered.contains(".\(ext)") {
+                return ext
+            }
+        }
+        if let query = url.query?.lowercased() {
+            for ext in known where query.contains(".\(ext)") || query.contains("=\(ext)") {
+                return ext
+            }
+        }
+        return nil
     }
 
     private static func mergeRanges(_ ranges: [Range<Int64>]) -> [Range<Int64>] {

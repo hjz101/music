@@ -317,21 +317,124 @@ extension OfficialCatalogProvider {
             extraHeaders: extraHeaders,
             body: body
         )
-        if let dict = (try? JSONSerialization.jsonObject(with: resp.bodyData)) as? [String: Any] {
-            return dict
-        }
-        let trimmed = resp.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let unwrapped = unwrapJSONP(trimmed),
-           let data = unwrapped.data(using: .utf8),
-           let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            return dict
-        }
-        let singleQuoteFixed = trimmed.replacingOccurrences(of: "'", with: "\"")
-        if let data = singleQuoteFixed.data(using: .utf8),
-           let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+        if let dict = parseRelaxedJSONObject(data: resp.bodyData, fallbackText: resp.body) {
             return dict
         }
         throw OfficialCatalogError.invalidResponse(platform: platform)
+    }
+
+    func parseRelaxedJSONObject(data: Data, fallbackText: String? = nil) -> [String: Any]? {
+        if let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return dict
+        }
+        let decodedText: String = {
+            if let utf8 = String(data: data, encoding: .utf8), !utf8.isEmpty {
+                return utf8
+            }
+            let gbEnc = CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+            )
+            if let gbk = String(data: data, encoding: String.Encoding(rawValue: gbEnc)), !gbk.isEmpty {
+                return gbk
+            }
+            return fallbackText ?? ""
+        }()
+        let trimmed = decodedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let candidate = unwrapJSONP(trimmed) ?? trimmed
+        if let candData = candidate.data(using: .utf8),
+           let dict = (try? JSONSerialization.jsonObject(with: candData)) as? [String: Any] {
+            return dict
+        }
+        let normalized = Self.normalizeSingleQuotedJSON(candidate)
+        if let normData = normalized.data(using: .utf8),
+           let dict = (try? JSONSerialization.jsonObject(with: normData)) as? [String: Any] {
+            return dict
+        }
+        return nil
+    }
+
+    /// Converts legacy single-quoted JS objects (such as Kuwo `r.s` / `q.k` responses) into valid RFC 8259 JSON
+    /// without corrupting apostrophes inside song titles (e.g. `Don't Stop`).
+    static func normalizeSingleQuotedJSON(_ input: String) -> String {
+        let chars = Array(input)
+        var out = String()
+        out.reserveCapacity(chars.count + 32)
+        var i = 0
+        var inSingle = false
+        var inDouble = false
+
+        while i < chars.count {
+            let ch = chars[i]
+            if inDouble {
+                out.append(ch)
+                if ch == "\\" && i + 1 < chars.count {
+                    i += 1
+                    out.append(chars[i])
+                } else if ch == "\"" {
+                    inDouble = false
+                }
+                i += 1
+                continue
+            }
+            if inSingle {
+                if ch == "\\" && i + 1 < chars.count {
+                    let next = chars[i + 1]
+                    if next == "'" {
+                        out.append("'")
+                    } else {
+                        out.append(ch)
+                        out.append(next)
+                    }
+                    i += 2
+                    continue
+                }
+                if ch == "\"" {
+                    out.append("\\\"")
+                    i += 1
+                    continue
+                }
+                if ch == "'" {
+                    // Check if this is a closing delimiter (followed by whitespace + one of `, } ] :`) or an inner apostrophe.
+                    var look = i + 1
+                    while look < chars.count && (chars[look] == " " || chars[look] == "\t" || chars[look] == "\r" || chars[look] == "\n") {
+                        look += 1
+                    }
+                    if look >= chars.count || chars[look] == "," || chars[look] == "}" || chars[look] == "]" || chars[look] == ":" {
+                        inSingle = false
+                        out.append("\"")
+                    } else {
+                        out.append("'")
+                    }
+                    i += 1
+                    continue
+                }
+                if ch == "\n" {
+                    out.append("\\n")
+                } else if ch == "\r" {
+                    out.append("\\r")
+                } else if ch == "\t" {
+                    out.append("\\t")
+                } else {
+                    out.append(ch)
+                }
+                i += 1
+                continue
+            }
+
+            if ch == "\"" {
+                inDouble = true
+                out.append(ch)
+            } else if ch == "'" {
+                inSingle = true
+                out.append("\"")
+            } else {
+                out.append(ch)
+            }
+            i += 1
+        }
+        return out
     }
 
     func unwrapJSONP(_ text: String) -> String? {

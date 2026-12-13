@@ -21,9 +21,61 @@ extension OfficialCatalogProvider {
 
     // MARK: - Kuwo (KW)
 
+    private static let kwCuratedCharts: [(id: String, title: String, period: String)] = [
+        ("93", "酷我飙升榜", "每天"),
+        ("17", "酷我新歌榜", "每天"),
+        ("16", "酷我热歌榜", "每天"),
+        ("158", "抖音热歌榜", "每天"),
+        ("292", "会员畅听榜", "每天"),
+        ("284", "酷我热评榜", "每天"),
+        ("242", "华语榜", "每周"),
+        ("22", "欧美榜", "每周"),
+        ("23", "日韩榜", "每周"),
+        ("145", "怀旧金曲榜", "每周")
+    ]
+
+    private func sendKuwoJSON(
+        host: String,
+        path: String,
+        query: [(String, String)],
+        preferHTTPS: Bool = true,
+        refererHost: String = Self.kwRefHost
+    ) async throws -> [String: Any] {
+        let schemes = preferHTTPS ? ["https", "http"] : ["http", "https"]
+        var lastError: Error?
+        for scheme in schemes {
+            do {
+                return try await sendJSONRequest(
+                    scheme: scheme,
+                    host: host,
+                    path: path,
+                    query: query,
+                    refererHost: refererHost
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? OfficialCatalogError.invalidResponse(platform: .kw)
+    }
+
     func fetchKuwoTopLists() async throws -> [TopListGroup] {
-        let json = try await sendJSONRequest(
-            scheme: "http",
+        // 1. Primary: Kuwo mobile H5 rank directory API (HTTPS JSON, no CSRF required)
+        if let json = try? await sendKuwoJSON(
+            host: Self.kwMHost,
+            path: "/newh5app/api/mobile/v1/typelist/rank",
+            query: [],
+            preferHTTPS: true,
+            refererHost: Self.kwMHost
+        ),
+           let groups = parseKuwoMobileTopLists(json), !groups.isEmpty {
+            return groups
+        }
+
+        // 2. Fallback: legacy qukudata tree API (HTTP/HTTPS with relaxed JSON parser)
+        if let json = try? await sendKuwoJSON(
             host: Self.kwQukuHost,
             path: "/q.k",
             query: [
@@ -35,43 +87,123 @@ extension OfficialCatalogProvider {
                 ("fmt", "json"),
                 ("level", "2")
             ],
-            refererHost: Self.kwRefHost
-        )
-        guard let child = json["child"] as? [[String: Any]] else {
-            throw OfficialCatalogError.invalidResponse(platform: .kw)
-        }
-        var summaries: [TopListSummary] = []
-        for item in child {
-            guard let sourceIdRaw = stringVal(item["sourceid"]),
-                  let name = stringVal(item["name"]) else { continue }
-            let period = stringVal(item["info"]) ?? "每天"
-            summaries.append(
-                TopListSummary(
-                    id: sourceIdRaw,
-                    sourceId: sourceId,
-                    title: name,
-                    description: period,
-                    artworkURL: cleanArtworkURL(stringVal(item["pic"])),
-                    rawPayload: [
-                        "bangId": .string(sourceIdRaw),
-                        "period": .string(period)
-                    ]
+            preferHTTPS: false
+        ),
+           let child = json["child"] as? [[String: Any]] {
+            var summaries: [TopListSummary] = []
+            for item in child {
+                guard let sourceIdRaw = stringVal(item["sourceid"]),
+                      let name = stringVal(item["name"]) else { continue }
+                let period = stringVal(item["info"]) ?? "每天"
+                summaries.append(
+                    TopListSummary(
+                        id: sourceIdRaw,
+                        sourceId: sourceId,
+                        title: name,
+                        description: period,
+                        artworkURL: cleanArtworkURL(stringVal(item["pic"])),
+                        rawPayload: [
+                            "bangId": .string(sourceIdRaw),
+                            "period": .string(period)
+                        ]
+                    )
                 )
-            )
+            }
+            if !summaries.isEmpty {
+                return [TopListGroup(id: "kw-official", title: "酷我官方榜", lists: summaries)]
+            }
         }
-        return [TopListGroup(id: "kw-official", title: "酷我官方榜", lists: summaries)]
+
+        // 3. Verified curated fallback: probe 酷我飙升榜 (93) or 酷我热歌榜 (16) live songs
+        for probeId in ["93", "16", "17"] {
+            let probe = TopListSummary(id: probeId, sourceId: sourceId, title: "酷我官方榜")
+            if let detail = try? await fetchKuwoTopListDetail(list: probe, page: 1), !detail.tracks.isEmpty {
+                let summaries = Self.kwCuratedCharts.enumerated().map { idx, entry in
+                    TopListSummary(
+                        id: entry.id,
+                        sourceId: sourceId,
+                        title: entry.title,
+                        description: entry.period,
+                        artworkURL: idx == 0 ? detail.tracks.first?.artworkURL : nil,
+                        rawPayload: [
+                            "bangId": .string(entry.id),
+                            "period": .string(entry.period)
+                        ]
+                    )
+                }
+                return [TopListGroup(id: "kw-official", title: "酷我官方榜", lists: summaries)]
+            }
+        }
+
+        throw OfficialCatalogError.invalidResponse(platform: .kw)
+    }
+
+    private func parseKuwoMobileTopLists(_ json: [String: Any]) -> [TopListGroup]? {
+        let rawList: [[String: Any]]? = {
+            if let arr = json["data"] as? [[String: Any]] { return arr }
+            if let data = json["data"] as? [String: Any] {
+                return (data["list"] as? [[String: Any]]) ?? (data["rankList"] as? [[String: Any]])
+            }
+            return nil
+        }()
+        guard let rawList, !rawList.isEmpty else { return nil }
+
+        var groups: [TopListGroup] = []
+        var flatSummaries: [TopListSummary] = []
+
+        for entry in rawList {
+            if let children = entry["list"] as? [[String: Any]], !children.isEmpty {
+                let groupTitle = stringVal(entry["name"]) ?? "酷我官方榜"
+                let lists: [TopListSummary] = children.compactMap { item in
+                    guard let id = stringVal(item["sourceid"]) ?? stringVal(item["id"]) ?? stringVal(item["bangId"]),
+                          let name = stringVal(item["name"]) else { return nil }
+                    let period = stringVal(item["pub"]) ?? stringVal(item["info"]) ?? "每天"
+                    return TopListSummary(
+                        id: id,
+                        sourceId: sourceId,
+                        title: name,
+                        description: period,
+                        artworkURL: cleanArtworkURL(stringVal(item["pic"]) ?? stringVal(item["pic2"])),
+                        rawPayload: ["bangId": .string(id), "period": .string(period)]
+                    )
+                }
+                if !lists.isEmpty {
+                    groups.append(TopListGroup(id: "kw-\(groupTitle)", title: groupTitle, lists: lists))
+                }
+            } else if let id = stringVal(entry["sourceid"]) ?? stringVal(entry["id"]) ?? stringVal(entry["bangId"]),
+                      let name = stringVal(entry["name"]) {
+                let period = stringVal(entry["pub"]) ?? stringVal(entry["info"]) ?? "每天"
+                flatSummaries.append(
+                    TopListSummary(
+                        id: id,
+                        sourceId: sourceId,
+                        title: name,
+                        description: period,
+                        artworkURL: cleanArtworkURL(stringVal(entry["pic"]) ?? stringVal(entry["pic2"])),
+                        rawPayload: ["bangId": .string(id), "period": .string(period)]
+                    )
+                )
+            }
+        }
+        if !groups.isEmpty { return groups }
+        if !flatSummaries.isEmpty {
+            return [TopListGroup(id: "kw-official", title: "酷我官方榜", lists: flatSummaries)]
+        }
+        return nil
     }
 
     func fetchKuwoTopListDetail(list: TopListSummary, page: Int) async throws -> PlaylistDetailPage {
-        let pn = max(0, page - 1)
-        let json = try await sendJSONRequest(
-            scheme: "http",
+        let pn0 = max(0, page - 1)
+        let pn1 = max(1, page)
+
+        // 1. Primary: kbangserver.kuwo.cn/ksong.s (no login/CSRF required, try HTTP & HTTPS)
+        if let json = try? await sendKuwoJSON(
             host: Self.kwBangHost,
             path: "/ksong.s",
             query: [
                 ("from", "pc"),
                 ("fmt", "json"),
-                ("pn", String(pn)),
+                ("pn", String(pn0)),
                 ("rn", "30"),
                 ("type", "bang"),
                 ("data", "content"),
@@ -80,9 +212,32 @@ extension OfficialCatalogProvider {
                 ("pcmp4", "1"),
                 ("isbang", "1")
             ],
-            refererHost: Self.kwRefHost
+            preferHTTPS: false
+        ),
+           let musicList = json["musiclist"] as? [[String: Any]] {
+            let tracks = musicList.compactMap { parseKuwoTrack($0) }
+            if !tracks.isEmpty {
+                return PlaylistDetailPage(tracks: tracks, isEnd: tracks.count < 30)
+            }
+        }
+
+        // 2. Fallback: m.kuwo.cn mobile rank music endpoint
+        let mobileJSON = try await sendKuwoJSON(
+            host: Self.kwMHost,
+            path: "/newh5app/api/mobile/v1/music/rank",
+            query: [
+                ("bangId", list.id),
+                ("pn", String(pn1)),
+                ("rn", "30")
+            ],
+            preferHTTPS: true,
+            refererHost: Self.kwMHost
         )
-        guard let musicList = json["musiclist"] as? [[String: Any]] else {
+        let data = mobileJSON["data"] as? [String: Any]
+        let musicList = (data?["musicList"] as? [[String: Any]])
+            ?? (data?["list"] as? [[String: Any]])
+            ?? (mobileJSON["musiclist"] as? [[String: Any]])
+        guard let musicList else {
             throw OfficialCatalogError.invalidResponse(platform: .kw)
         }
         let tracks = musicList.compactMap { parseKuwoTrack($0) }
@@ -90,13 +245,17 @@ extension OfficialCatalogProvider {
     }
 
     func fetchKuwoNewSongs() async throws -> [Track] {
-        let newList = TopListSummary(id: "17", sourceId: sourceId, title: "酷我新歌榜")
-        return try await fetchKuwoTopListDetail(list: newList, page: 1).tracks
+        for (id, title) in [("17", "酷我新歌榜"), ("93", "酷我飙升榜"), ("16", "酷我热歌榜")] {
+            let list = TopListSummary(id: id, sourceId: sourceId, title: title)
+            if let detail = try? await fetchKuwoTopListDetail(list: list, page: 1), !detail.tracks.isEmpty {
+                return detail.tracks
+            }
+        }
+        throw OfficialCatalogError.emptyResult(platform: .kw)
     }
 
     func fetchKuwoNewAlbums() async throws -> [OfficialAlbumSummary] {
-        let json = try await sendJSONRequest(
-            scheme: "http",
+        let json = try await sendKuwoJSON(
             host: Self.kwSearchHost,
             path: "/r.s",
             query: [
@@ -108,7 +267,7 @@ extension OfficialCatalogProvider {
                 ("encoding", "utf8"),
                 ("rformat", "json")
             ],
-            refererHost: Self.kwRefHost
+            preferHTTPS: false
         )
         guard let albumlist = json["albumlist"] as? [[String: Any]], !albumlist.isEmpty else {
             throw OfficialCatalogError.emptyResult(platform: .kw)
@@ -134,8 +293,7 @@ extension OfficialCatalogProvider {
     }
 
     func fetchKuwoAlbumTracks(albumId: String) async throws -> [Track] {
-        let json = try await sendJSONRequest(
-            scheme: "http",
+        let json = try await sendKuwoJSON(
             host: Self.kwSearchHost,
             path: "/r.s",
             query: [
@@ -146,15 +304,15 @@ extension OfficialCatalogProvider {
                 ("encoding", "utf8"),
                 ("rformat", "json")
             ],
-            refererHost: Self.kwRefHost
+            preferHTTPS: false
         )
         let musiclist = json["musiclist"] as? [[String: Any]] ?? []
         return musiclist.compactMap { parseKuwoTrack($0) }
     }
 
     func fetchKuwoRecommendSheets(page: Int) async throws -> PlaylistSearchPage {
-        let json = try await sendJSONRequest(
-            scheme: "http",
+        // 1. Primary: wapi.kuwo.cn (try HTTPS then HTTP)
+        if let json = try? await sendKuwoJSON(
             host: Self.kwWapiHost,
             path: "/api/pc/classify/playlist/getRcmPlayList",
             query: [
@@ -165,41 +323,70 @@ extension OfficialCatalogProvider {
                 ("rn", "30"),
                 ("order", "hot")
             ],
-            refererHost: Self.kwRefHost
+            preferHTTPS: true
+        ),
+           let data = json["data"] as? [String: Any],
+           let list = data["data"] as? [[String: Any]] {
+            let sheets = parseKuwoSheets(from: list)
+            if !sheets.isEmpty {
+                return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 30)
+            }
+        }
+
+        // 2. Fallback: m.kuwo.cn mobile recommended playlists
+        let mobileJSON = try await sendKuwoJSON(
+            host: Self.kwMHost,
+            path: "/newh5app/api/mobile/v1/typelist/playlist",
+            query: [
+                ("order", "hot"),
+                ("pn", String(max(1, page))),
+                ("rn", "30")
+            ],
+            preferHTTPS: true,
+            refererHost: Self.kwMHost
         )
-        guard let data = json["data"] as? [String: Any],
-              let list = data["data"] as? [[String: Any]] else {
+        let data = mobileJSON["data"] as? [String: Any]
+        let list = (data?["data"] as? [[String: Any]])
+            ?? (data?["list"] as? [[String: Any]])
+            ?? (mobileJSON["data"] as? [[String: Any]])
+        guard let list else {
             throw OfficialCatalogError.invalidResponse(platform: .kw)
         }
-        let sheets: [RemotePlaylist] = list.compactMap { item in
-            guard let id = stringVal(item["id"]),
+        let sheets = parseKuwoSheets(from: list)
+        return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 30)
+    }
+
+    private func parseKuwoSheets(from list: [[String: Any]]) -> [RemotePlaylist] {
+        list.compactMap { item in
+            guard let id = stringVal(item["id"]) ?? stringVal(item["pid"]),
                   let title = stringVal(item["name"]) else { return nil }
             return RemotePlaylist(
                 id: id,
                 sourceId: sourceId,
                 platformCode: .kw,
                 title: title,
-                artist: stringVal(item["uname"]),
-                artworkURL: cleanArtworkURL(stringVal(item["img"])),
-                playCount: intVal(item["listencnt"]),
-                worksNum: intVal(item["total"]),
-                description: stringVal(item["desc"]),
+                artist: stringVal(item["uname"]) ?? stringVal(item["userName"]),
+                artworkURL: cleanArtworkURL(stringVal(item["img"]) ?? stringVal(item["pic"])),
+                playCount: intVal(item["listencnt"]) ?? intVal(item["playCnt"]),
+                worksNum: intVal(item["total"]) ?? intVal(item["songNum"]),
+                description: stringVal(item["desc"]) ?? stringVal(item["info"]),
                 rawPayload: ["pid": .string(id)]
             )
         }
-        return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 30)
     }
 
     func fetchKuwoPlaylistDetail(sheet: RemotePlaylist, page: Int) async throws -> PlaylistDetailPage {
-        let pn = max(0, page - 1)
-        let json = try await sendJSONRequest(
-            scheme: "http",
+        let pn0 = max(0, page - 1)
+        let pn1 = max(1, page)
+
+        // 1. Primary: nplserver.kuwo.cn/pl.svc (HTTP/HTTPS)
+        if let json = try? await sendKuwoJSON(
             host: Self.kwPlHost,
             path: "/pl.svc",
             query: [
                 ("op", "getlistinfo"),
                 ("pid", sheet.id),
-                ("pn", String(pn)),
+                ("pn", String(pn0)),
                 ("rn", "30"),
                 ("encode", "utf8"),
                 ("identity", "kuwo"),
@@ -207,9 +394,28 @@ extension OfficialCatalogProvider {
                 ("vipver", "MUSIC_9.0.5.0_W1"),
                 ("newver", "1")
             ],
-            refererHost: Self.kwRefHost
+            preferHTTPS: false
+        ),
+           let musicList = json["musiclist"] as? [[String: Any]] {
+            let tracks = musicList.compactMap { parseKuwoTrack($0) }
+            if !tracks.isEmpty {
+                return PlaylistDetailPage(playlist: sheet, tracks: tracks, isEnd: tracks.count < 30)
+            }
+        }
+
+        // 2. Fallback: m.kuwo.cn mobile playlist detail
+        let mobileJSON = try await sendKuwoJSON(
+            host: Self.kwMHost,
+            path: "/newh5app/api/mobile/v1/music/playlist/\(sheet.id)",
+            query: [("pn", String(pn1)), ("rn", "30")],
+            preferHTTPS: true,
+            refererHost: Self.kwMHost
         )
-        guard let musicList = json["musiclist"] as? [[String: Any]] else {
+        let data = mobileJSON["data"] as? [String: Any]
+        let musicList = (data?["musicList"] as? [[String: Any]])
+            ?? (data?["list"] as? [[String: Any]])
+            ?? (mobileJSON["musiclist"] as? [[String: Any]])
+        guard let musicList else {
             throw OfficialCatalogError.invalidResponse(platform: .kw)
         }
         let tracks = musicList.compactMap { parseKuwoTrack($0) }
@@ -217,15 +423,17 @@ extension OfficialCatalogProvider {
     }
 
     func searchKuwo(query: String, page: Int) async throws -> SearchPage {
-        let pn = max(0, page - 1)
-        let json = try await sendJSONRequest(
-            scheme: "http",
+        let pn0 = max(0, page - 1)
+        let pn1 = max(1, page)
+
+        // 1. Primary: search.kuwo.cn/r.s (HTTP/HTTPS, supports relaxed single-quoted JSON)
+        if let json = try? await sendKuwoJSON(
             host: Self.kwSearchHost,
             path: "/r.s",
             query: [
                 ("client", "kt"),
                 ("all", query),
-                ("pn", String(pn)),
+                ("pn", String(pn0)),
                 ("rn", "20"),
                 ("uid", "794762570"),
                 ("ver", "kwplayer_ar_9.2.2.1"),
@@ -241,22 +449,45 @@ extension OfficialCatalogProvider {
                 ("mobi", "1"),
                 ("issubtitle", "1")
             ],
-            refererHost: Self.kwRefHost
+            preferHTTPS: false
+        ),
+           let abslist = json["abslist"] as? [[String: Any]] {
+            let tracks = abslist.compactMap { parseKuwoTrack($0) }
+            if !tracks.isEmpty {
+                return SearchPage(tracks: tracks, isEnd: tracks.count < 20)
+            }
+        }
+
+        // 2. Fallback: m.kuwo.cn mobile search API
+        let mobileJSON = try await sendKuwoJSON(
+            host: Self.kwMHost,
+            path: "/newh5app/api/mobile/v1/search/all",
+            query: [
+                ("key", query),
+                ("pn", String(pn1)),
+                ("rn", "20")
+            ],
+            preferHTTPS: true,
+            refererHost: Self.kwMHost
         )
-        guard let abslist = json["abslist"] as? [[String: Any]] else {
+        let data = mobileJSON["data"] as? [String: Any]
+        let list = (data?["list"] as? [[String: Any]])
+            ?? (data?["musicList"] as? [[String: Any]])
+            ?? (mobileJSON["abslist"] as? [[String: Any]])
+        guard let list else {
             throw OfficialCatalogError.invalidResponse(platform: .kw)
         }
-        let tracks = abslist.compactMap { parseKuwoTrack($0) }
+        let tracks = list.compactMap { parseKuwoTrack($0) }
         return SearchPage(tracks: tracks, isEnd: tracks.count < 20)
     }
 
     func fetchKuwoLyric(track: Track) async throws -> LyricPayload? {
         let rid = track.rawPayload?["rid"]?.stringValue ?? track.id
-        let json = try await sendJSONRequest(
-            scheme: "http",
+        let json = try await sendKuwoJSON(
             host: Self.kwMHost,
             path: "/newh5/singles/songinfoandlrc",
             query: [("musicId", rid)],
+            preferHTTPS: true,
             refererHost: Self.kwMHost
         )
         guard let data = json["data"] as? [String: Any],

@@ -3,15 +3,65 @@ import Foundation
 // MARK: - 1. 酷狗音乐 (KG)
 
 extension OfficialCatalogProvider {
+    private static let kgPrimaryMobileHost = "mobilecdn.kugou.com"
     private static let kgMobileHost = "mobilecdnbj.kugou.com"
     private static let kgMHost = "m.kugou.com"
     private static let kgSearchHost = "songsearch.kugou.com"
+    private static let kgComplexSearchHost = "complexsearch.kugou.com"
     private static let kgKrcHost = "krcs.kugou.com"
     private static let kgLrcHost = "lyrics.kugou.com"
 
+    private static let kgCuratedCharts: [(id: String, title: String, period: String)] = [
+        ("8888", "酷狗TOP500", "每天"),
+        ("6666", "酷狗飙升榜", "每天"),
+        ("31308", "华语新歌榜", "每天"),
+        ("31310", "欧美新歌榜", "每天"),
+        ("31311", "韩国新歌榜", "每天"),
+        ("31312", "日本新歌榜", "每天"),
+        ("23784", "网络红歌榜", "每周"),
+        ("33160", "电音热歌榜", "每周"),
+        ("33162", "ACG新歌榜", "每周"),
+        ("37361", "酷狗雷达榜", "每天")
+    ]
+
+    /// Tries Kugou mobile CDN endpoints across both primary/Beijing hosts and HTTPS/HTTP
+    /// so TLS or regional node blocks on `mobilecdnbj.kugou.com` transparently fail over.
+    private func sendKugouMobileJSON(
+        path: String,
+        query: [(String, String)]
+    ) async throws -> [String: Any] {
+        let candidates: [(scheme: String, host: String)] = [
+            ("https", Self.kgPrimaryMobileHost),
+            ("http", Self.kgPrimaryMobileHost),
+            ("https", Self.kgMobileHost),
+            ("http", Self.kgMobileHost)
+        ]
+        var lastError: Error?
+        for candidate in candidates {
+            do {
+                let json = try await sendJSONRequest(
+                    scheme: candidate.scheme,
+                    host: candidate.host,
+                    path: path,
+                    query: query,
+                    refererHost: Self.kgMHost
+                )
+                if let errcode = intVal(json["errcode"]), errcode != 0, json["data"] == nil {
+                    continue
+                }
+                return json
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? OfficialCatalogError.invalidResponse(platform: .kg)
+    }
+
     func fetchKugouTopLists() async throws -> [TopListGroup] {
-        let json = try await sendJSONRequest(
-            host: Self.kgMobileHost,
+        // 1. Primary: Kugou mobile API v3 rank list (multi-host HTTPS/HTTP)
+        if let json = try? await sendKugouMobileJSON(
             path: "/api/v3/rank/list",
             query: [
                 ("version", "9108"),
@@ -21,14 +71,54 @@ extension OfficialCatalogProvider {
                 ("apiver", "6"),
                 ("area_code", "1"),
                 ("withsong", "1")
-            ],
-            refererHost: Self.kgMHost
-        )
-        guard let data = json["data"] as? [String: Any],
-              let info = data["info"] as? [[String: Any]] else {
-            throw OfficialCatalogError.invalidResponse(platform: .kg)
+            ]
+        ),
+           let data = json["data"] as? [String: Any],
+           let info = data["info"] as? [[String: Any]] {
+            let summaries = buildKugouRankSummaries(from: info)
+            if !summaries.isEmpty {
+                return [TopListGroup(id: "kg-official", title: "酷狗官方榜", lists: summaries)]
+            }
         }
 
+        // 2. Fallback: m.kugou.com rank list JSON (skipped if geo-blocked with outsidetpl.html)
+        if let json = try? await sendJSONRequest(
+            host: Self.kgMHost,
+            path: "/rank/list",
+            query: [("json", "true")],
+            refererHost: Self.kgMHost
+        ),
+           let rank = json["rank"] as? [String: Any],
+           let info = rank["list"] as? [[String: Any]] {
+            let summaries = buildKugouRankSummaries(from: info)
+            if !summaries.isEmpty {
+                return [TopListGroup(id: "kg-official", title: "酷狗官方榜", lists: summaries)]
+            }
+        }
+
+        // 3. Verified curated fallback: probe TOP500 (8888) song list; if live songs return, expose official charts
+        let probe = TopListSummary(id: "8888", sourceId: sourceId, title: "酷狗TOP500")
+        let probeDetail = try await fetchKugouTopListDetail(list: probe, page: 1)
+        guard !probeDetail.tracks.isEmpty else {
+            throw OfficialCatalogError.emptyResult(platform: .kg)
+        }
+        let summaries = Self.kgCuratedCharts.enumerated().map { idx, entry in
+            TopListSummary(
+                id: entry.id,
+                sourceId: sourceId,
+                title: entry.title,
+                description: entry.period,
+                artworkURL: idx == 0 ? probeDetail.tracks.first?.artworkURL : nil,
+                rawPayload: [
+                    "rankid": .string(entry.id),
+                    "period": .string(entry.period)
+                ]
+            )
+        }
+        return [TopListGroup(id: "kg-official", title: "酷狗官方榜", lists: summaries)]
+    }
+
+    private func buildKugouRankSummaries(from info: [[String: Any]]) -> [TopListSummary] {
         var summaries: [TopListSummary] = []
         for item in info {
             guard let rankId = stringVal(item["rankid"]),
@@ -50,20 +140,18 @@ extension OfficialCatalogProvider {
             )
         }
 
-        let preferredOrder = ["8888", "31310", "6666", "31308", "23784", "33160"]
+        let preferredOrder = ["8888", "6666", "31308", "31310", "23784", "33160"]
         summaries.sort { lhs, rhs in
             let lIdx = preferredOrder.firstIndex(of: lhs.id) ?? Int.max
             let rIdx = preferredOrder.firstIndex(of: rhs.id) ?? Int.max
             if lIdx != rIdx { return lIdx < rIdx }
             return false
         }
-
-        return [TopListGroup(id: "kg-official", title: "酷狗官方榜", lists: summaries)]
+        return summaries
     }
 
     func fetchKugouTopListDetail(list: TopListSummary, page: Int) async throws -> PlaylistDetailPage {
-        let json = try await sendJSONRequest(
-            host: Self.kgMobileHost,
+        let json = try await sendKugouMobileJSON(
             path: "/api/v3/rank/song",
             query: [
                 ("version", "9108"),
@@ -74,8 +162,7 @@ extension OfficialCatalogProvider {
                 ("page", String(max(1, page))),
                 ("rankid", list.id),
                 ("with_res_tag", "0")
-            ],
-            refererHost: Self.kgMHost
+            ]
         )
         guard let data = json["data"] as? [String: Any],
               let info = data["info"] as? [[String: Any]] else {
@@ -92,6 +179,10 @@ extension OfficialCatalogProvider {
         if let detail = try? await fetchKugouTopListDetail(list: newSongList, page: 1), !detail.tracks.isEmpty {
             return detail.tracks
         }
+        let topList = TopListSummary(id: "8888", sourceId: sourceId, title: "酷狗TOP500")
+        if let detail = try? await fetchKugouTopListDetail(list: topList, page: 1), !detail.tracks.isEmpty {
+            return detail.tracks
+        }
         let json = try await sendJSONRequest(
             host: Self.kgMHost,
             path: "/",
@@ -103,8 +194,7 @@ extension OfficialCatalogProvider {
     }
 
     func fetchKugouNewAlbums() async throws -> [OfficialAlbumSummary] {
-        let json = try await sendJSONRequest(
-            host: Self.kgMobileHost,
+        let json = try await sendKugouMobileJSON(
             path: "/api/v3/album/list",
             query: [
                 ("version", "9108"),
@@ -112,8 +202,7 @@ extension OfficialCatalogProvider {
                 ("type", "1"),
                 ("pagesize", "20"),
                 ("page", "1")
-            ],
-            refererHost: Self.kgMHost
+            ]
         )
         guard let data = json["data"] as? [String: Any],
               let info = data["info"] as? [[String: Any]] else {
@@ -137,8 +226,7 @@ extension OfficialCatalogProvider {
     }
 
     func fetchKugouAlbumTracks(albumId: String) async throws -> [Track] {
-        let json = try await sendJSONRequest(
-            host: Self.kgMobileHost,
+        let json = try await sendKugouMobileJSON(
             path: "/api/v3/album/song",
             query: [
                 ("version", "9108"),
@@ -146,8 +234,7 @@ extension OfficialCatalogProvider {
                 ("pagesize", "50"),
                 ("page", "1"),
                 ("albumid", albumId)
-            ],
-            refererHost: Self.kgMHost
+            ]
         )
         guard let data = json["data"] as? [String: Any],
               let info = data["info"] as? [[String: Any]] else {
@@ -157,6 +244,27 @@ extension OfficialCatalogProvider {
     }
 
     func fetchKugouRecommendSheets(page: Int) async throws -> PlaylistSearchPage {
+        // 1. Primary: Kugou mobile API v3 category special (avoids m.kugou.com outsidetpl.html block)
+        if let json = try? await sendKugouMobileJSON(
+            path: "/api/v3/category/special",
+            query: [
+                ("plat", "0"),
+                ("version", "9108"),
+                ("sort", "3"),
+                ("categoryid", "0"),
+                ("page", String(max(1, page))),
+                ("pagesize", "30")
+            ]
+        ),
+           let data = json["data"] as? [String: Any],
+           let info = data["info"] as? [[String: Any]] {
+            let sheets = parseKugouSheets(from: info)
+            if !sheets.isEmpty {
+                return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 20)
+            }
+        }
+
+        // 2. Fallback: m.kugou.com plist/index
         let json = try await sendJSONRequest(
             host: Self.kgMHost,
             path: "/plist/index",
@@ -171,7 +279,12 @@ extension OfficialCatalogProvider {
               let info = list["info"] as? [[String: Any]] else {
             throw OfficialCatalogError.invalidResponse(platform: .kg)
         }
-        let sheets: [RemotePlaylist] = info.compactMap { item in
+        let sheets = parseKugouSheets(from: info)
+        return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 20)
+    }
+
+    private func parseKugouSheets(from info: [[String: Any]]) -> [RemotePlaylist] {
+        info.compactMap { item in
             guard let id = stringVal(item["specialid"]),
                   let title = stringVal(item["specialname"]) else { return nil }
             return RemotePlaylist(
@@ -179,7 +292,7 @@ extension OfficialCatalogProvider {
                 sourceId: sourceId,
                 platformCode: .kg,
                 title: title,
-                artist: stringVal(item["username"]),
+                artist: stringVal(item["username"]) ?? stringVal(item["nickname"]),
                 artworkURL: cleanArtworkURL(stringVal(item["imgurl"])),
                 playCount: intVal(item["playcount"]),
                 worksNum: intVal(item["songcount"]),
@@ -187,12 +300,10 @@ extension OfficialCatalogProvider {
                 rawPayload: ["specialid": .string(id)]
             )
         }
-        return PlaylistSearchPage(playlists: sheets, isEnd: sheets.count < 20)
     }
 
     func fetchKugouPlaylistDetail(sheet: RemotePlaylist, page: Int) async throws -> PlaylistDetailPage {
-        let json = try await sendJSONRequest(
-            host: Self.kgMobileHost,
+        let json = try await sendKugouMobileJSON(
             path: "/api/v3/special/song",
             query: [
                 ("specialid", sheet.id),
@@ -200,8 +311,7 @@ extension OfficialCatalogProvider {
                 ("pagesize", "30"),
                 ("plat", "0"),
                 ("version", "9108")
-            ],
-            refererHost: Self.kgMHost
+            ]
         )
         guard let data = json["data"] as? [String: Any],
               let info = data["info"] as? [[String: Any]] else {
@@ -213,24 +323,59 @@ extension OfficialCatalogProvider {
     }
 
     func searchKugou(query: String, page: Int) async throws -> SearchPage {
-        let json = try await sendJSONRequest(
-            host: Self.kgSearchHost,
-            path: "/song_search_v2",
-            query: [
-                ("keyword", query),
-                ("page", String(max(1, page))),
-                ("pagesize", "20"),
-                ("platform", "WebFilter")
-            ],
-            refererHost: "www.kugou.com"
-        )
-        guard let data = json["data"] as? [String: Any],
-              let lists = data["lists"] as? [[String: Any]] else {
-            throw OfficialCatalogError.invalidResponse(platform: .kg)
+        let pageStr = String(max(1, page))
+        let searchCandidates: [(scheme: String, host: String, path: String, query: [(String, String)])] = [
+            (
+                "https",
+                Self.kgSearchHost,
+                "/song_search_v2",
+                [("keyword", query), ("page", pageStr), ("pagesize", "20"), ("platform", "WebFilter")]
+            ),
+            (
+                "http",
+                Self.kgSearchHost,
+                "/song_search_v2",
+                [("keyword", query), ("page", pageStr), ("pagesize", "20"), ("platform", "WebFilter")]
+            ),
+            (
+                "https",
+                Self.kgComplexSearchHost,
+                "/v2/search/song",
+                [("keyword", query), ("page", pageStr), ("pagesize", "20"), ("platform", "WebFilter")]
+            ),
+            (
+                "http",
+                Self.kgPrimaryMobileHost,
+                "/api/v3/search/song",
+                [("format", "json"), ("keyword", query), ("page", pageStr), ("pagesize", "20"), ("showtype", "1")]
+            )
+        ]
+
+        var lastError: Error?
+        for candidate in searchCandidates {
+            do {
+                let json = try await sendJSONRequest(
+                    scheme: candidate.scheme,
+                    host: candidate.host,
+                    path: candidate.path,
+                    query: candidate.query,
+                    refererHost: "www.kugou.com"
+                )
+                guard let data = json["data"] as? [String: Any] else { continue }
+                let lists = (data["lists"] as? [[String: Any]]) ?? (data["info"] as? [[String: Any]])
+                guard let lists, !lists.isEmpty else { continue }
+                let tracks = lists.compactMap { parseKugouTrack($0) }
+                if !tracks.isEmpty {
+                    let total = intVal(data["total"]) ?? tracks.count
+                    return SearchPage(tracks: tracks, isEnd: page * 20 >= total || tracks.isEmpty)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
         }
-        let tracks = lists.compactMap { parseKugouTrack($0) }
-        let total = intVal(data["total"]) ?? tracks.count
-        return SearchPage(tracks: tracks, isEnd: page * 20 >= total || tracks.isEmpty)
+        throw lastError ?? OfficialCatalogError.invalidResponse(platform: .kg)
     }
 
     func fetchKugouLyric(track: Track) async throws -> LyricPayload? {

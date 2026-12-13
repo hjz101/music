@@ -95,6 +95,9 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private weak var equalizerAttachingItem: AVPlayerItem?
     private let resourceLoaderQueue = DispatchQueue(label: "com.hjz101.music.streamcache.loader")
     private var activeLoaderDelegate: CachingResourceLoaderDelegate?
+    private var activeSource: ResolvedMediaSource?
+    private var activeCacheKey: String?
+    private var didFallbackToDirectStream = false
 
     private struct PreloadedItemEntry {
         let url: URL
@@ -231,6 +234,9 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         equalizerAttachingItem = nil
         activeLoaderDelegate?.invalidate()
         activeLoaderDelegate = nil
+        activeSource = source
+        activeCacheKey = cacheKey
+        didFallbackToDirectStream = false
         isCurrentItemReady = false
         pendingSeekTime = nil
 
@@ -250,7 +256,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             promotedGaplessly = (player.currentItem === item)
         } else {
             clearPreload()
-            let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: true)
+            let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: true, allowCachingProxy: true)
             activeLoaderDelegate = built.loaderDelegate
             item = built.item
         }
@@ -298,21 +304,78 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             }
             self.syncEqualizerMixIfNeeded(for: observedItem)
         case .failed:
-            let msg = observedItem.error?.localizedDescription ?? "音频加载失败"
+            // If a caching-proxy item fails (e.g. quirky CDN Range/MIME/container behavior under
+            // AVAssetResourceLoaderDelegate), transparently retry once with direct AVURLAsset streaming.
+            if activeLoaderDelegate != nil,
+               !didFallbackToDirectStream,
+               let source = activeSource,
+               !source.isLocalFile {
+                retryActiveSourceDirectly(source: source, cacheKey: activeCacheKey)
+                return
+            }
+            let msg = Self.describePlaybackError(observedItem.error)
             self.onPlaybackFailed?(LogRedactor.redact(msg))
         default:
             break
         }
     }
 
+    private func retryActiveSourceDirectly(source: ResolvedMediaSource, cacheKey: String?) {
+        didFallbackToDirectStream = true
+        let preservedSeek = pendingSeekTime
+        cleanupItemObservers()
+        equalizerAttachTask?.cancel()
+        equalizerAttachTask = nil
+        equalizerAttachingItem = nil
+        activeLoaderDelegate?.invalidate()
+        activeLoaderDelegate = nil
+        isCurrentItemReady = false
+        pendingSeekTime = preservedSeek
+
+        let built = buildPlayerItem(source: source, cacheKey: cacheKey, markActiveCacheKey: false, allowCachingProxy: false)
+        let item = built.item
+        activeItem = item
+
+        let itemObservers = Self.makeItemObservers(for: item, owner: self)
+        itemStatusObservation = itemObservers.statusObservation
+        endObserver = itemObservers.endObserver
+        failObserver = itemObservers.failObserver
+
+        player.removeAllItems()
+        player.insert(item, after: nil)
+        play()
+
+        if item.status == .readyToPlay || item.status == .failed {
+            handleObservedStatus(for: item)
+        }
+    }
+
+    private static func describePlaybackError(_ error: Error?) -> String {
+        guard let error else { return "音频加载失败" }
+        let nsError = error as NSError
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            let underDesc = underlying.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !underDesc.isEmpty && underDesc != nsError.localizedDescription {
+                return "\(underDesc) (\(underlying.code))"
+            }
+            return "\(nsError.localizedDescription) (\(underlying.domain):\(underlying.code))"
+        }
+        if nsError.domain == AVFoundationErrorDomain && nsError.code == -11800 {
+            return "音频流无法解析或链接已失效，请切换音质或音源"
+        }
+        return nsError.localizedDescription
+    }
+
     private func buildPlayerItem(
         source: ResolvedMediaSource,
         cacheKey: String?,
-        markActiveCacheKey: Bool
+        markActiveCacheKey: Bool,
+        allowCachingProxy: Bool = true
     ) -> (item: AVPlayerItem, loaderDelegate: CachingResourceLoaderDelegate?) {
         let asset: AVURLAsset
         var loaderDelegate: CachingResourceLoaderDelegate?
-        if !source.isLocalFile,
+        if allowCachingProxy,
+           !source.isLocalFile,
            let cacheManager = streamCacheManager,
            let cacheKey,
            cacheManager.isCacheable(source: source),
