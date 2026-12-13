@@ -2,11 +2,18 @@ import Foundation
 
 public struct PlaybackResolutionAttempt: Equatable, Sendable {
     public let resolverId: String
+    public let resolverDisplayName: String?
     public let quality: AudioQuality
     public let errorDescription: String
 
-    public init(resolverId: String, quality: AudioQuality, errorDescription: String) {
+    public init(
+        resolverId: String,
+        resolverDisplayName: String? = nil,
+        quality: AudioQuality,
+        errorDescription: String
+    ) {
         self.resolverId = resolverId
+        self.resolverDisplayName = resolverDisplayName
         self.quality = quality
         self.errorDescription = errorDescription
     }
@@ -23,7 +30,7 @@ public enum PlaybackResolutionError: Error, LocalizedError, Sendable {
             }
             let summary = attempts
                 .prefix(3)
-                .map { "\($0.resolverId)(\($0.quality.rawValue)): \($0.errorDescription)" }
+                .map { "\($0.resolverDisplayName ?? $0.resolverId)(\($0.quality.rawValue)): \($0.errorDescription)" }
                 .joined(separator: "; ")
             return "所有可用音源均解析失败：\(summary)"
         }
@@ -120,6 +127,7 @@ public struct PlaybackResolver: Sendable {
                     attempts.append(
                         PlaybackResolutionAttempt(
                             resolverId: resolver.resolverId,
+                            resolverDisplayName: resolver.displayName,
                             quality: quality,
                             errorDescription: LogRedactor.redact(error.localizedDescription)
                         )
@@ -155,10 +163,13 @@ public struct PlaybackResolver: Sendable {
                 return try await originProvider.resolveMedia(track: track, quality: quality)
             } catch is CancellationError {
                 throw CancellationError()
+            } catch PluginError.unsupportedCapability {
+                break
             } catch {
                 attempts.append(
                     PlaybackResolutionAttempt(
                         resolverId: originProvider.sourceId,
+                        resolverDisplayName: originProvider.displayName,
                         quality: quality,
                         errorDescription: LogRedactor.redact(error.localizedDescription)
                     )

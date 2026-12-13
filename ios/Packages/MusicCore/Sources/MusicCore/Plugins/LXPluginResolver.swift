@@ -26,6 +26,19 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
         )
         try ctx.loadBootstrap(named: "bootstrap-lx")
 
+        let scriptInfoObj: [String: Any] = [
+            "name": header["name"] ?? pluginId,
+            "description": header["description"] ?? "",
+            "version": header["version"] ?? "1.0.0",
+            "author": header["author"] ?? "",
+            "homepage": header["homepage"] ?? "",
+            "rawScript": code
+        ]
+        if let infoData = try? JSONSerialization.data(withJSONObject: scriptInfoObj),
+           let infoJson = String(data: infoData, encoding: .utf8) {
+            _ = try? ctx.callFunctionSync("__lxSetScriptInfo", arguments: [infoJson])
+        }
+
         let initBox = LXInitBox()
         ctx.setLxInitedHandler { payload in
             initBox.fulfill(payload)
@@ -51,8 +64,20 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
                 guard let info = value as? [String: Any] else { continue }
                 let actions = info["actions"] as? [String] ?? ["musicUrl"]
                 guard actions.contains("musicUrl") else { continue }
-                let rawQualities = info["qualitys"] as? [String] ?? ["128k", "320k"]
-                let mapped = rawQualities.compactMap { AudioQuality(rawValue: $0.lowercased()) }
+                let rawQualities = (info["qualitys"] as? [String])
+                    ?? (info["qualities"] as? [String])
+                    ?? ["128k", "320k"]
+                let mapped = rawQualities.compactMap { raw -> AudioQuality? in
+                    let lowered = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if let exact = AudioQuality(rawValue: lowered) { return exact }
+                    switch lowered {
+                    case "128", "standard": return .q128k
+                    case "320", "high", "exhigh": return .q320k
+                    case "sq", "lossless": return .flac
+                    case "hr", "hi-res", "flac24", "lossless+": return .flac24bit
+                    default: return nil
+                    }
+                }
                 let uniqueSorted = Array(Set(mapped)).sorted()
                 if !uniqueSorted.isEmpty {
                     let normalized = PlatformCode.normalize(platformKey)
@@ -63,6 +88,10 @@ public final class LXPluginResolver: MediaURLResolver, @unchecked Sendable {
         }
 
         guard !supported.isEmpty else {
+            let lastLog = ctx.recentLogs().last(where: { $0.level == "error" })?.message
+            if let lastLog, !lastLog.isEmpty {
+                throw PluginError.invalidScript("LX 音源初始化失败（\(lastLog)）")
+            }
             throw PluginError.invalidScript("LX 音源未声明任何支持 musicUrl 的平台")
         }
 

@@ -897,6 +897,17 @@ extension OfficialCatalogProvider {
             let artist = stringVal(info["author"]) ?? "未知歌手"
             let coverDict = (info["cover_large"] as? [String: Any]) ?? (info["cover_medium"] as? [String: Any])
             let coverURL = (coverDict?["url_list"] as? [String])?.first
+            let playURLDict = info["play_url"] as? [String: Any]
+            let playURL = (playURLDict?["url_list"] as? [String])?.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+                ?? stringVal(playURLDict?["uri"])
+            var payload: [String: JSONValue] = [
+                "id": .string(id),
+                "songmid": .string(id),
+                "platform": .string("qs")
+            ]
+            if let playURL {
+                payload["playUrl"] = .string(playURL)
+            }
             return Track(
                 id: id,
                 sourceId: sourceId,
@@ -907,11 +918,7 @@ extension OfficialCatalogProvider {
                 album: stringVal(info["album"]),
                 artworkURL: cleanArtworkURL(coverURL),
                 duration: doubleVal(info["duration"]),
-                rawPayload: [
-                    "id": .string(id),
-                    "songmid": .string(id),
-                    "platform": .string("qs")
-                ]
+                rawPayload: payload
             )
         }
         guard !tracks.isEmpty else {

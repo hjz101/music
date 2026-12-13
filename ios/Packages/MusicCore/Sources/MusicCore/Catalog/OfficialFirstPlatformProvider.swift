@@ -42,6 +42,17 @@ public struct OfficialFirstPlatformProvider: MusicSourceProvider, Sendable {
                 lastError = error
             }
         }
+        if official.capabilities.contains(.resolveMedia) {
+            do {
+                return try await official.resolveMedia(track: track, quality: quality)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch PluginError.unsupportedCapability {
+                // Keep prior plugin error if any
+            } catch {
+                lastError = error
+            }
+        }
         throw lastError ?? PluginError.unsupportedCapability
     }
 

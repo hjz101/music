@@ -400,6 +400,7 @@ public final class AudioPlayerService {
     private var crossfadeVolumeFactor: Float = 1.0
     private var sleepTimerVolumeFactor: Float = 1.0
     private var lastLoadedTrackKey: String?
+    private var attemptedFallbackQualities: Set<AudioQuality> = []
     private var didApplyAutoResumeForCurrentGeneration = false
     private var pendingInitialSeekTarget: TimeInterval?
     private var pendingInitialSeekSetAt: Date = .distantPast
@@ -886,9 +887,17 @@ public final class AudioPlayerService {
 
     // MARK: - Private
 
-    private func loadAndPlay(index: Int, seekTo startPosition: TimeInterval, autoResumeBookmark: Bool = true) {
+    private func loadAndPlay(
+        index: Int,
+        seekTo startPosition: TimeInterval,
+        autoResumeBookmark: Bool = true,
+        overrideQuality: AudioQuality? = nil
+    ) {
         guard queue.indices.contains(index) else { return }
 
+        if overrideQuality == nil {
+            attemptedFallbackQualities = []
+        }
         checkpointLongAudioProgress(forceFlush: true)
         flushPendingListenSeconds()
         cancelFadeAndRestoreVolume(restoreSleepFade: false)
@@ -919,8 +928,8 @@ public final class AudioPlayerService {
             pendingInitialSeekTarget = nil
         }
         let targetKey = trackKey(track)
-        let quality = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
-        let reusablePreload = consumePreloadedIfValid(for: targetKey, requestedQuality: quality)
+        let quality = overrideQuality ?? (effectiveQualityProvider?(preferredQuality) ?? preferredQuality)
+        let reusablePreload = overrideQuality == nil ? consumePreloadedIfValid(for: targetKey, requestedQuality: quality) : nil
         let canGaplessReuse = (reusablePreload != nil && effectiveStartPosition == 0 && crossfadeDuration <= 0)
         // Only pause prior playback when we are not promoting an already-queued gapless item.
         if !canGaplessReuse {
@@ -1415,6 +1424,17 @@ public final class AudioPlayerService {
         }
         backend.onPlaybackFailed = { [weak self] message in
             guard let self, self.status != .loading, self.status != .idle else { return }
+            if let idx = self.currentIndex,
+               self.queue.indices.contains(idx),
+               self.queue[idx].sourceKind != .local,
+               self.currentTime < 2.0 {
+                let failedQuality = self.activeQuality ?? (self.effectiveQualityProvider?(self.preferredQuality) ?? self.preferredQuality)
+                self.attemptedFallbackQualities.insert(failedQuality)
+                if let nextQuality = failedQuality.fallbackChain().first(where: { !self.attemptedFallbackQualities.contains($0) }) {
+                    self.loadAndPlay(index: idx, seekTo: self.currentTime, autoResumeBookmark: false, overrideQuality: nextQuality)
+                    return
+                }
+            }
             self.flushPendingListenSeconds()
             self.cancelFadeAndRestoreVolume()
             self.invalidatePreload(clearBackend: true)

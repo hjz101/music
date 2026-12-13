@@ -31,7 +31,9 @@ public struct OfficialCatalogProvider: MusicSourceProvider, Sendable {
 
     public var capabilities: SourceCapabilities {
         switch platform {
-        case .kg, .tx, .wy, .kw, .mg, .qs:
+        case .qs:
+            return [.search, .topList, .recommendSheets, .sheetDetail, .lyric, .resolveMedia]
+        case .kg, .tx, .wy, .kw, .mg:
             return [.search, .topList, .recommendSheets, .sheetDetail, .lyric]
         case .custom:
             return []
@@ -50,6 +52,16 @@ public struct OfficialCatalogProvider: MusicSourceProvider, Sendable {
     }
 
     public func resolveMedia(track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+        if let rawPlayURL = track.rawPayload?["playUrl"]?.stringValue,
+           let url = URL(string: rawPlayURL),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return ResolvedMediaSource(
+                url: url,
+                quality: .q128k,
+                resolverId: sourceId
+            )
+        }
         throw PluginError.unsupportedCapability
     }
 
