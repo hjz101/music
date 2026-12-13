@@ -216,6 +216,25 @@ struct AudioPlayerServiceTests {
         #expect(snap.preferredQuality == .flac)
     }
 
+    @Test @MainActor func restoringSnapshotPersistsOnlyCompleteState() throws {
+        var persisted: [PlaybackSnapshot] = []
+        let service = AudioPlayerService(
+            backend: MockAudioPlayerBackend(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [] },
+            onSnapshotChanged: { persisted.append($0) }
+        )
+        let snapshot = PlaybackSnapshot(
+            queue: [makeTrack("restore")], currentIndex: 0, playMode: .loopOne,
+            positionSeconds: 88, preferredQuality: .q320k
+        )
+
+        service.restore(snapshot: snapshot)
+
+        #expect(persisted.count == 1)
+        #expect(persisted.first == snapshot)
+    }
+
     @Test @MainActor func resolutionFailureSetsFailedStatusWithoutCrashing() async throws {
         let backend = MockAudioPlayerBackend()
         let resolver = DelayedResolver(resolverId: "lx-1") { track, q in

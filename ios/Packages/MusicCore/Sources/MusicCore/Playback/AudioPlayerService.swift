@@ -410,6 +410,7 @@ public final class AudioPlayerService {
     private var abLoopAwaitingReset: Bool = false
     private var abLoopSeekInitiatedAt: Date = .distantPast
     private var pausedByHeadphoneDisconnect: Bool = false
+    private var suppressSnapshotPersistence = false
 
     public init(
         backend: any AudioPlayerBackend,
@@ -842,6 +843,11 @@ public final class AudioPlayerService {
     }
 
     public func restore(snapshot: PlaybackSnapshot) {
+        suppressSnapshotPersistence = true
+        defer {
+            suppressSnapshotPersistence = false
+            persistSnapshot()
+        }
         queue = snapshot.queue
         queueEntryIds = snapshot.queue.map { _ in UUID() }
         if let idx = snapshot.currentIndex, queue.indices.contains(idx) {
@@ -1567,6 +1573,7 @@ public final class AudioPlayerService {
     }
 
     private func persistSnapshot() {
+        guard !suppressSnapshotPersistence else { return }
         onSnapshotChanged?(makeSnapshot())
     }
 
