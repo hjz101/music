@@ -732,6 +732,10 @@ public final class AudioPlayerService {
     }
 
     public func setSleepTimer(_ mode: SleepTimerMode) {
+        setSleepTimer(mode, now: { Date() })
+    }
+
+    func setSleepTimer(_ mode: SleepTimerMode, now: @escaping @MainActor () -> Date) {
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
         sleepTimerVolumeFactor = 1.0
@@ -752,12 +756,12 @@ public final class AudioPlayerService {
                 return
             }
             sleepTimerMode = .countdown(seconds)
-            let deadline = Date().addingTimeInterval(seconds)
+            let deadline = now().addingTimeInterval(seconds)
             sleepTimerRemaining = seconds
             sleepTimerTask = Task { [weak self] in
                 while !Task.isCancelled {
                     guard let self else { return }
-                    let remaining = deadline.timeIntervalSinceNow
+                    let remaining = deadline.timeIntervalSince(now())
                     if remaining <= 0 {
                         self.sleepTimerTask = nil
                         self.sleepTimerRemaining = nil

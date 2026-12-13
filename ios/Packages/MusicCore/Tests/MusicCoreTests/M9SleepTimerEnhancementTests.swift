@@ -58,14 +58,19 @@ struct M9SleepTimerEnhancementTests {
         service.play(tracks: [track], startIndex: 0)
         await service.waitUntilLoadSettles()
 
-        service.sleepTimerFadeOutSeconds = 0.35
+        service.sleepTimerFadeOutSeconds = 30
         service.sleepTimerFinishCurrentTrack = false
         backend.volumeHistory.removeAll()
-        service.setSleepTimer(.countdown(0.35))
+        var now = Date(timeIntervalSinceReferenceDate: 0)
+        service.setSleepTimer(.countdown(30), now: { now })
+        now.addTimeInterval(15)
+        let faded = await waitUntil({ backend.volumeHistory.last == 0.25 })
+        #expect(faded)
+        #expect(service.status == .playing)
 
+        now.addTimeInterval(15)
         let paused = await waitUntil({ service.status == .paused && service.sleepTimerMode == .off }, timeout: 2.0)
         #expect(paused)
-        #expect(backend.volumeHistory.contains(where: { $0 < 0.95 && $0 >= 0.02 }))
         #expect(backend.volumeHistory.last == 1.0)
     }
 

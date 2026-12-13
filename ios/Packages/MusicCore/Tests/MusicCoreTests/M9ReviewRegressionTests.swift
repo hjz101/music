@@ -125,8 +125,10 @@ struct M9ReviewRegressionTests {
         service.play(tracks: [track], startIndex: 0)
         backend.onDurationUpdate?(100)
 
-        service.sleepTimerFadeOutSeconds = 0.4
-        service.setSleepTimer(.countdown(0.3))
+        service.sleepTimerFadeOutSeconds = 30
+        var now = Date(timeIntervalSinceReferenceDate: 0)
+        service.setSleepTimer(.countdown(30), now: { now })
+        now.addTimeInterval(15)
 
         // Wait until fade reduces volume below 0.9
         let faded = await waitUntil({
@@ -143,6 +145,7 @@ struct M9ReviewRegressionTests {
         #expect(!backend.events.contains(.volume(1.0)))
 
         // Wait for countdown expiration -> pause MUST precede volume(1.0)
+        now.addTimeInterval(15)
         let paused = await waitUntil({ service.status == .paused && service.sleepTimerMode == .off })
         #expect(paused)
         let pauseIdx = backend.events.firstIndex(of: .pause)
