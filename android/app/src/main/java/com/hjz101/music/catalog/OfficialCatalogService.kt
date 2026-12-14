@@ -642,21 +642,33 @@ class OfficialCatalogService(
     }
 
     private fun parseMiguTrack(o: JsonObject): Track? {
-        val id = o.str("copyrightId") ?: o.str("contentId") ?: o.str("id") ?: return null
+        val copyrightId = o.str("copyrightId")
+        val contentId = o.str("contentId")
+        val songId = o.str("songId") ?: o.str("id")
+        val id = copyrightId ?: contentId ?: songId ?: return null
         val title = o.str("songName") ?: o.str("name") ?: return null
-        val singers = (o["singers"] as? JsonArray)
+        val singers = o.str("singer") ?: o.str("singerName") ?: (o["singers"] as? JsonArray)
             ?.mapNotNull { (it as? JsonObject)?.str("name") }
             ?.filter { it.isNotBlank() }
             ?.joinToString(" / ")
             ?.takeIf { it.isNotBlank() }
-            ?: o.str("singer")
             ?: "未知歌手"
-        val album = (o["albums"] as? JsonArray)
+        val album = o.str("album") ?: o.str("albumName") ?: (o["albums"] as? JsonArray)
             ?.firstOrNull()?.let { (it as? JsonObject)?.str("name") }
-            ?: o.str("album")
-        val img = (o["imgItems"] as? JsonArray)
-            ?.firstOrNull()?.let { (it as? JsonObject)?.str("img") }
+        val img = (o["albumImgs"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonObject)?.str("img") }
+            ?: (o["imgItems"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonObject)?.str("img") }
+            ?: o.str("cover")
+            ?: o.str("picM")
             ?: o.str("albumImgs")
+        val payload = buildJsonObject {
+            put("id", id)
+            put("songmid", id)
+            put("platform", "mg")
+            copyrightId?.let { put("copyrightId", it) }
+            contentId?.let { put("contentId", it) }
+            songId?.let { put("songId", it) }
+            o.str("lyricUrl")?.let { put("lyricUrl", it) }
+        }.toString()
         return Track(
             id = id,
             sourceId = "official::mg",
@@ -665,7 +677,8 @@ class OfficialCatalogService(
             artist = singers,
             album = album,
             artworkUrl = cleanUrl(img),
-            durationSec = o.doubleVal("length")
+            durationSec = o.doubleVal("length"),
+            rawPayloadJson = payload
         )
     }
 

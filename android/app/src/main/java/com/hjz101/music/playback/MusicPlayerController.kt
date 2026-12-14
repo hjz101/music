@@ -11,6 +11,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -88,14 +89,12 @@ class MusicPlayerController(
                 val nextUrl = if (!loc.isNullOrBlank()) req.url.resolve(loc) else null
                 if (nextUrl != null && (nextUrl.scheme == "http" || nextUrl.scheme == "https")) {
                     resp.close()
-                    if (req.url.scheme == "https" && nextUrl.scheme == "http") {
-                        throw IOException("Blocked unsafe HTTPS -> HTTP stream redirect")
-                    }
                     val sameOrigin = req.url.scheme == nextUrl.scheme &&
                         req.url.host == nextUrl.host &&
                         req.url.port == nextUrl.port
+                    val schemeDowngrade = req.url.scheme == "https" && nextUrl.scheme == "http"
                     val builder = req.newBuilder().url(nextUrl)
-                    if (!sameOrigin) {
+                    if (!sameOrigin || schemeDowngrade) {
                         for (name in req.headers.names()) {
                             if (name.lowercase() in sensitive) builder.removeHeader(name)
                         }
@@ -117,7 +116,11 @@ class MusicPlayerController(
         .addInterceptor(safeRedirectInterceptor)
         .build()
 
+    private val defaultStreamUserAgent =
+        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
     private val httpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
+        .setUserAgent(defaultStreamUserAgent)
     private val dataSourceFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
@@ -158,11 +161,12 @@ class MusicPlayerController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val detail = formatPlaybackError(error)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         isLoading = false,
-                        errorMessage = LogRedactor.redact(error.localizedMessage ?: "播放失败")
+                        errorMessage = LogRedactor.redact(detail)
                     )
                 }
             }
@@ -229,6 +233,11 @@ class MusicPlayerController(
     fun togglePlayPause() {
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
+        } else if (exoPlayer.playerError != null || exoPlayer.playbackState == Player.STATE_IDLE) {
+            val idx = _state.value.currentIndex
+            if (idx >= 0) {
+                loadAndPlay(idx)
+            }
         } else if (exoPlayer.mediaItemCount > 0) {
             ensureMediaServiceStarted()
             exoPlayer.play()
@@ -404,7 +413,7 @@ class MusicPlayerController(
             val targetUri: Uri
             if (directUri != null) {
                 val hdrs = if (track.sourceId == "remote") remoteHeaderResolver(track.id) else emptyMap()
-                httpDataSourceFactory.setDefaultRequestProperties(hdrs)
+                applyStreamHeaders(hdrs)
                 targetUri = directUri
                 resolvedQuality = streamHit?.second ?: AudioQuality.FLAC
                 streamCacheManager?.activeKey = streamHit?.let { streamCacheManager.cacheKey(track, it.second) }
@@ -430,7 +439,7 @@ class MusicPlayerController(
                     _state.update { it.copy(isLoading = false, errorMessage = "无法解析该歌曲的播放链接，请确认已导入 LX/QT 或对应音源插件") }
                     return@launch
                 }
-                httpDataSourceFactory.setDefaultRequestProperties(resolved.headers)
+                applyStreamHeaders(resolved.headers)
                 targetUri = Uri.parse(resolved.url)
                 resolvedQuality = resolved.quality
                 streamCacheManager?.let { cache ->
@@ -474,6 +483,31 @@ class MusicPlayerController(
             ensureActive()
             if (loadGeneration.get() == gen && _state.value.currentTrack?.stableKey == track.stableKey) {
                 _state.update { it.copy(lyrics = lyricDoc) }
+            }
+        }
+    }
+
+    private fun applyStreamHeaders(headers: Map<String, String>) {
+        val merged = LinkedHashMap<String, String>()
+        merged["User-Agent"] = defaultStreamUserAgent
+        for ((k, v) in headers) {
+            if (k.isNotBlank() && v.isNotBlank()) {
+                merged[k] = v
+            }
+        }
+        httpDataSourceFactory.setDefaultRequestProperties(merged)
+    }
+
+    private fun formatPlaybackError(error: PlaybackException): String {
+        val cause = error.cause
+        return when (cause) {
+            is HttpDataSource.InvalidResponseCodeException ->
+                "音频流拒绝访问（HTTP ${cause.responseCode}），建议换源或降低音质重试"
+            is HttpDataSource.HttpDataSourceException ->
+                "音频流网络加载失败：${cause.cause?.localizedMessage ?: cause.localizedMessage ?: "连接中断"}"
+            else -> {
+                val rootMsg = cause?.localizedMessage?.takeIf { it.isNotBlank() }
+                if (rootMsg != null) "播放失败：$rootMsg" else (error.localizedMessage ?: "播放失败")
             }
         }
     }
