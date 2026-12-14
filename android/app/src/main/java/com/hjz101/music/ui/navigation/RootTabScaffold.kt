@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,34 +48,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.hjz101.music.catalog.CatalogService
+import com.hjz101.music.MusicApplication
 import com.hjz101.music.model.Track
-import com.hjz101.music.playback.MusicPlayerController
 import com.hjz101.music.playback.PlaybackUiState
 import com.hjz101.music.plugin.LogRedactor
-import com.hjz101.music.storage.LibraryStore
-import com.hjz101.music.storage.PluginRepository
 import com.hjz101.music.ui.components.ArtworkBox
 import com.hjz101.music.ui.components.LiquidGlassCapsule
 import com.hjz101.music.ui.components.LiquidGlassCard
 import com.hjz101.music.ui.components.LocalHazeState
 import com.hjz101.music.ui.screens.DiscoverScreen
+import com.hjz101.music.ui.screens.EntityDetailDialog
+import com.hjz101.music.ui.screens.LibraryMaintenanceDialog
 import com.hjz101.music.ui.screens.LibraryScreen
+import com.hjz101.music.ui.screens.LosslessTranscodeDialog
 import com.hjz101.music.ui.screens.NowPlayingSheet
+import com.hjz101.music.ui.screens.RemoteLibraryDialog
 import com.hjz101.music.ui.screens.SearchScreen
 import com.hjz101.music.ui.screens.SettingsScreen
 import com.hjz101.music.ui.screens.SourcesHubScreen
+import com.hjz101.music.ui.screens.WiFiTransferDialog
 import com.hjz101.music.ui.theme.AppearanceMode
 import com.hjz101.music.ui.theme.LocalXinranColors
 import com.hjz101.music.ui.theme.PastelMeshBackground
+import com.hjz101.music.ui.theme.rememberArtworkPalette
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
+import java.io.File
 
 private enum class RootTab(val index: Int, val label: String, val icon: ImageVector) {
     LIBRARY(0, "曲库", Icons.Default.LibraryMusic),
@@ -86,17 +92,24 @@ private enum class RootTab(val index: Int, val label: String, val icon: ImageVec
 
 @Composable
 fun RootTabScaffold(
-    repository: PluginRepository,
-    libraryStore: LibraryStore,
-    catalogService: CatalogService,
-    playerController: MusicPlayerController,
+    app: MusicApplication,
     appearanceMode: AppearanceMode,
+    shakeToSkipEnabled: Boolean,
+    requestedTabIndex: Int?,
+    onClearRequestedTab: () -> Unit,
     onAppearanceChange: (AppearanceMode) -> Unit,
+    onToggleShakeToSkip: (Boolean) -> Unit,
     onPickJsPluginFile: () -> Unit,
     onRequestScanLocalMusic: () -> Unit,
+    onEnterLyricsPiP: () -> Unit,
     statusBanner: String?,
     onClearBanner: () -> Unit
 ) {
+    val repository = app.repository
+    val libraryStore = app.libraryStore
+    val catalogService = app.catalogService
+    val playerController = app.playerController
+
     val playback by playerController.state.collectAsState()
     val favorites by repository.favorites.collectAsState()
     val playlists by libraryStore.playlists.collectAsState()
@@ -111,19 +124,32 @@ fun RootTabScaffold(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showNowPlaying by remember { mutableStateOf(false) }
+    var showRemoteLibrary by remember { mutableStateOf(false) }
+    var showWiFiTransfer by remember { mutableStateOf(false) }
+    var showMaintenance by remember { mutableStateOf(false) }
+    var showLosslessTranscode by remember { mutableStateOf(false) }
+    var inspectingArtist by remember { mutableStateOf<String?>(null) }
+
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var localNotice by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(requestedTabIndex) {
+        if (requestedTabIndex != null && requestedTabIndex in 0..4) {
+            selectedTab = requestedTabIndex
+            onClearRequestedTab()
+        }
+    }
+
     val effectiveNotice = statusBanner ?: localNotice ?: playback.errorMessage
     val hasMiniPlayer = playback.currentTrack != null
     val contentBottomPadding = if (hasMiniPlayer) 186.dp else 112.dp
 
-    val libraryPool = remember(favorites, history, localTracks) {
+    val libraryPool = remember(favorites, history, localTracks, playlists) {
         val seen = LinkedHashSet<String>()
         buildList {
-            for (t in favorites + history.map { it.track } + localTracks) {
+            for (t in favorites + history.map { it.track } + localTracks + playlists.flatMap { it.tracks }) {
                 if (seen.add(t.stableKey)) add(t)
             }
         }
@@ -212,8 +238,15 @@ fun RootTabScaffold(
                     else -> SettingsScreen(
                         plugins = plugins,
                         appearanceMode = appearanceMode,
+                        shakeToSkipEnabled = shakeToSkipEnabled,
+                        pluginConfigDir = File(app.storageRootDir, "plugin_configs"),
                         bottomPadding = contentBottomPadding,
                         onAppearanceChange = onAppearanceChange,
+                        onToggleShakeToSkip = onToggleShakeToSkip,
+                        onOpenRemoteLibrary = { showRemoteLibrary = true },
+                        onOpenWiFiTransfer = { showWiFiTransfer = true },
+                        onOpenLibraryMaintenance = { showMaintenance = true },
+                        onOpenLosslessTranscode = { showLosslessTranscode = true },
                         onPickJsPluginFile = onPickJsPluginFile,
                         onImportPluginUrl = { url ->
                             scope.launch {
@@ -224,7 +257,8 @@ fun RootTabScaffold(
                         },
                         onDeletePlugin = { id ->
                             scope.launch { repository.deletePlugin(id) }
-                        }
+                        },
+                        onNotify = { msg -> localNotice = msg }
                     )
                 }
             }
@@ -312,6 +346,9 @@ fun RootTabScaffold(
             state = playback,
             isFavorite = activeTrack.stableKey in favoriteKeys,
             isCached = activeTrack.stableKey in cachedKeys,
+            lyricOverrideStore = app.lyricOverrideStore,
+            bookmarkStore = app.bookmarkStore,
+            metadataOverrideStore = app.metadataOverrideStore,
             onDismiss = { showNowPlaying = false },
             onTogglePlay = { playerController.togglePlayPause() },
             onPrev = { playerController.previous() },
@@ -342,7 +379,72 @@ fun RootTabScaffold(
                         localNotice = "缓存失败：${LogRedactor.redact(err.message ?: "未知错误")}"
                     }
                 }
-            }
+            },
+            onEnterLyricsPiP = {
+                showNowPlaying = false
+                onEnterLyricsPiP()
+            },
+            onOpenArtistDetail = { artistName ->
+                showNowPlaying = false
+                inspectingArtist = artistName
+            },
+            onNotify = { msg -> localNotice = msg }
+        )
+    }
+
+    if (showRemoteLibrary) {
+        RemoteLibraryDialog(
+            remoteManager = app.remoteLibraryManager,
+            maintenanceService = app.maintenanceService,
+            onPlayTracks = { list, idx -> playerController.playTracks(list, idx) },
+            onNotify = { msg -> localNotice = msg },
+            onDismiss = { showRemoteLibrary = false }
+        )
+    }
+
+    if (showWiFiTransfer) {
+        WiFiTransferDialog(
+            server = app.wifiTransferServer,
+            onDismiss = { showWiFiTransfer = false }
+        )
+    }
+
+    if (showMaintenance) {
+        LibraryMaintenanceDialog(
+            maintenanceService = app.maintenanceService,
+            favorites = favorites,
+            onNotify = { msg -> localNotice = msg },
+            onDismiss = { showMaintenance = false }
+        )
+    }
+
+    if (showLosslessTranscode) {
+        LosslessTranscodeDialog(
+            localTracks = localTracks,
+            outputDir = File(app.storageRootDir, "transcoded_wav"),
+            onTranscoded = { newTrack ->
+                scope.launch {
+                    libraryStore.addImportedLocalTrack(newTrack)
+                    localNotice = "已生成无损 WAV 并加入本地曲库"
+                }
+            },
+            onDismiss = { showLosslessTranscode = false }
+        )
+    }
+
+    inspectingArtist?.let { artist ->
+        val artistTracks = remember(libraryPool, artist) {
+            libraryPool.filter { it.artist.contains(artist, ignoreCase = true) }
+        }
+        EntityDetailDialog(
+            entityType = "ARTIST · 歌手聚合",
+            entityName = artist,
+            tracks = artistTracks,
+            favoriteKeys = favoriteKeys,
+            currentTrackKey = playback.currentTrack?.stableKey,
+            onPlayTracks = { list, idx -> playerController.playTracks(list, idx) },
+            onToggleFavorite = { t -> scope.launch { repository.toggleFavorite(t) } },
+            onDismiss = { inspectingArtist = null }
         )
     }
 }
@@ -356,6 +458,7 @@ private fun LiquidMiniPlayerBar(
 ) {
     val track = state.currentTrack ?: return
     val colors = LocalXinranColors.current
+    val palette = rememberArtworkPalette(track.artworkUrl)
     LiquidGlassCapsule(
         modifier = Modifier
             .fillMaxWidth()
@@ -365,6 +468,20 @@ private fun LiquidMiniPlayerBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(
+                    if (palette != null) {
+                        Modifier.background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    palette.vibrant.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

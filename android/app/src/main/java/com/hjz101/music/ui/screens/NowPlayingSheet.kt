@@ -22,39 +22,51 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,22 +74,32 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.hjz101.music.lyrics.LyricOverrideStore
+import com.hjz101.music.lyrics.LyricPronunciationEngine
 import com.hjz101.music.model.EqPreset
 import com.hjz101.music.model.PlayMode
+import com.hjz101.music.model.Track
 import com.hjz101.music.playback.PlaybackUiState
-import com.hjz101.music.ui.components.ArtworkBox
+import com.hjz101.music.storage.LocalMetadataOverrideStore
 import com.hjz101.music.ui.components.LiquidGlassCapsule
 import com.hjz101.music.ui.components.LocalHazeState
+import com.hjz101.music.ui.components.PlayerVisualStage
+import com.hjz101.music.ui.components.VisualStageMode
 import com.hjz101.music.ui.theme.LocalXinranColors
 import com.hjz101.music.ui.theme.PastelMeshBackground
+import com.hjz101.music.ui.theme.rememberArtworkPalette
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.launch
 
 @Composable
 fun NowPlayingSheet(
     state: PlaybackUiState,
     isFavorite: Boolean,
     isCached: Boolean,
+    lyricOverrideStore: LyricOverrideStore,
+    bookmarkStore: LongAudioBookmarkStore,
+    metadataOverrideStore: LocalMetadataOverrideStore,
     onDismiss: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
@@ -91,23 +113,45 @@ fun NowPlayingSheet(
     onSelectEqPreset: (EqPreset) -> Unit,
     onEqBandChange: (Int, Int) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
-    onDownloadCurrent: () -> Unit
+    onDownloadCurrent: () -> Unit,
+    onEnterLyricsPiP: () -> Unit,
+    onOpenArtistDetail: (String) -> Unit,
+    onNotify: (String) -> Unit
 ) {
-    val track = state.currentTrack ?: return
+    val rawTrack = state.currentTrack ?: return
+    val metadataMap by metadataOverrideStore.overrides.collectAsState()
+    val track = remember(rawTrack, metadataMap) { metadataOverrideStore.applyOverride(rawTrack) }
+
     val colors = LocalXinranColors.current
     val playerHazeState = remember { HazeState() }
+    val artworkPalette = rememberArtworkPalette(track.artworkUrl)
+    val dynamicAccent = artworkPalette?.vibrant ?: colors.accentPrimary
+    val dynamicSecondary = artworkPalette?.muted ?: colors.accentSecondary
+    val scope = rememberCoroutineScope()
+
+    val lyricOverrides by lyricOverrideStore.overrides.collectAsState()
+    val currentLyricOverride = lyricOverrides[track.stableKey]
+    val doc = remember(state.lyrics, currentLyricOverride) {
+        lyricOverrideStore.resolveDocument(track.stableKey, state.lyrics)
+    }
 
     var isDragging by remember(track.stableKey) { mutableStateOf(false) }
     var dragPositionMs by remember(track.stableKey) { mutableFloatStateOf(0f) }
     var lyricsExpanded by remember { mutableStateOf(false) }
+    var stageMode by remember { mutableStateOf(VisualStageMode.COVER) }
+    var showPronunciation by remember { mutableStateOf(true) }
     var showQueue by remember { mutableStateOf(false) }
     var showEq by remember { mutableStateOf(false) }
     var showSleepTimer by remember { mutableStateOf(false) }
     var showDrivingMode by remember { mutableStateOf(false) }
     var showLyricPoster by remember { mutableStateOf(false) }
+    var showPomodoro by remember { mutableStateOf(false) }
+    var showBookmarks by remember { mutableStateOf(false) }
+    var showInspector by remember { mutableStateOf(false) }
+    var showCustomLrcEditor by remember { mutableStateOf(false) }
+    var customLrcInput by remember(track.stableKey) { mutableStateOf(currentLyricOverride?.customLrc.orEmpty()) }
     val lyricListState = rememberLazyListState()
 
-    val doc = state.lyrics
     val activeIdx = doc?.activeLineIndex(state.positionMs / 1000.0)
     LaunchedEffect(activeIdx, lyricsExpanded) {
         if (activeIdx != null && activeIdx >= 0) {
@@ -128,7 +172,23 @@ fun NowPlayingSheet(
                     modifier = Modifier
                         .fillMaxSize()
                         .hazeSource(playerHazeState)
-                ) {}
+                ) {
+                    if (artworkPalette != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            artworkPalette.vibrant.copy(alpha = if (colors.isDark) 0.30f else 0.16f),
+                                            artworkPalette.muted.copy(alpha = if (colors.isDark) 0.18f else 0.10f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                        )
+                    }
+                }
 
                 Column(
                     modifier = Modifier
@@ -151,32 +211,63 @@ fun NowPlayingSheet(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(colors.accentPrimary.copy(alpha = 0.14f))
+                                    .background(dynamicAccent.copy(alpha = 0.16f))
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
                                     text = quality.displayName,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = colors.accentPrimary
+                                    color = dynamicAccent
                                 )
                             }
                         }
                         Spacer(Modifier.weight(1f))
+                        IconButton(onClick = onEnterLyricsPiP) {
+                            Icon(Icons.Default.PictureInPictureAlt, contentDescription = "悬浮小窗歌词", tint = colors.textSecondary)
+                        }
                         IconButton(onClick = { showDrivingMode = true }) {
                             Icon(Icons.Default.DirectionsCar, contentDescription = "驾驶模式", tint = colors.textSecondary)
                         }
                     }
 
                     if (!lyricsExpanded) {
-                        Spacer(Modifier.height(10.dp))
-                        ArtworkBox(url = track.artworkUrl, sizeDp = 236, cornerRadiusDp = 28)
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(4.dp))
+                        PlayerVisualStage(
+                            mode = stageMode,
+                            artworkUrl = track.artworkUrl,
+                            isPlaying = state.isPlaying,
+                            positionMs = state.positionMs,
+                            accentColor = dynamicAccent,
+                            secondaryColor = dynamicSecondary,
+                            modifier = Modifier.clickable {
+                                val all = VisualStageMode.entries
+                                stageMode = all[(all.indexOf(stageMode) + 1) % all.size]
+                            }
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)
+                        ) {
+                            VisualStageMode.entries.forEach { mode ->
+                                val selected = stageMode == mode
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) colors.accentInkForeground else colors.textSecondary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) colors.accentInk else colors.surfacePill)
+                                        .clickable { stageMode = mode }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     } else {
                         Spacer(Modifier.height(6.dp))
                     }
 
-                    // Track title & favorite
+                    // Track title, artist jump & quick actions
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -192,12 +283,16 @@ fun NowPlayingSheet(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = track.artist,
+                                text = "${track.artist} ›",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textSecondary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { onOpenArtistDetail(track.artist) }
                             )
+                        }
+                        IconButton(onClick = { showInspector = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = "编辑标签", tint = colors.textSecondary)
                         }
                         IconButton(onClick = onDownloadCurrent) {
                             Icon(
@@ -215,9 +310,69 @@ fun NowPlayingSheet(
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    // Lyric offset & pronunciation micro-bar when lyrics expanded
+                    if (lyricsExpanded) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val offsetSec = currentLyricOverride?.offsetSec ?: 0.0
+                            Text(
+                                text = "提前0.5s",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePill)
+                                    .clickable { scope.launch { lyricOverrideStore.setOffset(track.stableKey, offsetSec - 0.5) } }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                            Text(
+                                text = "偏移 %+.1fs".format(offsetSec),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = dynamicAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "延后0.5s",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePill)
+                                    .clickable { scope.launch { lyricOverrideStore.setOffset(track.stableKey, offsetSec + 0.5) } }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = if (showPronunciation) "注音开" else "注音关",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (showPronunciation) dynamicAccent else colors.textSecondary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePill)
+                                    .clickable { showPronunciation = !showPronunciation }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                            Text(
+                                text = "自定义",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePill)
+                                    .clickable { showCustomLrcEditor = true }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
 
-                    // Synced bilingual lyrics pane
+                    Spacer(Modifier.height(6.dp))
+
+                    // Synced bilingual + pronunciation lyrics pane
                     if (doc != null && doc.lines.isNotEmpty()) {
                         LazyColumn(
                             state = lyricListState,
@@ -229,6 +384,9 @@ fun NowPlayingSheet(
                         ) {
                             itemsIndexed(doc.lines, key = { idx, _ -> "lrc:$idx" }) { idx, line ->
                                 val isActive = idx == activeIdx
+                                val romaji = remember(line.text, showPronunciation) {
+                                    if (showPronunciation) LyricPronunciationEngine.romanize(line.text) else null
+                                }
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
@@ -244,8 +402,16 @@ fun NowPlayingSheet(
                                         textAlign = TextAlign.Center,
                                         style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
                                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isActive) colors.accentPrimary else colors.textSecondary
+                                        color = if (isActive) dynamicAccent else colors.textSecondary
                                     )
+                                    if (!romaji.isNullOrBlank()) {
+                                        Text(
+                                            text = romaji,
+                                            textAlign = TextAlign.Center,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = dynamicAccent.copy(alpha = if (isActive) 0.85f else 0.5f)
+                                        )
+                                    }
                                     if (!line.translation.isNullOrBlank()) {
                                         Text(
                                             text = line.translation,
@@ -259,32 +425,39 @@ fun NowPlayingSheet(
                         }
                     } else {
                         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            Text("暂无歌词", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
+                            Text(
+                                text = "暂无歌词（点击「展开歌词」可自定义导入 LRC）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textTertiary
+                            )
                         }
                     }
 
-                    // Secondary Liquid Glass tool row (Queue / EQ / Timer / Lyric Poster / Expand Lyrics)
+                    // Secondary Liquid Glass tool row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { showQueue = true }) {
-                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "播放队列", tint = colors.textSecondary)
-                        }
                         IconButton(onClick = { showEq = true }) {
                             Icon(
                                 Icons.Default.Equalizer,
                                 contentDescription = "均衡器",
-                                tint = if (state.eqEnabled) colors.accentPrimary else colors.textSecondary
+                                tint = if (state.eqEnabled) dynamicAccent else colors.textSecondary
                             )
                         }
                         IconButton(onClick = { showSleepTimer = true }) {
                             Icon(
                                 Icons.Default.Timer,
                                 contentDescription = "定时关闭",
-                                tint = if (state.sleepTimerRemainingSec != null) colors.accentPrimary else colors.textSecondary
+                                tint = if (state.sleepTimerRemainingSec != null) dynamicAccent else colors.textSecondary
                             )
+                        }
+                        IconButton(onClick = { showPomodoro = true }) {
+                            Icon(Icons.Default.SelfImprovement, contentDescription = "番茄专注", tint = colors.textSecondary)
+                        }
+                        IconButton(onClick = { showBookmarks = true }) {
+                            Icon(Icons.Default.Bookmark, contentDescription = "断点书签", tint = colors.textSecondary)
                         }
                         IconButton(
                             onClick = { if (doc != null && doc.lines.isNotEmpty()) showLyricPoster = true },
@@ -296,7 +469,7 @@ fun NowPlayingSheet(
                             Icon(
                                 Icons.Default.Lyrics,
                                 contentDescription = "展开歌词",
-                                tint = if (lyricsExpanded) colors.accentPrimary else colors.textSecondary
+                                tint = if (lyricsExpanded) dynamicAccent else colors.textSecondary
                             )
                         }
                     }
@@ -320,8 +493,8 @@ fun NowPlayingSheet(
                         },
                         valueRange = 0f..dur.toFloat(),
                         colors = SliderDefaults.colors(
-                            thumbColor = colors.accentPrimary,
-                            activeTrackColor = colors.accentPrimary
+                            thumbColor = dynamicAccent,
+                            activeTrackColor = dynamicAccent
                         )
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -329,7 +502,7 @@ fun NowPlayingSheet(
                         Text(formatDurationMs(state.durationMs), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
 
                     // Unified Liquid Glass transport capsule
                     LiquidGlassCapsule(modifier = Modifier.fillMaxWidth()) {
@@ -424,6 +597,59 @@ fun NowPlayingSheet(
             track = track,
             lines = doc.lines,
             onDismiss = { showLyricPoster = false }
+        )
+    }
+    if (showPomodoro) {
+        FocusPomodoroDialog(
+            isMusicPlaying = state.isPlaying,
+            onToggleMusic = onTogglePlay,
+            onDismiss = { showPomodoro = false }
+        )
+    }
+    if (showBookmarks) {
+        BookmarksSheetDialog(
+            currentTrack = track,
+            currentPositionMs = state.positionMs,
+            bookmarkStore = bookmarkStore,
+            onJumpToMs = onSeek,
+            onDismiss = { showBookmarks = false }
+        )
+    }
+    if (showInspector) {
+        TrackInspectorDialog(
+            track = rawTrack,
+            overrideStore = metadataOverrideStore,
+            onSaved = onNotify,
+            onDismiss = { showInspector = false }
+        )
+    }
+    if (showCustomLrcEditor) {
+        AlertDialog(
+            onDismissRequest = { showCustomLrcEditor = false },
+            title = { Text("自定义 LRC 歌词覆盖") },
+            text = {
+                OutlinedTextField(
+                    value = customLrcInput,
+                    onValueChange = { customLrcInput = it },
+                    minLines = 5,
+                    maxLines = 9,
+                    placeholder = { Text("[00:12.00]粘贴自定义 LRC 歌词...") }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showCustomLrcEditor = false
+                        scope.launch {
+                            lyricOverrideStore.setCustomLrc(track.stableKey, customLrcInput)
+                            onNotify("已更新当前曲目歌词")
+                        }
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomLrcEditor = false }) { Text("取消") }
+            }
         )
     }
 }

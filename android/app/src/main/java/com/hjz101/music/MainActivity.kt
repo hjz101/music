@@ -1,17 +1,37 @@
 package com.hjz101.music
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.hjz101.music.plugin.LogRedactor
@@ -23,6 +43,8 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var statusBanner by mutableStateOf<String?>(null)
+    private var requestedTabIndex by mutableStateOf<Int?>(null)
+    private var inPipMode by mutableStateOf(false)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -70,28 +92,53 @@ class MainActivity : ComponentActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
 
         val app = application as MusicApplication
         setContent {
-            MusicAppScreen(
-                repository = app.repository,
-                libraryStore = app.libraryStore,
-                catalogService = app.catalogService,
-                playerController = app.playerController,
-                onPickJsPluginFile = {
-                    pluginFilePicker.launch(arrayOf("text/javascript", "application/javascript", "text/plain", "*/*"))
-                },
-                onRequestScanLocalMusic = { requestAndScanLocalAudio() },
-                statusBanner = statusBanner,
-                onClearBanner = { statusBanner = null }
-            )
+            if (inPipMode) {
+                FloatingLyricsPipOverlay(app = app)
+            } else {
+                MusicAppScreen(
+                    app = app,
+                    requestedTabIndex = requestedTabIndex,
+                    onClearRequestedTab = { requestedTabIndex = null },
+                    onPickJsPluginFile = {
+                        pluginFilePicker.launch(arrayOf("text/javascript", "application/javascript", "text/plain", "*/*"))
+                    },
+                    onRequestScanLocalMusic = { requestAndScanLocalAudio() },
+                    onEnterLyricsPiP = { enterLyricsPipMode() },
+                    statusBanner = statusBanner,
+                    onClearBanner = { statusBanner = null }
+                )
+            }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipMode = isInPictureInPictureMode
+    }
+
+    private fun enterLyricsPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 7))
+                .build()
+            enterPictureInPictureMode(params)
+        } else {
+            statusBanner = "当前设备不支持画中画悬浮歌词"
+        }
     }
 
     private fun requestAndScanLocalAudio() {
@@ -115,16 +162,79 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleShareIntent(incoming: Intent?) {
-        if (incoming?.action != Intent.ACTION_SEND) return
-        val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
-        val urlMatch = Regex("""https?://\S+""").find(sharedText)?.value ?: return
+    private fun handleIncomingIntent(incoming: Intent?) {
+        val action = incoming?.action ?: return
         val app = application as MusicApplication
-        lifecycleScope.launch {
-            statusBanner = "正在从系统分享导入链接..."
-            runCatching { app.repository.importPluginFromUrl(urlMatch) }
-                .onSuccess { imported -> statusBanner = "已通过分享导入音源：${imported.name}" }
-                .onFailure { err -> statusBanner = "分享导入失败：${LogRedactor.redact(err.message ?: "不支持的链接")}" }
+        when (action) {
+            "com.hjz101.music.SHORTCUT_RESUME" -> {
+                app.playerController.togglePlayPause()
+                requestedTabIndex = 0
+            }
+            "com.hjz101.music.SHORTCUT_SEARCH" -> {
+                requestedTabIndex = 2
+            }
+            "com.hjz101.music.SHORTCUT_DISCOVER" -> {
+                requestedTabIndex = 1
+            }
+            Intent.ACTION_SEND -> {
+                val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
+                val urlMatch = Regex("""https?://\S+""").find(sharedText)?.value ?: return
+                lifecycleScope.launch {
+                    statusBanner = "正在从系统分享导入链接..."
+                    runCatching { app.repository.importPluginFromUrl(urlMatch) }
+                        .onSuccess { imported -> statusBanner = "已通过分享导入音源：${imported.name}" }
+                        .onFailure { err -> statusBanner = "分享导入失败：${LogRedactor.redact(err.message ?: "不支持的链接")}" }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingLyricsPipOverlay(app: MusicApplication) {
+    val state by app.playerController.state.collectAsState()
+    val track = state.currentTrack
+    val resolvedDoc = track?.let { app.lyricOverrideStore.resolveDocument(it.stableKey, state.lyrics) }
+    val activeIdx = resolvedDoc?.activeLineIndex(state.positionMs / 1000.0)
+    val activeLine = if (activeIdx != null) resolvedDoc.lines.getOrNull(activeIdx) else null
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF141B2D), Color(0xFF1E2942), Color(0xFF121826))
+                )
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = track?.let { "${it.title} · ${it.artist}" } ?: "欣然",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color(0xFF93B4FF),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = activeLine?.text ?: "♪ 正在播放 ♪",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!activeLine?.translation.isNullOrBlank()) {
+            Text(
+                text = activeLine!!.translation!!,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.72f),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

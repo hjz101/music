@@ -22,6 +22,7 @@ import com.hjz101.music.model.Track
 import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.storage.LibraryStore
 import com.hjz101.music.storage.PluginRepository
+import com.hjz101.music.widget.XinranWidgetProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,7 +65,8 @@ data class PlaybackUiState(
 class MusicPlayerController(
     context: Context,
     private val repository: PluginRepository,
-    private val libraryStore: LibraryStore? = null
+    private val libraryStore: LibraryStore? = null,
+    private val remoteHeaderResolver: (String) -> Map<String, String> = { emptyMap() }
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -137,6 +139,7 @@ class MusicPlayerController(
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
+                XinranWidgetProvider.updateAllWidgets(appContext, isPlayingOverride = isPlaying)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -380,6 +383,7 @@ class MusicPlayerController(
             val localFile = libraryStore?.localCachedFile(track.stableKey)
             val directUri: Uri? = when {
                 track.sourceId == "local" -> Uri.parse(track.id)
+                track.sourceId == "remote" -> Uri.parse(track.id)
                 localFile != null -> Uri.fromFile(localFile)
                 else -> null
             }
@@ -387,7 +391,8 @@ class MusicPlayerController(
             val resolvedQuality: AudioQuality
             val targetUri: Uri
             if (directUri != null) {
-                httpDataSourceFactory.setDefaultRequestProperties(emptyMap())
+                val hdrs = if (track.sourceId == "remote") remoteHeaderResolver(track.id) else emptyMap()
+                httpDataSourceFactory.setDefaultRequestProperties(hdrs)
                 targetUri = directUri
                 resolvedQuality = AudioQuality.FLAC
             } else {
@@ -434,6 +439,12 @@ class MusicPlayerController(
             exoPlayer.prepare()
             exoPlayer.play()
             _state.update { it.copy(activeQuality = resolvedQuality, isLoading = false) }
+            XinranWidgetProvider.updateAllWidgets(
+                appContext,
+                titleOverride = track.title,
+                artistOverride = track.artist,
+                isPlayingOverride = true
+            )
 
             // Record into timestamped play history for Sound Filmstrip & Listening Stats
             scope.launch {

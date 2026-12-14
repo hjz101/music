@@ -1,0 +1,307 @@
+package com.hjz101.music.remote
+
+import android.util.Base64
+import com.hjz101.music.model.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+@Serializable
+enum class RemoteSourceKind {
+    WEBDAV,
+    OPENSUBSONIC
+}
+
+@Serializable
+data class RemoteSourceConfig(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val kind: RemoteSourceKind,
+    val baseUrl: String,
+    val username: String = "",
+    val password: String = "",
+    val rootPath: String = "/"
+)
+
+data class RemoteEntry(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val streamUrl: String? = null,
+    val headers: Map<String, String> = emptyMap(),
+    val track: Track? = null
+)
+
+class RemoteLibraryManager(storageDir: File) {
+    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val file = File(storageDir, "remote_sources.json")
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    private val _sources = MutableStateFlow<List<RemoteSourceConfig>>(emptyList())
+    val sources: StateFlow<List<RemoteSourceConfig>> = _sources.asStateFlow()
+
+    init {
+        storageDir.mkdirs()
+        if (file.exists()) {
+            runCatching {
+                _sources.value = json.decodeFromString(file.readText())
+            }
+        }
+    }
+
+    suspend fun addSource(config: RemoteSourceConfig) = withContext(Dispatchers.IO) {
+        val cleaned = config.copy(
+            baseUrl = config.baseUrl.trim().trimEnd('/'),
+            rootPath = config.rootPath.trim().ifBlank { "/" }
+        )
+        val updated = _sources.value.filterNot { it.id == cleaned.id } + cleaned
+        _sources.value = updated
+        persist(updated)
+    }
+
+    suspend fun removeSource(id: String) = withContext(Dispatchers.IO) {
+        val updated = _sources.value.filterNot { it.id == id }
+        _sources.value = updated
+        persist(updated)
+    }
+
+    suspend fun replaceAll(configs: List<RemoteSourceConfig>) = withContext(Dispatchers.IO) {
+        _sources.value = configs
+        persist(configs)
+    }
+
+    fun authHeadersFor(source: RemoteSourceConfig): Map<String, String> {
+        if (source.kind != RemoteSourceKind.WEBDAV || source.username.isBlank()) return emptyMap()
+        val raw = "${source.username}:${source.password}".toByteArray(Charsets.UTF_8)
+        val encoded = Base64.encodeToString(raw, Base64.NO_WRAP)
+        return mapOf("Authorization" to "Basic $encoded")
+    }
+
+    fun resolveRemoteHeaders(url: String): Map<String, String> {
+        val match = _sources.value.firstOrNull { src ->
+            src.kind == RemoteSourceKind.WEBDAV && url.startsWith(src.baseUrl)
+        } ?: return emptyMap()
+        return authHeadersFor(match)
+    }
+
+    suspend fun browse(source: RemoteSourceConfig, relativePath: String = source.rootPath): List<RemoteEntry> =
+        withContext(Dispatchers.IO) {
+            when (source.kind) {
+                RemoteSourceKind.WEBDAV -> browseWebDav(source, relativePath)
+                RemoteSourceKind.OPENSUBSONIC -> browseOpenSubsonic(source, relativePath)
+            }
+        }
+
+    suspend fun uploadBackupToWebDav(source: RemoteSourceConfig, backupJson: String, fileName: String = "xinran-backup.json") =
+        withContext(Dispatchers.IO) {
+            require(source.kind == RemoteSourceKind.WEBDAV) { "仅 WebDAV 源支持云端备份上传" }
+            val pathPrefix = source.rootPath.trimEnd('/')
+            val targetUrl = "${source.baseUrl}$pathPrefix/$fileName"
+            val reqBuilder = Request.Builder()
+                .url(targetUrl)
+                .put(backupJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            authHeadersFor(source).forEach { (k, v) -> reqBuilder.header(k, v) }
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) error("WebDAV 上传失败：HTTP ${resp.code}")
+            }
+        }
+
+    suspend fun downloadBackupFromWebDav(source: RemoteSourceConfig, fileName: String = "xinran-backup.json"): String =
+        withContext(Dispatchers.IO) {
+            require(source.kind == RemoteSourceKind.WEBDAV) { "仅 WebDAV 源支持云端备份恢复" }
+            val pathPrefix = source.rootPath.trimEnd('/')
+            val targetUrl = "${source.baseUrl}$pathPrefix/$fileName"
+            val reqBuilder = Request.Builder().url(targetUrl).get()
+            authHeadersFor(source).forEach { (k, v) -> reqBuilder.header(k, v) }
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) error("WebDAV 下载备份失败：HTTP ${resp.code}")
+                resp.body?.string() ?: error("备份文件为空")
+            }
+        }
+
+    private fun browseWebDav(source: RemoteSourceConfig, path: String): List<RemoteEntry> {
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        val targetUrl = source.baseUrl + cleanPath
+        val propfindBody = """<?xml version="1.0" encoding="utf-8" ?>
+            <D:propfind xmlns:D="DAV:"><D:prop><D:displayname/><D:resourcetype/></D:prop></D:propfind>"""
+            .toRequestBody("application/xml; charset=utf-8".toMediaType())
+
+        val reqBuilder = Request.Builder()
+            .url(targetUrl)
+            .method("PROPFIND", propfindBody)
+            .header("Depth", "1")
+        val headers = authHeadersFor(source)
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+
+        val xml = http.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful && resp.code != 207) {
+                error("WebDAV 连接失败：HTTP ${resp.code}")
+            }
+            resp.body?.string().orEmpty()
+        }
+        return parseWebDavXml(xml, source, cleanPath, headers)
+    }
+
+    private fun browseOpenSubsonic(source: RemoteSourceConfig, albumId: String): List<RemoteEntry> {
+        val salt = UUID.randomUUID().toString().take(8)
+        val token = md5Hex(source.password + salt)
+        val authQuery = "u=${enc(source.username)}&t=$token&s=$salt&v=1.16.1&c=XinranAndroid&f=json"
+        return if (albumId.isBlank() || albumId == "/") {
+            val url = "${source.baseUrl}/rest/getAlbumList2?$authQuery&type=newest&size=40"
+            val body = http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) error("OpenSubsonic 请求失败：HTTP ${resp.code}")
+                resp.body?.string().orEmpty()
+            }
+            val root = json.parseToJsonElement(body).jsonObject["subsonic-response"]?.jsonObject
+            val albums = root?.get("albumList2")?.jsonObject?.get("album") as? JsonArray ?: return emptyList()
+            albums.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val name = obj["name"]?.jsonPrimitive?.content ?: obj["title"]?.jsonPrimitive?.content ?: "未命名专辑"
+                RemoteEntry(name = name, path = id, isDirectory = true)
+            }
+        } else {
+            val url = "${source.baseUrl}/rest/getAlbum?$authQuery&id=${enc(albumId)}"
+            val body = http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) error("OpenSubsonic 专辑读取失败：HTTP ${resp.code}")
+                resp.body?.string().orEmpty()
+            }
+            val root = json.parseToJsonElement(body).jsonObject["subsonic-response"]?.jsonObject
+            val songs = root?.get("album")?.jsonObject?.get("song") as? JsonArray ?: return emptyList()
+            songs.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val title = obj["title"]?.jsonPrimitive?.content ?: "未知曲目"
+                val artist = obj["artist"]?.jsonPrimitive?.content ?: "未知歌手"
+                val album = obj["album"]?.jsonPrimitive?.content
+                val dur = obj["duration"]?.jsonPrimitive?.content?.toDoubleOrNull()
+                val streamUrl = "${source.baseUrl}/rest/stream?$authQuery&id=${enc(id)}"
+                val coverId = obj["coverArt"]?.jsonPrimitive?.content
+                val coverUrl = coverId?.let { "${source.baseUrl}/rest/getCoverArt?$authQuery&id=${enc(it)}&size=400" }
+                val track = Track(
+                    id = streamUrl,
+                    sourceId = "remote",
+                    platformCode = "subsonic",
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    artworkUrl = coverUrl,
+                    durationSec = dur
+                )
+                RemoteEntry(
+                    name = "$title - $artist",
+                    path = id,
+                    isDirectory = false,
+                    streamUrl = streamUrl,
+                    track = track
+                )
+            }
+        }
+    }
+
+    private fun persist(configs: List<RemoteSourceConfig>) {
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(json.encodeToString(configs))
+        if (!tmp.renameTo(file)) {
+            file.writeText(tmp.readText())
+            tmp.delete()
+        }
+    }
+
+    companion object {
+        private val AUDIO_EXTS = setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "ape", "alac")
+        private val responseRegex = Regex("<(?:[a-zA-Z0-9_-]+:)?response\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?response>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        private val hrefRegex = Regex("<(?:[a-zA-Z0-9_-]+:)?href\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?href>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        private val collectionRegex = Regex("<(?:[a-zA-Z0-9_-]+:)?collection\\b[^>]*/?>", RegexOption.IGNORE_CASE)
+
+        fun parseWebDavXml(
+            xml: String,
+            source: RemoteSourceConfig,
+            currentPath: String,
+            headers: Map<String, String> = emptyMap()
+        ): List<RemoteEntry> {
+            val baseOrigin = runCatching {
+                val u = URI(source.baseUrl)
+                val portPart = if (u.port > 0) ":${u.port}" else ""
+                "${u.scheme}://${u.host}$portPart"
+            }.getOrDefault(source.baseUrl)
+
+            val normalizedCurrent = currentPath.trimEnd('/')
+            val out = mutableListOf<RemoteEntry>()
+
+            for (match in responseRegex.findAll(xml)) {
+                val block = match.groupValues[1]
+                val rawHref = hrefRegex.find(block)?.groupValues?.get(1)?.trim() ?: continue
+                val hrefPath = runCatching { URI(rawHref).rawPath ?: rawHref }.getOrDefault(rawHref)
+                val decodedPath = runCatching { URLDecoder.decode(hrefPath, "UTF-8") }.getOrDefault(hrefPath)
+                if (decodedPath.trimEnd('/') == normalizedCurrent) continue
+
+                val isDir = collectionRegex.containsMatchIn(block) || rawHref.endsWith("/")
+                val name = decodedPath.trimEnd('/').substringAfterLast('/').ifBlank { decodedPath }
+                if (isDir) {
+                    out.add(RemoteEntry(name = name, path = decodedPath, isDirectory = true))
+                } else {
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (ext in AUDIO_EXTS) {
+                        val streamUrl = if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) {
+                            rawHref
+                        } else {
+                            baseOrigin + hrefPath
+                        }
+                        val cleanTitle = name.substringBeforeLast('.')
+                        val track = Track(
+                            id = streamUrl,
+                            sourceId = "remote",
+                            platformCode = "webdav",
+                            title = cleanTitle,
+                            artist = source.name,
+                            album = decodedPath.substringBeforeLast('/').substringAfterLast('/').ifBlank { "WebDAV" }
+                        )
+                        out.add(
+                            RemoteEntry(
+                                name = name,
+                                path = decodedPath,
+                                isDirectory = false,
+                                streamUrl = streamUrl,
+                                headers = headers,
+                                track = track
+                            )
+                        )
+                    }
+                }
+            }
+            return out.sortedWith(compareByDescending<RemoteEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+        }
+
+        private fun md5Hex(input: String): String {
+            val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+    }
+}

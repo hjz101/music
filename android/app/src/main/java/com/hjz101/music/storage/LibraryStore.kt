@@ -290,6 +290,12 @@ class LibraryStore(
         out
     }
 
+    suspend fun addImportedLocalTrack(track: Track) = mutex.withLock {
+        _localTracks.update { current ->
+            listOf(track) + current.filterNot { it.stableKey == track.stableKey }
+        }
+    }
+
     private inline fun <reified T> readJsonList(file: File): List<T> {
         if (!file.exists()) return emptyList()
         return runCatching { json.decodeFromString<List<T>>(file.readText(Charsets.UTF_8)) }
