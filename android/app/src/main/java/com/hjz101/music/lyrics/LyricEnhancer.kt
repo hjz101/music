@@ -192,8 +192,9 @@ class LyricOverrideStore(storageDir: File) {
 
     fun resolveDocument(trackKey: String, baseDoc: LyricDocument?): LyricDocument? {
         val ov = _overrides.value[trackKey]
-        val parsed = if (!ov?.customLrc.isNullOrBlank()) {
-            LrcParser.parse(ov!!.customLrc!!)
+        val customLrc = ov?.customLrc
+        val parsed = if (!customLrc.isNullOrBlank()) {
+            LrcParser.parse(customLrc)
         } else {
             baseDoc
         } ?: return null
