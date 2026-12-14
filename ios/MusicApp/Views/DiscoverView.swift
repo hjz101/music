@@ -1,14 +1,27 @@
 import MusicCore
 import SwiftUI
+import UIKit
 
 struct DiscoverView: View {
     @Environment(AppEnvironment.self) private var env
+
+    private enum DiscoverViewMode: String {
+        case universe
+        case classic
+    }
+
+    private enum UniverseContentMode: String, CaseIterable {
+        case tracks = "热歌星图"
+        case playlists = "歌单星图"
+    }
 
     private enum DiscoverTab: String, CaseIterable {
         case topLists = "排行榜"
         case recommend = "推荐歌单"
     }
 
+    @AppStorage("com.hjz101.music.discoverViewMode") private var viewModeRaw: String = DiscoverViewMode.universe.rawValue
+    @State private var universeContentMode: UniverseContentMode = .tracks
     @State private var selectedSourceId: String?
     @State private var activeTab: DiscoverTab = .topLists
     @State private var topListGroups: [TopListGroup] = []
@@ -19,6 +32,19 @@ struct DiscoverView: View {
     @State private var errorMessage: String?
     @State private var loadGeneration: UInt64 = 0
     @State private var forgottenPicks: [ForgottenTrackPick] = []
+
+    // 2.5D Universe state
+    @State private var universeTracks: [Track] = []
+    @State private var universeLoading = false
+    @State private var universeGeneration: UInt64 = 0
+    @State private var universeSeed: UInt64 = 1
+    @State private var universePanOffset: CGSize = .zero
+    @State private var selectedUniversePlaylist: RemotePlaylist?
+    @State private var universeStatusToast: String?
+
+    private var viewMode: DiscoverViewMode {
+        DiscoverViewMode(rawValue: viewModeRaw) ?? .universe
+    }
 
     private struct DiscoverPlatformScope: Identifiable {
         let id: String
@@ -82,96 +108,490 @@ struct DiscoverView: View {
         return discoverScopes.first
     }
 
+    private var fallbackLocalUniverseTracks: [Track] {
+        var merged: [Track] = []
+        var seen = Set<String>()
+        let sources = forgottenPicks.map(\.track)
+            + env.libraryStore.favorites
+            + env.libraryStore.playHistory
+            + env.localLibraryManager.allTracks
+        for t in sources {
+            let key = "\(t.sourceId)::\(t.id)"
+            if seen.insert(key).inserted {
+                merged.append(t)
+                if merged.count >= 42 { break }
+            }
+        }
+        return merged
+    }
+
+    private var activeUniverseItems: [UniverseCoverItem] {
+        if universeContentMode == .playlists && !recommendSheets.isEmpty {
+            return Array(recommendSheets.prefix(42)).enumerated().map { idx, sheet in
+                UniverseCoverItem(
+                    id: "pl::\(sheet.sourceId)::\(sheet.id)",
+                    title: sheet.title,
+                    subtitle: sheet.artist ?? (sheet.worksNum.map { "\($0) 首" } ?? "推荐歌单"),
+                    artworkURL: sheet.artworkURL,
+                    seed: "\(sheet.title)-\(sheet.id)",
+                    isPuzzle: idx % 7 == 3,
+                    isPlaying: false,
+                    payload: .playlist(sheet)
+                )
+            }
+        }
+        let tracks = universeTracks.isEmpty ? fallbackLocalUniverseTracks : universeTracks
+        let forgottenKeys = Set(forgottenPicks.map { "\($0.track.sourceId)::\($0.track.id)" })
+        let current = env.playerService.currentTrack
+        return Array(tracks.prefix(48)).enumerated().map { idx, track in
+            let key = "\(track.sourceId)::\(track.id)"
+            let playing = current?.id == track.id && current?.sourceId == track.sourceId
+            return UniverseCoverItem(
+                id: "trk::\(key)",
+                title: track.title,
+                subtitle: track.artist,
+                artworkURL: track.artworkURL,
+                seed: "\(track.title)-\(track.artist)",
+                isPuzzle: forgottenKeys.contains(key) || (idx > 0 && idx % 7 == 4),
+                isPlaying: playing,
+                payload: .track(track)
+            )
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
                 PastelMeshBackground(
                     artworkURL: env.playerService.currentTrack?.artworkURL,
-                    artworkOpacity: 0.14
+                    artworkOpacity: viewMode == .universe ? 0.22 : 0.14
                 )
 
-                if discoverProviders.isEmpty {
-                    ScrollView(showsIndicators: false) {
-                        VStack(spacing: 18) {
-                            if !forgottenPicks.isEmpty {
-                                forgottenTracksSection
-                            }
-                            VStack(spacing: 14) {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 46))
-                                    .foregroundStyle(AppTheme.primaryGradient)
-                                Text("暂无支持榜单或推荐的插件")
-                                    .font(.title3.bold())
-                                    .foregroundStyle(AppTheme.textPrimary)
-                                Text("前往底部「音源」页导入支持排行榜或推荐歌单的 CR3 / MusicFree 插件后即可在此发现新歌。")
-                                    .font(.subheadline)
-                                    .foregroundStyle(AppTheme.textSecondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .padding(28)
-                            .glassCard(cornerRadius: 24)
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 12)
-                        .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
-                    }
+                if viewMode == .universe {
+                    universeDiscoverBody
                 } else {
-                    ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 18) {
-                            if !forgottenPicks.isEmpty {
-                                forgottenTracksSection
+                    classicDiscoverBody
+                }
+            }
+            .navigationTitle(viewMode == .universe ? "" : "发现")
+            .toolbar(viewMode == .universe ? .hidden : .visible, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                if viewMode == .classic {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                viewModeRaw = DiscoverViewMode.universe.rawValue
                             }
-
-                            sourceSelectorStrip
-
-                            if let scope = activeScope,
-                               scope.capabilities.contains(.topList) && scope.capabilities.contains(.recommendSheets) {
-                                Picker("发现模式", selection: $activeTab) {
-                                    ForEach(DiscoverTab.allCases, id: \.self) { tab in
-                                        Text(tab.rawValue).tag(tab)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                            }
-
-                            if let errorMessage {
-                                Text(errorMessage)
-                                    .font(.footnote)
-                                    .foregroundStyle(AppTheme.accentRose)
-                                    .padding(12)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .glassCard(cornerRadius: 16)
-                            }
-
-                            if isLoading && currentIsEmpty {
-                                HStack {
-                                    Spacer()
-                                    ProgressView().tint(AppTheme.accentInk)
-                                    Spacer()
-                                }
-                                .padding(.vertical, 48)
-                            } else if effectiveTab == .topLists {
-                                topListsSection
-                            } else {
-                                recommendSheetsSection
-                            }
+                        } label: {
+                            Label("音乐星图", systemImage: "sparkles")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentPrimary)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 8)
-                        .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
-                    }
-                    .refreshable {
-                        await loadContent(reset: true)
                     }
                 }
             }
-            .navigationTitle("发现")
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .task(id: "\(activeScope?.id ?? "")-\(effectiveTab.rawValue)") {
-                await loadContent(reset: true)
+            .navigationDestination(item: $selectedUniversePlaylist) { sheet in
+                RemotePlaylistDetailView(playlist: sheet)
+            }
+            .task(id: "\(activeScope?.id ?? "")-\(effectiveTab.rawValue)-\(viewModeRaw)") {
+                if viewMode == .classic {
+                    await loadContent(reset: true)
+                } else {
+                    await loadUniverseContent(forceRefresh: false)
+                }
+            }
+            .task(id: "\(activeScope?.id ?? "")-\(universeContentMode.rawValue)") {
+                if viewMode == .universe {
+                    await loadUniverseContent(forceRefresh: false)
+                }
             }
             .task(id: forgottenPicksFingerprint) {
                 refreshForgottenPicks()
+            }
+        }
+    }
+
+    // MARK: - 2.5D Music Universe Mode
+
+    private var universeDiscoverBody: some View {
+        let items = activeUniverseItems
+        return ZStack {
+            if items.isEmpty && !universeLoading {
+                VStack(spacing: 14) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 44))
+                        .foregroundStyle(AppTheme.primaryGradient)
+                    Text("音乐星图暂无曲目")
+                        .font(.title3.bold())
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("导入音源插件、收藏歌曲或添加本地音乐后，这里会为你铺开可自由漫游的 2.5D 音乐星图。")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .multilineTextAlignment(.center)
+                    if !discoverProviders.isEmpty {
+                        Button {
+                            Task { await loadUniverseContent(forceRefresh: true) }
+                        } label: {
+                            Label("重新加载", systemImage: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentInkForeground)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.accentInk, in: Capsule())
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
+                    }
+                }
+                .padding(28)
+                .glassCard(cornerRadius: 24)
+                .padding(.horizontal, 24)
+            } else {
+                MusicUniverseCanvasView(
+                    items: items,
+                    shuffleSeed: universeSeed,
+                    panOffset: $universePanOffset,
+                    onSelect: handleUniverseSelection
+                )
+                .ignoresSafeArea()
+            }
+
+            // Top floating minimal overlay (matches reference video)
+            VStack {
+                HStack(alignment: .center, spacing: 10) {
+                    if universeLoading {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(AppTheme.textPrimary)
+                            Text("加载星图…")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                    } else if let toast = universeStatusToast {
+                        Text(toast)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 10) {
+                        Menu {
+                            Button {
+                                Task { await refreshUniverseShuffle() }
+                            } label: {
+                                Label("换一批星图", systemImage: "arrow.triangle.2.circlepath")
+                            }
+
+                            Section("星图内容") {
+                                ForEach(UniverseContentMode.allCases, id: \.self) { mode in
+                                    Button {
+                                        universeContentMode = mode
+                                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                                            universePanOffset = .zero
+                                        }
+                                        showUniverseToast("已切换至\(mode.rawValue)")
+                                    } label: {
+                                        if universeContentMode == mode {
+                                            Label(mode.rawValue, systemImage: "checkmark")
+                                        } else {
+                                            Text(mode.rawValue)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if discoverScopes.count > 1 {
+                                Section("音源平台") {
+                                    ForEach(discoverScopes) { scope in
+                                        Button {
+                                            selectedSourceId = scope.id
+                                            universeTracks = []
+                                            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                                                universePanOffset = .zero
+                                            }
+                                            showUniverseToast("音源：\(scope.title)")
+                                        } label: {
+                                            if activeScope?.id == scope.id {
+                                                Label(scope.title, systemImage: "checkmark")
+                                            } else {
+                                                Text(scope.title)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Section {
+                                Button {
+                                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                        viewModeRaw = DiscoverViewMode.classic.rawValue
+                                    }
+                                } label: {
+                                    Label("经典榜单与歌单", systemImage: "square.grid.2x2")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .frame(width: 40, height: 40)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .background(AppTheme.surfacePill.opacity(0.65), in: Circle())
+                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                                .shadow(color: AppTheme.softShadow, radius: 10, y: 4)
+                        }
+                        .accessibilityLabel("星图选项与模式切换")
+
+                        Button {
+                            recenterOrRoamUniverse(items: items)
+                        } label: {
+                            Image(systemName: "scope")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .frame(width: 40, height: 40)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .background(AppTheme.surfacePill.opacity(0.65), in: Circle())
+                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                                .shadow(color: AppTheme.softShadow, radius: 10, y: 4)
+                        }
+                        .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.9))
+                        .accessibilityLabel("回正中心或随机漫游")
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+
+                Spacer()
+            }
+        }
+    }
+
+    private func handleUniverseSelection(_ item: UniverseCoverItem) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        switch item.payload {
+        case .track(let track):
+            let queue = universeTracks.isEmpty ? fallbackLocalUniverseTracks : universeTracks
+            if let idx = queue.firstIndex(where: { $0.sourceId == track.sourceId && $0.id == track.id }) {
+                env.playerService.play(tracks: queue, startIndex: idx)
+            } else {
+                env.playerService.play(tracks: [track], startIndex: 0)
+            }
+        case .playlist(let sheet):
+            selectedUniversePlaylist = sheet
+        }
+    }
+
+    private func recenterOrRoamUniverse(items: [UniverseCoverItem]) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let distanceFromCenter = hypot(universePanOffset.width, universePanOffset.height)
+        if distanceFromCenter > 48 || items.count <= 1 {
+            withAnimation(.spring(response: 0.55, dampingFraction: 0.84)) {
+                universePanOffset = .zero
+            }
+            showUniverseToast("已回到星图中心")
+        } else {
+            let layout = MusicUniverseLayout.positions(count: items.count, seed: universeSeed)
+            if let target = layout.dropFirst().randomElement() {
+                withAnimation(.spring(response: 0.65, dampingFraction: 0.84)) {
+                    universePanOffset = CGSize(width: -target.x, height: -target.y)
+                }
+            }
+        }
+    }
+
+    private func refreshUniverseShuffle() async {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        universeSeed &+= 1
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.84)) {
+            universePanOffset = .zero
+        }
+        if !universeTracks.isEmpty && universeContentMode == .tracks {
+            universeTracks.shuffle()
+            showUniverseToast("已刷新星图排布")
+        } else {
+            await loadUniverseContent(forceRefresh: true)
+            showUniverseToast("已更新音乐星图")
+        }
+    }
+
+    private func showUniverseToast(_ text: String) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            universeStatusToast = text
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1.8))
+            await MainActor.run {
+                if universeStatusToast == text {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        universeStatusToast = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadUniverseContent(forceRefresh: Bool) async {
+        guard let scope = activeScope else { return }
+        if universeContentMode == .playlists {
+            if !forceRefresh && !recommendSheets.isEmpty { return }
+            universeLoading = true
+            defer { universeLoading = false }
+            let candidates = scope.providers.filter { $0.capabilities.contains(.recommendSheets) }
+            var fetched: [RemotePlaylist] = []
+            var seen = Set<String>()
+            for provider in candidates {
+                if let res = try? await provider.fetchRecommendSheets(tag: nil, page: 1) {
+                    for p in res.playlists where seen.insert(p.id).inserted {
+                        fetched.append(p)
+                    }
+                }
+                if fetched.count >= 36 { break }
+            }
+            if !fetched.isEmpty {
+                recommendSheets = fetched
+            }
+            return
+        }
+
+        if !forceRefresh && !universeTracks.isEmpty { return }
+        universeGeneration &+= 1
+        let gen = universeGeneration
+        universeLoading = true
+        defer {
+            if universeGeneration == gen {
+                universeLoading = false
+            }
+        }
+
+        let candidates = scope.providers.filter { $0.capabilities.contains(.topList) }
+        var collected: [Track] = []
+        var seen = Set<String>()
+
+        // Mix in forgotten picks first so personal favorites appear as puzzle highlights
+        for pick in forgottenPicks.prefix(6) {
+            let key = "\(pick.track.sourceId)::\(pick.track.id)"
+            if seen.insert(key).inserted {
+                collected.append(pick.track)
+            }
+        }
+
+        for provider in candidates {
+            guard !Task.isCancelled, universeGeneration == gen else { return }
+            guard let groups = try? await provider.fetchTopLists() else { continue }
+            let summaries = groups.flatMap(\.lists)
+            guard !summaries.isEmpty else { continue }
+
+            // Sample up to 2 distinct charts for a rich 35-48 track universe
+            let chosenCharts = Array(summaries.prefix(2))
+            for chart in chosenCharts {
+                guard !Task.isCancelled, universeGeneration == gen else { return }
+                if let detail = try? await provider.fetchTopListDetail(list: chart, page: 1) {
+                    for track in detail.tracks {
+                        let key = "\(track.sourceId)::\(track.id)"
+                        if seen.insert(key).inserted {
+                            collected.append(track)
+                            if collected.count >= 48 { break }
+                        }
+                    }
+                }
+                if collected.count >= 48 { break }
+            }
+            if collected.count >= 24 { break }
+        }
+
+        guard !Task.isCancelled, universeGeneration == gen else { return }
+        if !collected.isEmpty {
+            universeTracks = collected.shuffled()
+        }
+    }
+
+    // MARK: - Classic Discover Mode
+
+    @ViewBuilder
+    private var classicDiscoverBody: some View {
+        if discoverProviders.isEmpty {
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 18) {
+                    if !forgottenPicks.isEmpty {
+                        forgottenTracksSection
+                    }
+                    VStack(spacing: 14) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 46))
+                            .foregroundStyle(AppTheme.primaryGradient)
+                        Text("暂无支持榜单或推荐的插件")
+                            .font(.title3.bold())
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("前往底部「音源」页导入支持排行榜或推荐歌单的 CR3 / MusicFree 插件后即可在此发现新歌。")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(28)
+                    .glassCard(cornerRadius: 24)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+            }
+        } else {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    if !forgottenPicks.isEmpty {
+                        forgottenTracksSection
+                    }
+
+                    sourceSelectorStrip
+
+                    if let scope = activeScope,
+                       scope.capabilities.contains(.topList) && scope.capabilities.contains(.recommendSheets) {
+                        Picker("发现模式", selection: $activeTab) {
+                            ForEach(DiscoverTab.allCases, id: \.self) { tab in
+                                Text(tab.rawValue).tag(tab)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.accentRose)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .glassCard(cornerRadius: 16)
+                    }
+
+                    if isLoading && currentIsEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView().tint(AppTheme.accentInk)
+                            Spacer()
+                        }
+                        .padding(.vertical, 48)
+                    } else if effectiveTab == .topLists {
+                        topListsSection
+                    } else {
+                        recommendSheetsSection
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+            }
+            .refreshable {
+                await loadContent(reset: true)
             }
         }
     }
@@ -509,6 +929,327 @@ struct DiscoverView: View {
         }
     }
 }
+
+// MARK: - 2.5D Music Universe Canvas
+
+private struct UniverseCoverItem: Identifiable {
+    enum Payload {
+        case track(Track)
+        case playlist(RemotePlaylist)
+    }
+
+    let id: String
+    let title: String
+    let subtitle: String
+    let artworkURL: URL?
+    let seed: String
+    let isPuzzle: Bool
+    let isPlaying: Bool
+    let payload: Payload
+}
+
+private struct UniverseNodeLayout {
+    let x: CGFloat
+    let y: CGFloat
+    let parallax: CGFloat
+}
+
+private enum MusicUniverseLayout {
+    /// Generates a centered spiral jittered grid around (0, 0) so the viewport center
+    /// is always rich and balanced while panning smoothly in any direction.
+    static func positions(count: Int, seed: UInt64) -> [UniverseNodeLayout] {
+        guard count > 0 else { return [] }
+        let cellW: CGFloat = 136
+        let cellH: CGFloat = 148
+        var coords: [(Int, Int)] = [(0, 0)]
+        var step = 1
+        var cx = 0
+        var cy = 0
+        while coords.count < count {
+            for _ in 0..<step where coords.count < count { cx += 1; coords.append((cx, cy)) }
+            for _ in 0..<step where coords.count < count { cy += 1; coords.append((cx, cy)) }
+            step += 1
+            for _ in 0..<step where coords.count < count { cx -= 1; coords.append((cx, cy)) }
+            for _ in 0..<step where coords.count < count { cy -= 1; coords.append((cx, cy)) }
+            step += 1
+        }
+
+        return coords.enumerated().map { idx, grid in
+            let h1 = splitMix64(seed &+ UInt64(idx) &* 0x9E3779B97F4A7C15)
+            let h2 = splitMix64(h1 ^ 0xBF58476D1CE4E5B9)
+            let h3 = splitMix64(h2 ^ 0x94D049BB133111EB)
+            let jx = (CGFloat(h1 % 1000) / 1000.0 - 0.5) * 40.0
+            let jy = (CGFloat(h2 % 1000) / 1000.0 - 0.5) * 44.0
+            let parallax: CGFloat = idx == 0 ? 1.04 : (0.90 + CGFloat(h3 % 1000) / 1000.0 * 0.22)
+            // Keep center card gently anchored near origin
+            let scaleJitter: CGFloat = idx == 0 ? 0.25 : 1.0
+            let staggerY: CGFloat = (grid.0 % 2 != 0) ? 26.0 : 0.0
+            return UniverseNodeLayout(
+                x: CGFloat(grid.0) * cellW + jx * scaleJitter,
+                y: CGFloat(grid.1) * cellH + staggerY + jy * scaleJitter,
+                parallax: parallax
+            )
+        }
+    }
+
+    private static func splitMix64(_ x: UInt64) -> UInt64 {
+        var z = x &+ 0x9E3779B97F4A7C15
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+}
+
+private struct MusicUniverseCanvasView: View {
+    let items: [UniverseCoverItem]
+    let shuffleSeed: UInt64
+    @Binding var panOffset: CGSize
+    let onSelect: (UniverseCoverItem) -> Void
+
+    @State private var dragStartOffset: CGSize?
+
+    var body: some View {
+        let layouts = MusicUniverseLayout.positions(count: items.count, seed: shuffleSeed)
+        let maxPanX = max(180, (layouts.map { abs($0.x) }.max() ?? 200) - 60)
+        let maxPanY = max(220, (layouts.map { abs($0.y) }.max() ?? 240) - 80)
+
+        GeometryReader { geo in
+            let centerX = geo.size.width * 0.5
+            let centerY = geo.size.height * 0.46
+            let halfW = geo.size.width * 0.5
+            let halfH = geo.size.height * 0.5
+            let focusRadius = max(min(geo.size.width, geo.size.height) * 0.68, 1)
+
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    let node = layouts[idx]
+                    let dx = (node.x + panOffset.width) * node.parallax
+                    let dy = (node.y + panOffset.height) * node.parallax
+
+                    if abs(dx) <= halfW + 150 && abs(dy) <= halfH + 170 {
+                        let dist = hypot(dx, dy) / focusRadius
+                        let focus = max(0.0, 1.0 - min(dist, 1.35) / 1.35)
+                        let cardScale = 0.64 + 0.50 * pow(focus, 1.25)
+                        let cardOpacity = 0.34 + 0.66 * pow(focus, 0.92)
+                        let cardZ = Double(focus * 100.0) + (item.isPlaying ? 60.0 : 0.0)
+
+                        UniverseCoverCard(
+                            item: item,
+                            focus: focus,
+                            onTap: { onSelect(item) }
+                        )
+                        .scaleEffect(cardScale)
+                        .opacity(cardOpacity)
+                        .position(x: centerX + dx, y: centerY + dy)
+                        .zIndex(cardZ)
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 5)
+                    .onChanged { value in
+                        if dragStartOffset == nil {
+                            dragStartOffset = panOffset
+                        }
+                        let start = dragStartOffset ?? .zero
+                        let rawX = start.width + value.translation.width
+                        let rawY = start.height + value.translation.height
+                        panOffset = CGSize(
+                            width: rubberBand(rawX, limit: maxPanX),
+                            height: rubberBand(rawY, limit: maxPanY)
+                        )
+                    }
+                    .onEnded { value in
+                        let start = dragStartOffset ?? panOffset
+                        dragStartOffset = nil
+                        let momentumX = (value.predictedEndTranslation.width - value.translation.width) * 0.42
+                        let momentumY = (value.predictedEndTranslation.height - value.translation.height) * 0.42
+                        let clampedX = min(maxPanX, max(-maxPanX, start.width + value.translation.width + momentumX))
+                        let clampedY = min(maxPanY, max(-maxPanY, start.height + value.translation.height + momentumY))
+                        withAnimation(.spring(response: 0.62, dampingFraction: 0.86)) {
+                            panOffset = CGSize(width: clampedX, height: clampedY)
+                        }
+                    }
+            )
+        }
+    }
+
+    private func rubberBand(_ value: CGFloat, limit: CGFloat) -> CGFloat {
+        if value > limit {
+            return limit + (value - limit) * 0.25
+        } else if value < -limit {
+            return -limit + (value + limit) * 0.25
+        }
+        return value
+    }
+}
+
+private struct UniverseCoverCard: View {
+    let item: UniverseCoverItem
+    let focus: CGFloat
+    let onTap: () -> Void
+
+    private let baseSize: CGFloat = 124
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack(alignment: .bottomLeading) {
+                ArtworkView(
+                    url: item.artworkURL,
+                    seed: item.seed,
+                    cornerRadius: 0,
+                    icon: "music.note",
+                    iconSize: 28,
+                    ambientShadow: false
+                )
+                .frame(width: baseSize, height: baseSize)
+
+                LinearGradient(
+                    colors: [
+                        Color.clear,
+                        Color.black.opacity(0.18),
+                        Color.black.opacity(0.72)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 60)
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(item.title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                    Text(item.subtitle)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.78))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, item.isPuzzle ? 18 : 9)
+                .padding(.bottom, item.isPuzzle ? 14 : 8)
+
+                if item.isPlaying {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "waveform")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .symbolEffect(.variableColor.iterative)
+                                .padding(6)
+                                .background(AppTheme.accentPrimary.opacity(0.88), in: Circle())
+                                .padding(item.isPuzzle ? 14 : 7)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+            .frame(width: baseSize, height: baseSize)
+            .modifier(UniverseCardShapeModifier(isPuzzle: item.isPuzzle, isPlaying: item.isPlaying))
+            .shadow(
+                color: Color.black.opacity(0.12 + Double(focus) * 0.16),
+                radius: 6 + focus * 14,
+                y: 4 + focus * 6
+            )
+        }
+        .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.94))
+    }
+}
+
+private struct UniverseCardShapeModifier: ViewModifier {
+    let isPuzzle: Bool
+    let isPlaying: Bool
+
+    func body(content: Content) -> some View {
+        if isPuzzle {
+            content
+                .clipShape(PuzzlePieceShape())
+                .overlay(
+                    PuzzlePieceShape()
+                        .stroke(
+                            isPlaying ? AppTheme.accentPrimary : Color.white.opacity(0.35),
+                            lineWidth: isPlaying ? 1.8 : 0.8
+                        )
+                )
+        } else {
+            content
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(
+                            isPlaying ? AppTheme.accentPrimary : Color.white.opacity(0.28),
+                            lineWidth: isPlaying ? 1.8 : 0.7
+                        )
+                )
+        }
+    }
+}
+
+/// Classic rounded jigsaw silhouette for visual variety in the 2.5D Music Universe.
+private struct PuzzlePieceShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let inset = min(rect.width, rect.height) * 0.13
+        let r = rect.insetBy(dx: inset, dy: inset)
+        let w = r.width
+        let h = r.height
+        let tab = inset * 0.92
+        let neck = w * 0.13
+        let corner: CGFloat = 10
+
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX + corner, y: r.minY))
+
+        // Top edge with outward knob
+        p.addLine(to: CGPoint(x: r.midX - neck, y: r.minY))
+        p.addCurve(
+            to: CGPoint(x: r.midX + neck, y: r.minY),
+            control1: CGPoint(x: r.midX - neck * 1.4, y: r.minY - tab * 1.35),
+            control2: CGPoint(x: r.midX + neck * 1.4, y: r.minY - tab * 1.35)
+        )
+        p.addLine(to: CGPoint(x: r.maxX - corner, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY + corner), control: CGPoint(x: r.maxX, y: r.minY))
+
+        // Right edge with outward knob
+        p.addLine(to: CGPoint(x: r.maxX, y: r.midY - neck))
+        p.addCurve(
+            to: CGPoint(x: r.maxX, y: r.midY + neck),
+            control1: CGPoint(x: r.maxX + tab * 1.35, y: r.midY - neck * 1.4),
+            control2: CGPoint(x: r.maxX + tab * 1.35, y: r.midY + neck * 1.4)
+        )
+        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - corner))
+        p.addQuadCurve(to: CGPoint(x: r.maxX - corner, y: r.maxY), control: CGPoint(x: r.maxX, y: r.maxY))
+
+        // Bottom edge with inward notch
+        p.addLine(to: CGPoint(x: r.midX + neck, y: r.maxY))
+        p.addCurve(
+            to: CGPoint(x: r.midX - neck, y: r.maxY),
+            control1: CGPoint(x: r.midX + neck * 1.3, y: r.maxY - tab * 1.15),
+            control2: CGPoint(x: r.midX - neck * 1.3, y: r.maxY - tab * 1.15)
+        )
+        p.addLine(to: CGPoint(x: r.minX + corner, y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY - corner), control: CGPoint(x: r.minX, y: r.maxY))
+
+        // Left edge with inward notch
+        p.addLine(to: CGPoint(x: r.minX, y: r.midY + neck))
+        p.addCurve(
+            to: CGPoint(x: r.minX, y: r.midY - neck),
+            control1: CGPoint(x: r.minX + tab * 1.15, y: r.midY + neck * 1.3),
+            control2: CGPoint(x: r.minX + tab * 1.15, y: r.midY - neck * 1.3)
+        )
+        p.addLine(to: CGPoint(x: r.minX, y: r.minY + corner))
+        p.addQuadCurve(to: CGPoint(x: r.minX + corner, y: r.minY), control: CGPoint(x: r.minX, y: r.minY))
+
+        let _ = h
+        p.closeSubpath()
+        return p
+    }
+}
+
 
 struct TopListDetailView: View {
     @Environment(AppEnvironment.self) private var env
