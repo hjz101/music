@@ -81,10 +81,12 @@ import com.hjz101.music.model.PlayMode
 import com.hjz101.music.model.Track
 import com.hjz101.music.playback.PlaybackUiState
 import com.hjz101.music.storage.LocalMetadataOverrideStore
+import com.hjz101.music.ui.components.KaraokeLyricText
 import com.hjz101.music.ui.components.LiquidGlassCapsule
 import com.hjz101.music.ui.components.LocalHazeState
 import com.hjz101.music.ui.components.PlayerVisualStage
 import com.hjz101.music.ui.components.VisualStageMode
+import com.hjz101.music.ui.components.rememberSmoothPositionSec
 import com.hjz101.music.ui.theme.LocalXinranColors
 import com.hjz101.music.ui.theme.PastelMeshBackground
 import com.hjz101.music.ui.theme.rememberArtworkPalette
@@ -116,6 +118,7 @@ fun NowPlayingSheet(
     onDownloadCurrent: () -> Unit,
     onEnterLyricsPiP: () -> Unit,
     onOpenArtistDetail: (String) -> Unit,
+    onRefreshLyrics: () -> Unit,
     onNotify: (String) -> Unit
 ) {
     val rawTrack = state.currentTrack ?: return
@@ -139,6 +142,7 @@ fun NowPlayingSheet(
     var dragPositionMs by remember(track.stableKey) { mutableFloatStateOf(0f) }
     var lyricsExpanded by remember { mutableStateOf(false) }
     var stageMode by remember { mutableStateOf(VisualStageMode.COVER) }
+    var karaokeEnabled by remember { mutableStateOf(true) }
     var showPronunciation by remember { mutableStateOf(true) }
     var showQueue by remember { mutableStateOf(false) }
     var showEq by remember { mutableStateOf(false) }
@@ -152,7 +156,8 @@ fun NowPlayingSheet(
     var customLrcInput by remember(track.stableKey) { mutableStateOf(currentLyricOverride?.customLrc.orEmpty()) }
     val lyricListState = rememberLazyListState()
 
-    val activeIdx = doc?.activeLineIndex(state.positionMs / 1000.0)
+    val smoothPositionSec = rememberSmoothPositionSec(state.positionMs, state.isPlaying && !isDragging)
+    val activeIdx = doc?.activeLineIndex(smoothPositionSec)
     LaunchedEffect(activeIdx, lyricsExpanded) {
         if (activeIdx != null && activeIdx >= 0) {
             lyricListState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
@@ -310,69 +315,93 @@ fun NowPlayingSheet(
                         }
                     }
 
-                    // Lyric offset & pronunciation micro-bar when lyrics expanded
+                    // Lyric offset, karaoke, re-match & pronunciation micro-bar when lyrics expanded
                     if (lyricsExpanded) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 6.dp, bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val offsetSec = currentLyricOverride?.offsetSec ?: 0.0
                             Text(
-                                text = "提前0.5s",
+                                text = "-0.5s",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textPrimary,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(colors.surfacePill)
                                     .clickable { scope.launch { lyricOverrideStore.setOffset(track.stableKey, offsetSec - 0.5) } }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                             Text(
-                                text = "偏移 %+.1fs".format(offsetSec),
+                                text = "%+.1fs".format(offsetSec),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = dynamicAccent,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "延后0.5s",
+                                text = "+0.5s",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textPrimary,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(colors.surfacePill)
                                     .clickable { scope.launch { lyricOverrideStore.setOffset(track.stableKey, offsetSec + 0.5) } }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                             Spacer(Modifier.weight(1f))
                             Text(
-                                text = if (showPronunciation) "注音开" else "注音关",
+                                text = when {
+                                    !karaokeEnabled -> "逐字关"
+                                    doc?.hasWordTiming == true -> "逐字·精"
+                                    else -> "逐字开"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (karaokeEnabled) dynamicAccent else colors.textSecondary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePill)
+                                    .clickable { karaokeEnabled = !karaokeEnabled }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                            Text(
+                                text = if (showPronunciation) "注音" else "无注音",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (showPronunciation) dynamicAccent else colors.textSecondary,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(colors.surfacePill)
                                     .clickable { showPronunciation = !showPronunciation }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                             Text(
-                                text = "自定义",
+                                text = "重搜",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePill)
+                                    .clickable(onClick = onRefreshLyrics)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                            Text(
+                                text = "编辑",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textPrimary,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(colors.surfacePill)
                                     .clickable { showCustomLrcEditor = true }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                         }
                     }
 
                     Spacer(Modifier.height(6.dp))
 
-                    // Synced bilingual + pronunciation lyrics pane
+                    // Synced bilingual + karaoke word-by-word + pronunciation lyrics pane
                     if (doc != null && doc.lines.isNotEmpty()) {
                         LazyColumn(
                             state = lyricListState,
@@ -397,13 +426,25 @@ fun NowPlayingSheet(
                                         }
                                         .padding(vertical = 4.dp, horizontal = 8.dp)
                                 ) {
-                                    Text(
-                                        text = line.text,
-                                        textAlign = TextAlign.Center,
-                                        style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isActive) dynamicAccent else colors.textSecondary
-                                    )
+                                    if (isActive && karaokeEnabled && doc.isSynced) {
+                                        KaraokeLyricText(
+                                            line = line,
+                                            nextLineTimeSec = doc.lines.getOrNull(idx + 1)?.timeSec,
+                                            positionSec = smoothPositionSec,
+                                            activeColor = dynamicAccent,
+                                            inactiveColor = colors.textSecondary.copy(alpha = 0.55f),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    } else {
+                                        Text(
+                                            text = line.text,
+                                            textAlign = TextAlign.Center,
+                                            style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isActive) dynamicAccent else colors.textSecondary
+                                        )
+                                    }
                                     if (!romaji.isNullOrBlank()) {
                                         Text(
                                             text = romaji,

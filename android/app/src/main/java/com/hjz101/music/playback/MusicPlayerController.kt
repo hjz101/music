@@ -170,7 +170,7 @@ class MusicPlayerController(
                     val dur = exoPlayer.duration.takeIf { it > 0 } ?: _state.value.durationMs
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
                 }
-                delay(250)
+                delay(100)
             }
         }
     }
@@ -257,6 +257,20 @@ class MusicPlayerController(
 
     fun setPreferredQuality(quality: AudioQuality) {
         _state.update { it.copy(preferredQuality = quality) }
+    }
+
+    fun refreshLyrics(onComplete: (Boolean) -> Unit = {}) {
+        val track = _state.value.currentTrack ?: return
+        val gen = loadGeneration.get()
+        scope.launch {
+            val doc = runCatching { repository.fetchLyrics(track, preferBestMatch = true) }.getOrNull()
+            if (loadGeneration.get() == gen && _state.value.currentTrack?.stableKey == track.stableKey) {
+                if (doc != null) {
+                    _state.update { it.copy(lyrics = doc) }
+                }
+                onComplete(doc != null)
+            }
+        }
     }
 
     // ==================== Equalizer ====================

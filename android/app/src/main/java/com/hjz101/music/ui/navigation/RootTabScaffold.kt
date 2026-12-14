@@ -410,6 +410,12 @@ fun RootTabScaffold(
                 showNowPlaying = false
                 inspectingArtist = artistName
             },
+            onRefreshLyrics = {
+                localNotice = "正在跨源重新匹配精准歌词..."
+                playerController.refreshLyrics { found ->
+                    localNotice = if (found) "已重新匹配歌词" else "未找到更准确的歌词"
+                }
+            },
             onNotify = { msg -> localNotice = msg }
         )
     }

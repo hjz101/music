@@ -51,19 +51,67 @@ class PluginFormatAndLrcTest {
     }
 
     @Test
-    fun parsesStandardEnhancedYrcAndBilingualLrc() {
-        val main = "[offset:500]\n[00:10.50]<00:10.50>Hello <00:11.00>World\n[12500,2000](12500,500,0)Second (13000,500,0)Line"
+    fun parsesStandardEnhancedYrcQrcAndBilingualLrcWithWordTimings() {
+        val main = "[offset:500]\n[00:10.50]<00:10.50>Hello <00:11.00>World\n[12500,2000](12500,500,0)Second (13000,500,0)Line\n[15000,1500]你(15000,400)好(15400,500)"
         val trans = "[00:10.50]你好世界"
         val doc = LrcParser.parse(main, trans)
 
         assertTrue(doc.isSynced)
-        assertEquals(2, doc.lines.size)
+        assertTrue(doc.hasWordTiming)
+        assertEquals(3, doc.lines.size)
         assertEquals(10.0, doc.lines[0].timeSec, 0.01)
         assertEquals("Hello World", doc.lines[0].text)
         assertEquals("你好世界", doc.lines[0].translation)
+        assertEquals(2, doc.lines[0].words.size)
+        assertEquals("Hello ", doc.lines[0].words[0].text)
         assertEquals("Second Line", doc.lines[1].text)
+        assertEquals(2, doc.lines[1].words.size)
+        assertEquals("你好", doc.lines[2].text)
+        assertEquals(2, doc.lines[2].words.size)
         assertEquals(0, doc.activeLineIndex(10.2))
         assertEquals(1, doc.activeLineIndex(12.2))
+
+        // Same-timestamp inline bilingual merging + HTML entity decoding
+        val inlineBilingual = "[00:05.00]Don&apos;t go\n[00:05.00]别走\n[00:09.00]一路向北"
+        val mergedDoc = LrcParser.parse(inlineBilingual)
+        assertEquals(2, mergedDoc.lines.size)
+        assertEquals("Don't go", mergedDoc.lines[0].text)
+        assertEquals("别走", mergedDoc.lines[0].translation)
+
+        // Fallback karaoke tokenization for standard LRC
+        val fallbackWords = LrcParser.buildKaraokeWords(mergedDoc.lines[1], nextLineTimeSec = 13.0)
+        assertEquals(4, fallbackWords.size)
+        assertEquals("一", fallbackWords[0].text)
+        assertEquals("北", fallbackWords[3].text)
+        assertTrue(fallbackWords[0].startSec < fallbackWords[3].endSec)
+    }
+
+    @Test
+    fun lyricMatcherPenalizesVersionMismatchesAndRanksWordLevelHigher() {
+        val target = com.hjz101.music.model.Track(
+            id = "1",
+            sourceId = "p1",
+            title = "晴天",
+            artist = "周杰伦",
+            durationSec = 269.0
+        )
+        val exact = target.copy(id = "2", sourceId = "p2", title = "晴天 (原版)", durationSec = 270.0)
+        val djVersion = target.copy(id = "3", sourceId = "p2", title = "晴天 (DJ加快版)", artist = "某翻唱", durationSec = 190.0)
+
+        val exactScore = com.hjz101.music.lyrics.LyricMatcher.scoreCandidateTrack(target, exact)
+        val djScore = com.hjz101.music.lyrics.LyricMatcher.scoreCandidateTrack(target, djVersion)
+        assertTrue("Exact match ($exactScore) should far outscore DJ cover ($djScore)", exactScore > djScore + 40.0)
+
+        val plainDoc = LrcParser.parse("[00:01.00]Line1\n[00:05.00]Line2")
+        val yrcDoc = LrcParser.parse("[1000,2000](1000,500,0)Line(1500,500,0)1\n[5000,2000](5000,500,0)Line(5500,500,0)2")
+        assertTrue(
+            com.hjz101.music.lyrics.LyricMatcher.scoreLyricDocument(yrcDoc) >
+                com.hjz101.music.lyrics.LyricMatcher.scoreLyricDocument(plainDoc)
+        )
+
+        // Offset shifts word timings as well
+        val shifted = com.hjz101.music.lyrics.LyricPronunciationEngine.applyOffset(yrcDoc, 0.5)
+        assertEquals(1.5, shifted.lines[0].words[0].startSec, 0.01)
     }
 
     @Test

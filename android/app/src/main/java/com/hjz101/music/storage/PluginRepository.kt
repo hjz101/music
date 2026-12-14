@@ -330,15 +330,81 @@ class PluginRepository(
         return null
     }
 
-    suspend fun fetchLyrics(track: Track): LyricDocument? {
-        val originRt = runtimes[track.sourceId] ?: return null
-        return try {
-            originRt.fetchMusicFreeLyric(track)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (_: Throwable) {
-            null
+    suspend fun fetchLyrics(track: Track, preferBestMatch: Boolean = false): LyricDocument? {
+        var bestDoc: LyricDocument? = null
+        var bestScore = 0
+
+        val originRt = runtimes[track.sourceId]
+        if (originRt != null && originRt.protocol == PluginProtocolKind.MUSICFREE) {
+            val originDoc = try {
+                originRt.fetchMusicFreeLyric(track)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
+            val originScore = com.hjz101.music.lyrics.LyricMatcher.scoreLyricDocument(originDoc)
+            if (originDoc != null && originScore > bestScore) {
+                bestDoc = originDoc
+                bestScore = originScore
+            }
+            // Fast path: origin returned solid synced (or word-level) lyrics and caller didn't force cross-plugin re-match
+            if (!preferBestMatch && (bestScore >= 115 || bestScore >= 80)) {
+                return bestDoc
+            }
         }
+
+        // Cross-plugin accurate fallback (also serves local/remote tracks & low-quality/missing origin lyrics)
+        val query = com.hjz101.music.lyrics.LyricMatcher.buildSearchQuery(track)
+        if (query.isBlank()) return bestDoc
+
+        val otherPlugins = _plugins.value.filter {
+            it.isEnabled &&
+                it.protocol == PluginProtocolKind.MUSICFREE &&
+                (preferBestMatch || it.id != track.sourceId || bestScore < 65)
+        }
+        val rankedCandidates = mutableListOf<Pair<Double, Track>>()
+        for (plugin in otherPlugins) {
+            val rt = runtimes[plugin.id] ?: continue
+            val hits = try {
+                rt.searchMusicFree(query, page = 1)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            for (cand in hits.take(8)) {
+                if (cand.stableKey == track.stableKey) continue
+                val matchScore = com.hjz101.music.lyrics.LyricMatcher.scoreCandidateTrack(track, cand)
+                if (matchScore >= 42.0) {
+                    rankedCandidates.add(matchScore to cand)
+                }
+            }
+        }
+
+        val topCandidates = rankedCandidates
+            .sortedByDescending { it.first }
+            .distinctBy { it.second.stableKey }
+            .take(3)
+
+        for ((_, cand) in topCandidates) {
+            val rt = runtimes[cand.sourceId] ?: continue
+            val doc = try {
+                rt.fetchMusicFreeLyric(cand)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
+            val score = com.hjz101.music.lyrics.LyricMatcher.scoreLyricDocument(doc)
+            if (doc != null && score > bestScore) {
+                bestDoc = doc
+                bestScore = score
+            }
+            if (bestScore >= 115) break
+        }
+
+        return bestDoc
     }
 
     suspend fun toggleFavorite(track: Track) = repoMutex.withLock {

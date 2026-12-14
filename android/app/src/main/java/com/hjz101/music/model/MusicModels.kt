@@ -88,16 +88,26 @@ data class ResolvedMediaSource(
     val resolverId: String
 )
 
+data class LyricWord(
+    val text: String,
+    val startSec: Double,
+    val endSec: Double
+)
+
 data class LyricLine(
     val timeSec: Double,
     val text: String,
-    val translation: String? = null
+    val translation: String? = null,
+    val endTimeSec: Double? = null,
+    val words: List<LyricWord> = emptyList()
 )
 
 data class LyricDocument(
     val lines: List<LyricLine>,
     val isSynced: Boolean
 ) {
+    val hasWordTiming: Boolean get() = lines.any { it.words.isNotEmpty() }
+
     fun activeLineIndex(atSeconds: Double): Int? {
         if (!isSynced || lines.isEmpty()) return null
         var result: Int? = null
@@ -109,5 +119,14 @@ data class LyricDocument(
             }
         }
         return result
+    }
+
+    fun effectiveEndTime(index: Int): Double {
+        val line = lines.getOrNull(index) ?: return 0.0
+        val explicit = line.endTimeSec
+        if (explicit != null && explicit > line.timeSec + 0.05) return explicit
+        val next = lines.getOrNull(index + 1)
+        if (next != null && next.timeSec > line.timeSec + 0.05) return next.timeSec
+        return line.timeSec + 4.0
     }
 }

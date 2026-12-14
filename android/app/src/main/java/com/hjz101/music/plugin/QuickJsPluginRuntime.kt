@@ -535,13 +535,24 @@ class QuickJsPluginRuntime(
         val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return null
         if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") return null
         val valObj = obj["value"] as? JsonObject ?: return null
-        val rawLrc = (valObj["rawLrc"] as? JsonPrimitive)?.contentOrNull
-            ?: (valObj["lyric"] as? JsonPrimitive)?.contentOrNull
-            ?: (valObj["lrc"] as? JsonPrimitive)?.contentOrNull
-            ?: return null
-        val translation = (valObj["translation"] as? JsonPrimitive)?.contentOrNull
-            ?: (valObj["tlyric"] as? JsonPrimitive)?.contentOrNull
-        return LrcParser.parse(rawLrc, translation)
+
+        val translation = (valObj["translation"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (valObj["tlyric"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (valObj["trans"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+        // Prefer word-level YRC/QRC when a plugin provides it alongside standard LRC
+        val wordLevelRaw = (valObj["yrc"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (valObj["qrc"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val standardRaw = (valObj["rawLrc"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (valObj["lyric"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: (valObj["lrc"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+        if (wordLevelRaw != null) {
+            val wordDoc = LrcParser.parse(wordLevelRaw, translation)
+            if (wordDoc.isSynced && wordDoc.lines.isNotEmpty()) return wordDoc
+        }
+        val primary = standardRaw ?: return null
+        return LrcParser.parse(primary, translation)
     }
 
     private fun buildCanonicalMusicInfoObject(track: Track): JsonObject {

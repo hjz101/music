@@ -146,7 +146,15 @@ object LyricPronunciationEngine {
         if (offsetSec == 0.0 || !doc.isSynced) return doc
         return doc.copy(
             lines = doc.lines.map { line ->
-                line.copy(timeSec = max(0.0, line.timeSec + offsetSec))
+                line.copy(
+                    timeSec = max(0.0, line.timeSec + offsetSec),
+                    endTimeSec = line.endTimeSec?.let { max(0.0, it + offsetSec) },
+                    words = line.words.map { w ->
+                        val s = max(0.0, w.startSec + offsetSec)
+                        val e = max(s + 0.02, w.endSec + offsetSec)
+                        w.copy(startSec = s, endSec = e)
+                    }
+                )
             }
         )
     }

@@ -37,6 +37,8 @@ import androidx.lifecycle.lifecycleScope
 import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.storage.PluginRepository
 import com.hjz101.music.ui.MusicAppScreen
+import com.hjz101.music.ui.components.KaraokeLyricText
+import com.hjz101.music.ui.components.rememberSmoothPositionSec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -201,8 +203,10 @@ private fun FloatingLyricsPipOverlay(app: MusicApplication) {
     val state by app.playerController.state.collectAsState()
     val track = state.currentTrack
     val resolvedDoc = track?.let { app.lyricOverrideStore.resolveDocument(it.stableKey, state.lyrics) }
-    val activeIdx = resolvedDoc?.activeLineIndex(state.positionMs / 1000.0)
+    val smoothPositionSec = rememberSmoothPositionSec(state.positionMs, state.isPlaying)
+    val activeIdx = resolvedDoc?.activeLineIndex(smoothPositionSec)
     val activeLine = if (activeIdx != null) resolvedDoc.lines.getOrNull(activeIdx) else null
+    val nextLineSec = if (activeIdx != null) resolvedDoc.lines.getOrNull(activeIdx + 1)?.timeSec else null
 
     Column(
         modifier = Modifier
@@ -223,15 +227,29 @@ private fun FloatingLyricsPipOverlay(app: MusicApplication) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Text(
-            text = activeLine?.text ?: "♪ 正在播放 ♪",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (activeLine != null && resolvedDoc?.isSynced == true) {
+            KaraokeLyricText(
+                line = activeLine,
+                nextLineTimeSec = nextLineSec,
+                positionSec = smoothPositionSec,
+                activeColor = Color.White,
+                inactiveColor = Color.White.copy(alpha = 0.45f),
+                style = MaterialTheme.typography.titleSmall,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else {
+            Text(
+                text = activeLine?.text ?: "♪ 正在播放 ♪",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         if (!activeLine?.translation.isNullOrBlank()) {
             Text(
                 text = activeLine!!.translation!!,
