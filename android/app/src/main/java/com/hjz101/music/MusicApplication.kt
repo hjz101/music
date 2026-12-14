@@ -92,7 +92,8 @@ class MusicApplication : Application() {
             context = this,
             repository = repository,
             libraryStore = libraryStore,
-            remoteHeaderResolver = { url -> remoteLibraryManager.resolveRemoteHeaders(url) }
+            remoteHeaderResolver = { url -> remoteLibraryManager.resolveRemoteHeaders(url) },
+            lyricFetcher = { track -> catalogService.fetchLyrics(track) }
         )
         shakeToSkipManager = ShakeToSkipManager(this) {
             playerController.next()

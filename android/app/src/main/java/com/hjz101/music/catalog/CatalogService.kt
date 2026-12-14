@@ -2,21 +2,26 @@ package com.hjz101.music.catalog
 
 import com.hjz101.music.model.CatalogOrigin
 import com.hjz101.music.model.FeaturedChartPreview
+import com.hjz101.music.model.LyricDocument
 import com.hjz101.music.model.PlatformCode
 import com.hjz101.music.model.PlatformPortalSnapshot
 import com.hjz101.music.model.RemotePlaylist
 import com.hjz101.music.model.TopListSummary
 import com.hjz101.music.model.Track
 import com.hjz101.music.storage.PluginRepository
+import kotlinx.coroutines.CancellationException
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Multi-platform catalog coordinator that aggregates search, charts, fresh songs,
- * and deterministic Daily 30 playlists from user-installed external plugins.
+ * Multi-platform catalog coordinator using an Official-First strategy:
+ * fetches official public catalog/lyrics data first across all 6 platforms
+ * (kg, tx, wy, kw, mg, qs) and automatically falls back to installed
+ * CR3 / MusicFree plugins on failure or empty results.
  */
 class CatalogService(
-    private val pluginRepository: PluginRepository
+    private val pluginRepository: PluginRepository,
+    private val officialCatalog: OfficialCatalogService = OfficialCatalogService()
 ) {
     private val portalCache = ConcurrentHashMap<String, PlatformPortalSnapshot>()
 
@@ -70,10 +75,27 @@ class CatalogService(
             }
         }
 
+        // 1. Official public catalog first (matching iOS OfficialFirstPlatformProvider)
+        val official = try {
+            officialCatalog.loadPortalSnapshot(code)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            null
+        }
+        if (official != null && !official.isEmpty) {
+            portalCache[code] = official
+            return official
+        }
+
+        // 2. Automatic fallback to user-installed CR3 / MusicFree catalog plugins
         val queries = platformSeedQueries[code] ?: listOf("热歌", "新歌")
-        val hotTracks = pluginRepository.searchAll(queries.first())
+        val hotTracks = pluginRepository.searchAll(queries.first(), platformCode = code)
+            .ifEmpty { pluginRepository.searchAll(queries.first()) }
         val freshTracks = if (queries.size > 1) {
-            pluginRepository.searchAll(queries[1]).ifEmpty { hotTracks }
+            pluginRepository.searchAll(queries[1], platformCode = code)
+                .ifEmpty { pluginRepository.searchAll(queries[1]) }
+                .ifEmpty { hotTracks }
         } else {
             hotTracks
         }
@@ -146,6 +168,44 @@ class CatalogService(
             portalCache[code] = snapshot
         }
         return snapshot
+    }
+
+    /**
+     * Official-first multi-platform search with plugin fallback/merge.
+     */
+    suspend fun searchAll(query: String, platformCode: String? = null): List<Track> {
+        val officialTracks = try {
+            officialCatalog.search(query, platformCode = platformCode)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val pluginTracks = try {
+            pluginRepository.searchAll(query, platformCode = platformCode)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        return deduplicate(officialTracks + pluginTracks)
+    }
+
+    /**
+     * Official-first lyrics lookup with automatic plugin fallback.
+     */
+    suspend fun fetchLyrics(track: Track): LyricDocument? {
+        val official = try {
+            officialCatalog.fetchLyrics(track)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            null
+        }
+        if (official != null && official.lines.isNotEmpty()) {
+            return official
+        }
+        return pluginRepository.fetchLyrics(track)
     }
 
     private fun deduplicate(tracks: List<Track>): List<Track> {

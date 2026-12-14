@@ -66,7 +66,8 @@ class MusicPlayerController(
     context: Context,
     private val repository: PluginRepository,
     private val libraryStore: LibraryStore? = null,
-    private val remoteHeaderResolver: (String) -> Map<String, String> = { emptyMap() }
+    private val remoteHeaderResolver: (String) -> Map<String, String> = { emptyMap() },
+    private val lyricFetcher: suspend (Track) -> LyricDocument? = { repository.fetchLyrics(it) }
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -451,7 +452,7 @@ class MusicPlayerController(
                 runCatching { libraryStore?.recordPlay(track) }
             }
 
-            val lyricDoc = runCatching { repository.fetchLyrics(track) }.getOrNull()
+            val lyricDoc = runCatching { lyricFetcher(track) }.getOrNull()
             ensureActive()
             if (loadGeneration.get() == gen && _state.value.currentTrack?.stableKey == track.stableKey) {
                 _state.update { it.copy(lyrics = lyricDoc) }

@@ -162,9 +162,9 @@ fun RootTabScaffold(
         scope.launch {
             isSearching = true
             localNotice = null
-            searchResults = repository.searchAll(q)
+            searchResults = catalogService.searchAll(q)
             if (searchResults.isEmpty()) {
-                localNotice = if (plugins.isEmpty()) "请先在「设置」导入音源插件" else "未找到相关歌曲"
+                localNotice = "未找到相关歌曲（可检查网络或在「设置」补充音源插件）"
             }
             isSearching = false
         }
