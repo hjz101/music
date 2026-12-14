@@ -1,6 +1,7 @@
 package com.hjz101.music
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -26,6 +27,16 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* User decision handled by OS */ }
+
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            triggerLocalAudioScan()
+        } else {
+            statusBanner = "需要音频读取权限才能扫描本机音乐"
+        }
+    }
 
     private val pluginFilePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -59,17 +70,61 @@ class MainActivity : ComponentActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        handleShareIntent(intent)
+
         val app = application as MusicApplication
         setContent {
             MusicAppScreen(
                 repository = app.repository,
+                libraryStore = app.libraryStore,
+                catalogService = app.catalogService,
                 playerController = app.playerController,
                 onPickJsPluginFile = {
                     pluginFilePicker.launch(arrayOf("text/javascript", "application/javascript", "text/plain", "*/*"))
                 },
+                onRequestScanLocalMusic = { requestAndScanLocalAudio() },
                 statusBanner = statusBanner,
                 onClearBanner = { statusBanner = null }
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun requestAndScanLocalAudio() {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
+            triggerLocalAudioScan()
+        } else {
+            audioPermissionLauncher.launch(perm)
+        }
+    }
+
+    private fun triggerLocalAudioScan() {
+        val app = application as MusicApplication
+        lifecycleScope.launch {
+            val found = app.libraryStore.scanLocalAudio()
+            statusBanner = "本机音频扫描完成：共找到 ${found.size} 首歌曲"
+        }
+    }
+
+    private fun handleShareIntent(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_SEND) return
+        val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
+        val urlMatch = Regex("""https?://\S+""").find(sharedText)?.value ?: return
+        val app = application as MusicApplication
+        lifecycleScope.launch {
+            statusBanner = "正在从系统分享导入链接..."
+            runCatching { app.repository.importPluginFromUrl(urlMatch) }
+                .onSuccess { imported -> statusBanner = "已通过分享导入音源：${imported.name}" }
+                .onFailure { err -> statusBanner = "分享导入失败：${LogRedactor.redact(err.message ?: "不支持的链接")}" }
         }
     }
 }

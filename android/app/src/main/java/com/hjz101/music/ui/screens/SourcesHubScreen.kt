@@ -23,6 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,8 +35,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.hjz101.music.catalog.CatalogService
 import com.hjz101.music.model.InstalledPlugin
 import com.hjz101.music.model.PlatformCode
+import com.hjz101.music.model.Track
 import com.hjz101.music.ui.theme.LocalXinranColors
 
 private data class PlatformHubTile(
@@ -55,11 +61,16 @@ private val PlatformTiles = listOf(
 @Composable
 fun SourcesHubScreen(
     plugins: List<InstalledPlugin>,
+    catalogService: CatalogService,
+    favoriteKeys: Set<String>,
+    currentTrackKey: String?,
     bottomPadding: Dp,
-    onOpenSettings: () -> Unit,
-    onSelectPlatformSearch: (String) -> Unit
+    onPlayTracks: (List<Track>, Int) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val colors = LocalXinranColors.current
+    var activeTile by remember { mutableStateOf<PlatformHubTile?>(null) }
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
@@ -126,7 +137,7 @@ fun SourcesHubScreen(
                     .clip(shape)
                     .background(Brush.linearGradient(listOf(tile.startColor, tile.endColor)))
                     .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
-                    .clickable { onSelectPlatformSearch(tile.title) }
+                    .clickable { activeTile = tile }
                     .padding(16.dp)
             ) {
                 Column(
@@ -151,7 +162,7 @@ fun SourcesHubScreen(
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = if (matchedPlugins > 0) "$matchedPlugins 个插件" else "官方待接入",
+                                text = if (matchedPlugins > 0) "$matchedPlugins 个插件" else "点击进入",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White
                             )
@@ -175,5 +186,20 @@ fun SourcesHubScreen(
                 }
             }
         }
+    }
+
+    activeTile?.let { tile ->
+        PlatformPortalDialog(
+            platformCode = tile.code,
+            platformTitle = tile.title,
+            accentStart = tile.startColor,
+            accentEnd = tile.endColor,
+            catalogService = catalogService,
+            favoriteKeys = favoriteKeys,
+            currentTrackKey = currentTrackKey,
+            onPlayTracks = onPlayTracks,
+            onToggleFavorite = onToggleFavorite,
+            onDismiss = { activeTile = null }
+        )
     }
 }

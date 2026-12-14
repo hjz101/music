@@ -16,55 +16,92 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.hjz101.music.ui.components.LiquidGlassCard
+import com.hjz101.music.catalog.CatalogService
+import com.hjz101.music.model.Track
+import com.hjz101.music.ui.components.EmptyStateCard
+import com.hjz101.music.ui.components.TrackRowCard
+import com.hjz101.music.ui.creative.MoodCompassRadarView
+import com.hjz101.music.ui.creative.MusicUniverseCanvas
 import com.hjz101.music.ui.theme.LocalXinranColors
+import kotlinx.coroutines.launch
 
-enum class DiscoverMode(val title: String, val subtitle: String, val icon: ImageVector) {
-    UNIVERSE("音乐星图", "2.5D 自由拖拽星图画布", Icons.Default.AutoAwesome),
-    MOOD_COMPASS("心境罗盘", "2D 情绪象限雷达漫游", Icons.Default.Explore),
-    CLASSIC("经典榜单", "六大平台官方榜单与推荐", Icons.Default.FormatListNumbered)
+enum class DiscoverMode(val title: String, val icon: ImageVector) {
+    UNIVERSE("音乐星图", Icons.Default.AutoAwesome),
+    MOOD_COMPASS("心境罗盘", Icons.Default.Explore),
+    CLASSIC("经典榜单", Icons.Default.FormatListNumbered)
 }
 
 @Composable
 fun DiscoverScreen(
+    catalogService: CatalogService,
+    libraryPool: List<Track>,
+    favoriteKeys: Set<String>,
+    currentTrackKey: String?,
     bottomPadding: Dp,
+    onPlayTracks: (List<Track>, Int) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
     onJumpToSearch: () -> Unit,
     onJumpToSources: () -> Unit
 ) {
     val colors = LocalXinranColors.current
-    var mode by remember { mutableStateOf(DiscoverMode.UNIVERSE) }
+    val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf(DiscoverMode.MOOD_COMPASS) }
+    var catalogTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+
+    fun refreshCatalog(force: Boolean = false) {
+        scope.launch {
+            val snap = catalogService.loadPortalSnapshot("tx", forceRefresh = force)
+            if (snap.daily30Tracks.isNotEmpty()) {
+                catalogTracks = snap.daily30Tracks
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { refreshCatalog(false) }
+
+    val combinedPool = remember(catalogTracks, libraryPool) {
+        val seen = LinkedHashSet<String>()
+        buildList {
+            for (t in catalogTracks + libraryPool) {
+                if (seen.add(t.stableKey)) add(t)
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
         contentPadding = PaddingValues(
-            start = 18.dp,
-            end = 18.dp,
+            start = 16.dp,
+            end = 16.dp,
             top = 14.dp,
             bottom = bottomPadding
         ),
@@ -89,6 +126,16 @@ fun DiscoverScreen(
                         color = colors.textPrimary
                     )
                 }
+                IconButton(
+                    onClick = { refreshCatalog(true) },
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.surfacePill)
+                        .border(0.75.dp, colors.borderHairline, CircleShape)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "刷新推荐", tint = colors.textPrimary)
+                }
+                Spacer(Modifier.size(8.dp))
                 Box(
                     modifier = Modifier
                         .size(40.dp)
@@ -103,7 +150,7 @@ fun DiscoverScreen(
             }
         }
 
-        // Mode switcher pills matching iOS DiscoverViewMode
+        // Mode switcher pills (音乐星图 / 心境罗盘 / 经典榜单)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -115,9 +162,7 @@ fun DiscoverScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(CircleShape)
-                            .background(
-                                if (selected) colors.accentInk else colors.surfacePill
-                            )
+                            .background(if (selected) colors.accentInk else colors.surfacePill)
                             .border(
                                 width = 0.75.dp,
                                 color = if (selected) Color.Transparent else colors.borderHairline,
@@ -146,87 +191,44 @@ fun DiscoverScreen(
             }
         }
 
-        // Active mode hero preview card
-        item {
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 26.dp,
-                strong = true,
-                enableAgsl = true
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    colors.accentPrimary.copy(alpha = 0.14f),
-                                    colors.accentSecondary.copy(alpha = 0.10f)
-                                )
-                            )
-                        )
-                        .padding(22.dp)
-                ) {
-                    Icon(
-                        imageVector = mode.icon,
-                        contentDescription = null,
-                        tint = colors.accentPrimary,
-                        modifier = Modifier.size(30.dp)
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = mode.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = when (mode) {
-                            DiscoverMode.UNIVERSE -> "2.5D 音乐星图画布将在接入六大平台官方曲库（阶段二）后点亮真实封面与自由拖拽交互。"
-                            DiscoverMode.MOOD_COMPASS -> "心境漫游罗盘将用 Compose Canvas 还原明朗 / 深夜 / 舒缓 / 律动四象限与触感游标。"
-                            DiscoverMode.CLASSIC -> "经典榜单将直连酷狗、QQ、网易云、酷我、咪咕、汽水公开榜单，并自动支持插件回退。"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary
+        when (mode) {
+            DiscoverMode.UNIVERSE -> {
+                item {
+                    MusicUniverseCanvas(
+                        tracks = combinedPool,
+                        onPlayTrack = onPlayTracks
                     )
                 }
             }
-        }
 
-        item {
-            LiquidGlassCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onJumpToSources),
-                cornerRadius = 22.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "前往音源中心",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "浏览六大平台入口与已安装音源插件状态",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
+            DiscoverMode.MOOD_COMPASS -> {
+                item {
+                    MoodCompassRadarView(
+                        trackPool = combinedPool,
+                        onPlayTrack = onPlayTracks
+                    )
+                }
+            }
+
+            DiscoverMode.CLASSIC -> {
+                if (combinedPool.isEmpty()) {
+                    item {
+                        EmptyStateCard(
+                            title = "暂无榜单曲目",
+                            subtitle = "请先在「设置」导入音源插件或到「曲库」扫描本地音乐",
+                            modifier = Modifier.height(260.dp)
                         )
                     }
-                    Text(
-                        text = "进入 →",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.accentPrimary,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                } else {
+                    itemsIndexed(combinedPool, key = { idx, t -> "disc:${t.stableKey}:$idx" }) { idx, track ->
+                        TrackRowCard(
+                            track = track,
+                            isFavorite = track.stableKey in favoriteKeys,
+                            isPlaying = currentTrackKey == track.stableKey,
+                            onPlay = { onPlayTracks(combinedPool, idx) },
+                            onToggleFav = { onToggleFavorite(track) }
+                        )
+                    }
                 }
             }
         }

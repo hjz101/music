@@ -2,6 +2,7 @@ package com.hjz101.music.playback
 
 import android.content.Context
 import android.content.Intent
+import android.media.audiofx.Equalizer
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -9,14 +10,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.hjz101.music.model.AudioQuality
+import com.hjz101.music.model.EqPreset
 import com.hjz101.music.model.LyricDocument
 import com.hjz101.music.model.PlayMode
 import com.hjz101.music.model.Track
 import com.hjz101.music.plugin.LogRedactor
+import com.hjz101.music.storage.LibraryStore
 import com.hjz101.music.storage.PluginRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -48,20 +52,24 @@ data class PlaybackUiState(
     val preferredQuality: AudioQuality = AudioQuality.FLAC,
     val activeQuality: AudioQuality? = null,
     val lyrics: LyricDocument? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val eqEnabled: Boolean = false,
+    val eqPreset: EqPreset = EqPreset.FLAT,
+    val eqBandLevelsMb: List<Int> = EqPreset.FLAT.bandLevelsMb,
+    val sleepTimerRemainingSec: Int? = null
 ) {
     val currentTrack: Track? get() = queue.getOrNull(currentIndex)
 }
 
 class MusicPlayerController(
     context: Context,
-    private val repository: PluginRepository
+    private val repository: PluginRepository,
+    private val libraryStore: LibraryStore? = null
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val loadGeneration = AtomicLong(0L)
 
-    // Safe redirect interceptor: blocks HTTPS->HTTP downgrade & strips Authorization/Cookie cross-origin.
     private val safeRedirectInterceptor = Interceptor { chain ->
         val sensitive = setOf("authorization", "cookie", "proxy-authorization", "x-api-key", "x-request-key")
         var req = chain.request()
@@ -102,7 +110,8 @@ class MusicPlayerController(
         .addInterceptor(safeRedirectInterceptor)
         .build()
 
-    private val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
+    private val httpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
+    private val dataSourceFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
@@ -119,8 +128,10 @@ class MusicPlayerController(
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
+    private var equalizer: Equalizer? = null
     private var loadJob: Job? = null
     private var progressJob: Job? = null
+    private var sleepTimerJob: Job? = null
 
     init {
         exoPlayer.addListener(object : Player.Listener {
@@ -132,6 +143,7 @@ class MusicPlayerController(
                 if (playbackState == Player.STATE_READY) {
                     val dur = exoPlayer.duration.takeIf { it > 0 } ?: 0L
                     _state.update { it.copy(durationMs = dur, isLoading = false) }
+                    ensureEqualizerAttached()
                 } else if (playbackState == Player.STATE_ENDED) {
                     advance(manual = false)
                 }
@@ -165,6 +177,45 @@ class MusicPlayerController(
         val clamped = startIndex.coerceIn(0, tracks.lastIndex)
         _state.update { it.copy(queue = tracks, currentIndex = clamped, errorMessage = null) }
         loadAndPlay(clamped)
+    }
+
+    fun playAtQueueIndex(index: Int) {
+        val cur = _state.value
+        if (index !in cur.queue.indices) return
+        loadAndPlay(index)
+    }
+
+    fun addNextInQueue(track: Track) {
+        _state.update { cur ->
+            if (cur.queue.isEmpty()) {
+                cur.copy(queue = listOf(track), currentIndex = 0)
+            } else {
+                val insertAt = (cur.currentIndex + 1).coerceIn(0, cur.queue.size)
+                val updated = cur.queue.toMutableList().apply { add(insertAt, track) }
+                cur.copy(queue = updated)
+            }
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        val cur = _state.value
+        if (index !in cur.queue.indices) return
+        val updated = cur.queue.toMutableList().apply { removeAt(index) }
+        if (updated.isEmpty()) {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            _state.update { it.copy(queue = emptyList(), currentIndex = -1, isPlaying = false, positionMs = 0L) }
+            return
+        }
+        val newIndex = when {
+            index < cur.currentIndex -> cur.currentIndex - 1
+            index == cur.currentIndex -> index.coerceAtMost(updated.lastIndex)
+            else -> cur.currentIndex
+        }
+        _state.update { it.copy(queue = updated, currentIndex = newIndex) }
+        if (index == cur.currentIndex) {
+            loadAndPlay(newIndex)
+        }
     }
 
     fun togglePlayPause() {
@@ -205,6 +256,89 @@ class MusicPlayerController(
         _state.update { it.copy(preferredQuality = quality) }
     }
 
+    // ==================== Equalizer ====================
+
+    fun setEqEnabled(enabled: Boolean) {
+        _state.update { it.copy(eqEnabled = enabled) }
+        ensureEqualizerAttached()
+        applyEqualizerState()
+    }
+
+    fun applyEqPreset(preset: EqPreset) {
+        _state.update {
+            it.copy(
+                eqEnabled = true,
+                eqPreset = preset,
+                eqBandLevelsMb = preset.bandLevelsMb
+            )
+        }
+        ensureEqualizerAttached()
+        applyEqualizerState()
+    }
+
+    fun setEqBandLevel(bandIndex: Int, levelMb: Int) {
+        val clamped = levelMb.coerceIn(-1200, 1200)
+        _state.update { cur ->
+            val updated = cur.eqBandLevelsMb.toMutableList()
+            if (bandIndex in updated.indices) {
+                updated[bandIndex] = clamped
+            }
+            cur.copy(eqEnabled = true, eqBandLevelsMb = updated)
+        }
+        ensureEqualizerAttached()
+        applyEqualizerState()
+    }
+
+    private fun ensureEqualizerAttached() {
+        if (equalizer != null) return
+        val sessionId = exoPlayer.audioSessionId
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        runCatching {
+            equalizer = Equalizer(0, sessionId)
+            applyEqualizerState()
+        }
+    }
+
+    private fun applyEqualizerState() {
+        val eq = equalizer ?: return
+        val cur = _state.value
+        runCatching {
+            eq.enabled = cur.eqEnabled
+            val numBands = eq.numberOfBands.toInt()
+            val minLevel = eq.bandLevelRange[0].toInt()
+            val maxLevel = eq.bandLevelRange[1].toInt()
+            for (i in 0 until numBands) {
+                val target = cur.eqBandLevelsMb.getOrElse(i) { 0 }.coerceIn(minLevel, maxLevel)
+                eq.setBandLevel(i.toShort(), target.toShort())
+            }
+        }
+    }
+
+    // ==================== Sleep Timer ====================
+
+    fun setSleepTimerMinutes(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        if (minutes == null || minutes <= 0) {
+            _state.update { it.copy(sleepTimerRemainingSec = null) }
+            return
+        }
+        var remaining = minutes * 60
+        _state.update { it.copy(sleepTimerRemainingSec = remaining) }
+        sleepTimerJob = scope.launch {
+            while (remaining > 0 && isActive) {
+                delay(1_000L)
+                remaining--
+                _state.update { it.copy(sleepTimerRemainingSec = remaining) }
+            }
+            if (isActive) {
+                exoPlayer.pause()
+                _state.update { it.copy(sleepTimerRemainingSec = null) }
+            }
+        }
+    }
+
+    // ==================== Playback Loading ====================
+
     private fun advance(manual: Boolean) {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
@@ -228,7 +362,6 @@ class MusicPlayerController(
         val track = curQueue.getOrNull(index) ?: return
         val gen = loadGeneration.incrementAndGet()
         loadJob?.cancel()
-        // Stop buffering prior item cleanly before mutating request headers for the new item
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         _state.update {
@@ -243,24 +376,47 @@ class MusicPlayerController(
         }
 
         loadJob = scope.launch {
-            val resolved = try {
-                repository.resolveMedia(track, _state.value.preferredQuality)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (err: Throwable) {
-                if (loadGeneration.get() == gen) {
-                    _state.update { it.copy(isLoading = false, errorMessage = LogRedactor.redact(err.message ?: "解析失败")) }
-                }
-                return@launch
+            // 1. Direct local MediaStore track or offline cached file
+            val localFile = libraryStore?.localCachedFile(track.stableKey)
+            val directUri: Uri? = when {
+                track.sourceId == "local" -> Uri.parse(track.id)
+                localFile != null -> Uri.fromFile(localFile)
+                else -> null
             }
-            ensureActive()
-            if (loadGeneration.get() != gen) return@launch
 
-            if (resolved == null) {
-                _state.update { it.copy(isLoading = false, errorMessage = "无法解析该歌曲的播放链接") }
-                return@launch
+            val resolvedQuality: AudioQuality
+            val targetUri: Uri
+            if (directUri != null) {
+                httpDataSourceFactory.setDefaultRequestProperties(emptyMap())
+                targetUri = directUri
+                resolvedQuality = AudioQuality.FLAC
+            } else {
+                val resolved = try {
+                    repository.resolveMedia(track, _state.value.preferredQuality)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (err: Throwable) {
+                    if (loadGeneration.get() == gen) {
+                        _state.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = LogRedactor.redact(err.message ?: "解析失败")
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                ensureActive()
+                if (loadGeneration.get() != gen) return@launch
+                if (resolved == null) {
+                    _state.update { it.copy(isLoading = false, errorMessage = "无法解析该歌曲的播放链接，请确认已导入 LX/QT 或对应音源插件") }
+                    return@launch
+                }
+                httpDataSourceFactory.setDefaultRequestProperties(resolved.headers)
+                targetUri = Uri.parse(resolved.url)
+                resolvedQuality = resolved.quality
             }
-            dataSourceFactory.setDefaultRequestProperties(resolved.headers)
+
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setArtist(track.artist)
@@ -268,7 +424,7 @@ class MusicPlayerController(
                 .apply { track.artworkUrl?.let { setArtworkUri(Uri.parse(it)) } }
                 .build()
             val item = MediaItem.Builder()
-                .setUri(resolved.url)
+                .setUri(targetUri)
                 .setMediaId(track.stableKey)
                 .setMediaMetadata(metadata)
                 .build()
@@ -277,7 +433,12 @@ class MusicPlayerController(
             exoPlayer.setMediaItem(item)
             exoPlayer.prepare()
             exoPlayer.play()
-            _state.update { it.copy(activeQuality = resolved.quality, isLoading = false) }
+            _state.update { it.copy(activeQuality = resolvedQuality, isLoading = false) }
+
+            // Record into timestamped play history for Sound Filmstrip & Listening Stats
+            scope.launch {
+                runCatching { libraryStore?.recordPlay(track) }
+            }
 
             val lyricDoc = runCatching { repository.fetchLyrics(track) }.getOrNull()
             ensureActive()
@@ -297,6 +458,9 @@ class MusicPlayerController(
         loadGeneration.incrementAndGet()
         loadJob?.cancel()
         progressJob?.cancel()
+        sleepTimerJob?.cancel()
+        runCatching { equalizer?.release() }
+        equalizer = null
         scope.cancel()
         exoPlayer.release()
     }

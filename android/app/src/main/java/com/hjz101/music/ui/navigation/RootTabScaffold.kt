@@ -52,10 +52,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hjz101.music.catalog.CatalogService
 import com.hjz101.music.model.Track
 import com.hjz101.music.playback.MusicPlayerController
 import com.hjz101.music.playback.PlaybackUiState
 import com.hjz101.music.plugin.LogRedactor
+import com.hjz101.music.storage.LibraryStore
 import com.hjz101.music.storage.PluginRepository
 import com.hjz101.music.ui.components.ArtworkBox
 import com.hjz101.music.ui.components.LiquidGlassCapsule
@@ -85,16 +87,24 @@ private enum class RootTab(val index: Int, val label: String, val icon: ImageVec
 @Composable
 fun RootTabScaffold(
     repository: PluginRepository,
+    libraryStore: LibraryStore,
+    catalogService: CatalogService,
     playerController: MusicPlayerController,
     appearanceMode: AppearanceMode,
     onAppearanceChange: (AppearanceMode) -> Unit,
     onPickJsPluginFile: () -> Unit,
+    onRequestScanLocalMusic: () -> Unit,
     statusBanner: String?,
     onClearBanner: () -> Unit
 ) {
     val playback by playerController.state.collectAsState()
     val favorites by repository.favorites.collectAsState()
+    val playlists by libraryStore.playlists.collectAsState()
+    val history by libraryStore.history.collectAsState()
+    val cachedTracks by libraryStore.cachedTracks.collectAsState()
+    val localTracks by libraryStore.localTracks.collectAsState()
     val favoriteKeys = remember(favorites) { favorites.map { it.stableKey }.toSet() }
+    val cachedKeys = remember(cachedTracks) { cachedTracks.map { it.track.stableKey }.toSet() }
     val plugins by repository.plugins.collectAsState()
     val scope = rememberCoroutineScope()
     val hazeState = remember { HazeState() }
@@ -109,6 +119,15 @@ fun RootTabScaffold(
     val effectiveNotice = statusBanner ?: localNotice ?: playback.errorMessage
     val hasMiniPlayer = playback.currentTrack != null
     val contentBottomPadding = if (hasMiniPlayer) 186.dp else 112.dp
+
+    val libraryPool = remember(favorites, history, localTracks) {
+        val seen = LinkedHashSet<String>()
+        buildList {
+            for (t in favorites + history.map { it.track } + localTracks) {
+                if (seen.add(t.stableKey)) add(t)
+            }
+        }
+    }
 
     fun triggerSearch(overrideQuery: String? = null) {
         val q = (overrideQuery ?: searchQuery).trim()
@@ -127,7 +146,6 @@ fun RootTabScaffold(
 
     CompositionLocalProvider(LocalHazeState provides hazeState) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Haze source layer: background + active tab content
             PastelMeshBackground(
                 modifier = Modifier
                     .fillMaxSize()
@@ -135,15 +153,34 @@ fun RootTabScaffold(
             ) {
                 when (selectedTab) {
                     RootTab.LIBRARY.index -> LibraryScreen(
+                        libraryStore = libraryStore,
                         favorites = favorites,
+                        playlists = playlists,
+                        history = history,
+                        cachedTracks = cachedTracks,
+                        localTracks = localTracks,
+                        favoriteKeys = favoriteKeys,
                         currentTrackKey = playback.currentTrack?.stableKey,
                         bottomPadding = contentBottomPadding,
                         onPlayTracks = { list, idx -> playerController.playTracks(list, idx) },
-                        onToggleFavorite = { track -> scope.launch { repository.toggleFavorite(track) } }
+                        onToggleFavorite = { track -> scope.launch { repository.toggleFavorite(track) } },
+                        onCreatePlaylist = { name ->
+                            scope.launch {
+                                libraryStore.createPlaylist(name)
+                                localNotice = "已创建歌单「$name」"
+                            }
+                        },
+                        onScanLocalMusic = onRequestScanLocalMusic
                     )
 
                     RootTab.DISCOVER.index -> DiscoverScreen(
+                        catalogService = catalogService,
+                        libraryPool = libraryPool,
+                        favoriteKeys = favoriteKeys,
+                        currentTrackKey = playback.currentTrack?.stableKey,
                         bottomPadding = contentBottomPadding,
+                        onPlayTracks = { list, idx -> playerController.playTracks(list, idx) },
+                        onToggleFavorite = { track -> scope.launch { repository.toggleFavorite(track) } },
                         onJumpToSearch = { selectedTab = RootTab.SEARCH.index },
                         onJumpToSources = { selectedTab = RootTab.SOURCES.index }
                     )
@@ -163,12 +200,13 @@ fun RootTabScaffold(
 
                     RootTab.SOURCES.index -> SourcesHubScreen(
                         plugins = plugins,
+                        catalogService = catalogService,
+                        favoriteKeys = favoriteKeys,
+                        currentTrackKey = playback.currentTrack?.stableKey,
                         bottomPadding = contentBottomPadding,
-                        onOpenSettings = { selectedTab = RootTab.SETTINGS.index },
-                        onSelectPlatformSearch = { platformName ->
-                            selectedTab = RootTab.SEARCH.index
-                            localNotice = "已切换到搜索，输入关键词可检索「$platformName」相关歌曲"
-                        }
+                        onPlayTracks = { list, idx -> playerController.playTracks(list, idx) },
+                        onToggleFavorite = { track -> scope.launch { repository.toggleFavorite(track) } },
+                        onOpenSettings = { selectedTab = RootTab.SETTINGS.index }
                     )
 
                     else -> SettingsScreen(
@@ -269,16 +307,42 @@ fun RootTabScaffold(
     }
 
     if (showNowPlaying && playback.currentTrack != null) {
+        val activeTrack = playback.currentTrack!!
         NowPlayingSheet(
             state = playback,
-            isFavorite = playback.currentTrack?.stableKey in favoriteKeys,
+            isFavorite = activeTrack.stableKey in favoriteKeys,
+            isCached = activeTrack.stableKey in cachedKeys,
             onDismiss = { showNowPlaying = false },
             onTogglePlay = { playerController.togglePlayPause() },
             onPrev = { playerController.previous() },
             onNext = { playerController.next() },
             onSeek = { playerController.seekTo(it) },
             onCycleMode = { playerController.cyclePlayMode() },
-            onToggleFav = { playback.currentTrack?.let { t -> scope.launch { repository.toggleFavorite(t) } } }
+            onToggleFav = { scope.launch { repository.toggleFavorite(activeTrack) } },
+            onSelectQueueIndex = { idx -> playerController.playAtQueueIndex(idx) },
+            onRemoveQueueIndex = { idx -> playerController.removeFromQueue(idx) },
+            onToggleEq = { enabled -> playerController.setEqEnabled(enabled) },
+            onSelectEqPreset = { preset -> playerController.applyEqPreset(preset) },
+            onEqBandChange = { band, level -> playerController.setEqBandLevel(band, level) },
+            onSetSleepTimer = { mins -> playerController.setSleepTimerMinutes(mins) },
+            onDownloadCurrent = {
+                scope.launch {
+                    if (activeTrack.sourceId == "local") {
+                        localNotice = "该歌曲已是本地音频"
+                        return@launch
+                    }
+                    localNotice = "正在离线缓存《${activeTrack.title}》..."
+                    runCatching {
+                        val resolved = repository.resolveMedia(activeTrack, playback.preferredQuality)
+                            ?: error("未获取到可下载音频流")
+                        libraryStore.cacheTrackAudio(activeTrack, resolved)
+                    }.onSuccess {
+                        localNotice = "已离线缓存《${activeTrack.title}》"
+                    }.onFailure { err ->
+                        localNotice = "缓存失败：${LogRedactor.redact(err.message ?: "未知错误")}"
+                    }
+                }
+            }
         )
     }
 }

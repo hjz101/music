@@ -21,6 +21,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -29,9 +33,11 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.hjz101.music.model.EqPreset
 import com.hjz101.music.model.PlayMode
 import com.hjz101.music.playback.PlaybackUiState
 import com.hjz101.music.ui.components.ArtworkBox
@@ -70,13 +77,21 @@ import dev.chrisbanes.haze.hazeSource
 fun NowPlayingSheet(
     state: PlaybackUiState,
     isFavorite: Boolean,
+    isCached: Boolean,
     onDismiss: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Long) -> Unit,
     onCycleMode: () -> Unit,
-    onToggleFav: () -> Unit
+    onToggleFav: () -> Unit,
+    onSelectQueueIndex: (Int) -> Unit,
+    onRemoveQueueIndex: (Int) -> Unit,
+    onToggleEq: (Boolean) -> Unit,
+    onSelectEqPreset: (EqPreset) -> Unit,
+    onEqBandChange: (Int, Int) -> Unit,
+    onSetSleepTimer: (Int?) -> Unit,
+    onDownloadCurrent: () -> Unit
 ) {
     val track = state.currentTrack ?: return
     val colors = LocalXinranColors.current
@@ -85,6 +100,11 @@ fun NowPlayingSheet(
     var isDragging by remember(track.stableKey) { mutableStateOf(false) }
     var dragPositionMs by remember(track.stableKey) { mutableFloatStateOf(0f) }
     var lyricsExpanded by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+    var showEq by remember { mutableStateOf(false) }
+    var showSleepTimer by remember { mutableStateOf(false) }
+    var showDrivingMode by remember { mutableStateOf(false) }
+    var showLyricPoster by remember { mutableStateOf(false) }
     val lyricListState = rememberLazyListState()
 
     val doc = state.lyrics
@@ -115,7 +135,7 @@ fun NowPlayingSheet(
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                        .padding(horizontal = 24.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     // Top bar
@@ -124,11 +144,7 @@ fun NowPlayingSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = onDismiss) {
-                            Icon(
-                                Icons.Default.KeyboardArrowDown,
-                                contentDescription = "收起播放器",
-                                tint = colors.textPrimary
-                            )
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "收起播放器", tint = colors.textPrimary)
                         }
                         Spacer(Modifier.weight(1f))
                         state.activeQuality?.let { quality ->
@@ -147,25 +163,17 @@ fun NowPlayingSheet(
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        IconButton(onClick = { lyricsExpanded = !lyricsExpanded }) {
-                            Icon(
-                                Icons.Default.Lyrics,
-                                contentDescription = "切换歌词视图",
-                                tint = if (lyricsExpanded) colors.accentPrimary else colors.textSecondary
-                            )
+                        IconButton(onClick = { showDrivingMode = true }) {
+                            Icon(Icons.Default.DirectionsCar, contentDescription = "驾驶模式", tint = colors.textSecondary)
                         }
                     }
 
                     if (!lyricsExpanded) {
-                        Spacer(Modifier.height(14.dp))
-                        ArtworkBox(
-                            url = track.artworkUrl,
-                            sizeDp = 248,
-                            cornerRadiusDp = 28
-                        )
-                        Spacer(Modifier.height(22.dp))
+                        Spacer(Modifier.height(10.dp))
+                        ArtworkBox(url = track.artworkUrl, sizeDp = 236, cornerRadiusDp = 28)
+                        Spacer(Modifier.height(18.dp))
                     } else {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                     }
 
                     // Track title & favorite
@@ -191,6 +199,13 @@ fun NowPlayingSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        IconButton(onClick = onDownloadCurrent) {
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = "离线缓存",
+                                tint = if (isCached) Color(0xFF10B981) else colors.textSecondary
+                            )
+                        }
                         IconButton(onClick = onToggleFav) {
                             Icon(
                                 imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -200,7 +215,7 @@ fun NowPlayingSheet(
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
 
                     // Synced bilingual lyrics pane
                     if (doc != null && doc.lines.isNotEmpty()) {
@@ -227,11 +242,7 @@ fun NowPlayingSheet(
                                     Text(
                                         text = line.text,
                                         textAlign = TextAlign.Center,
-                                        style = if (isActive) {
-                                            MaterialTheme.typography.titleMedium
-                                        } else {
-                                            MaterialTheme.typography.bodyMedium
-                                        },
+                                        style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
                                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                                         color = if (isActive) colors.accentPrimary else colors.textSecondary
                                     )
@@ -247,14 +258,45 @@ fun NowPlayingSheet(
                             }
                         }
                     } else {
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.Center
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            Text("暂无歌词", style = MaterialTheme.typography.bodyMedium, color = colors.textTertiary)
+                        }
+                    }
+
+                    // Secondary Liquid Glass tool row (Queue / EQ / Timer / Lyric Poster / Expand Lyrics)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { showQueue = true }) {
+                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "播放队列", tint = colors.textSecondary)
+                        }
+                        IconButton(onClick = { showEq = true }) {
+                            Icon(
+                                Icons.Default.Equalizer,
+                                contentDescription = "均衡器",
+                                tint = if (state.eqEnabled) colors.accentPrimary else colors.textSecondary
+                            )
+                        }
+                        IconButton(onClick = { showSleepTimer = true }) {
+                            Icon(
+                                Icons.Default.Timer,
+                                contentDescription = "定时关闭",
+                                tint = if (state.sleepTimerRemainingSec != null) colors.accentPrimary else colors.textSecondary
+                            )
+                        }
+                        IconButton(
+                            onClick = { if (doc != null && doc.lines.isNotEmpty()) showLyricPoster = true },
+                            enabled = doc != null && doc.lines.isNotEmpty()
                         ) {
-                            Text(
-                                text = "暂无歌词",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textTertiary
+                            Icon(Icons.Default.Share, contentDescription = "歌词海报", tint = colors.textSecondary)
+                        }
+                        IconButton(onClick = { lyricsExpanded = !lyricsExpanded }) {
+                            Icon(
+                                Icons.Default.Lyrics,
+                                contentDescription = "展开歌词",
+                                tint = if (lyricsExpanded) colors.accentPrimary else colors.textSecondary
                             )
                         }
                     }
@@ -282,28 +324,15 @@ fun NowPlayingSheet(
                             activeTrackColor = colors.accentPrimary
                         )
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = formatDurationMs(sliderValue.toLong()),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary
-                        )
-                        Text(
-                            text = formatDurationMs(state.durationMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary
-                        )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(formatDurationMs(sliderValue.toLong()), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        Text(formatDurationMs(state.durationMs), style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
 
-                    // Unified Liquid Glass transport capsule matching iOS NowPlayingView
-                    LiquidGlassCapsule(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    // Unified Liquid Glass transport capsule
+                    LiquidGlassCapsule(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -321,12 +350,7 @@ fun NowPlayingSheet(
                                 Icon(icon, contentDescription = "播放模式", tint = colors.textSecondary)
                             }
                             IconButton(onClick = onPrev) {
-                                Icon(
-                                    Icons.Default.SkipPrevious,
-                                    contentDescription = "上一首",
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(32.dp)
-                                )
+                                Icon(Icons.Default.SkipPrevious, contentDescription = "上一首", tint = colors.textPrimary, modifier = Modifier.size(32.dp))
                             }
                             Box(
                                 modifier = Modifier
@@ -344,19 +368,10 @@ fun NowPlayingSheet(
                                 )
                             }
                             IconButton(onClick = onNext) {
-                                Icon(
-                                    Icons.Default.SkipNext,
-                                    contentDescription = "下一首",
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(32.dp)
-                                )
+                                Icon(Icons.Default.SkipNext, contentDescription = "下一首", tint = colors.textPrimary, modifier = Modifier.size(32.dp))
                             }
-                            IconButton(onClick = { lyricsExpanded = !lyricsExpanded }) {
-                                Icon(
-                                    Icons.Default.Lyrics,
-                                    contentDescription = "歌词",
-                                    tint = if (lyricsExpanded) colors.accentPrimary else colors.textSecondary
-                                )
+                            IconButton(onClick = { showQueue = true }) {
+                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "队列", tint = colors.textSecondary)
                             }
                         }
                     }
@@ -365,6 +380,51 @@ fun NowPlayingSheet(
                 }
             }
         }
+    }
+
+    if (showQueue) {
+        QueueSheetDialog(
+            queue = state.queue,
+            currentIndex = state.currentIndex,
+            onSelectIndex = { idx ->
+                onSelectQueueIndex(idx)
+                showQueue = false
+            },
+            onRemoveIndex = onRemoveQueueIndex,
+            onDismiss = { showQueue = false }
+        )
+    }
+    if (showEq) {
+        EqualizerSheetDialog(
+            state = state,
+            onToggleEq = onToggleEq,
+            onSelectPreset = onSelectEqPreset,
+            onBandChange = onEqBandChange,
+            onDismiss = { showEq = false }
+        )
+    }
+    if (showSleepTimer) {
+        SleepTimerSheetDialog(
+            remainingSec = state.sleepTimerRemainingSec,
+            onSelectMinutes = onSetSleepTimer,
+            onDismiss = { showSleepTimer = false }
+        )
+    }
+    if (showDrivingMode) {
+        DrivingModeDialog(
+            state = state,
+            onTogglePlay = onTogglePlay,
+            onPrev = onPrev,
+            onNext = onNext,
+            onDismiss = { showDrivingMode = false }
+        )
+    }
+    if (showLyricPoster && doc != null) {
+        LyricSharePosterDialog(
+            track = track,
+            lines = doc.lines,
+            onDismiss = { showLyricPoster = false }
+        )
     }
 }
 

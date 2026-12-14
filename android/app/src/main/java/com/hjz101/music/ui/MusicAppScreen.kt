@@ -7,7 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.hjz101.music.catalog.CatalogService
 import com.hjz101.music.playback.MusicPlayerController
+import com.hjz101.music.storage.LibraryStore
 import com.hjz101.music.storage.PluginRepository
 import com.hjz101.music.ui.navigation.RootTabScaffold
 import com.hjz101.music.ui.theme.AppearanceMode
@@ -19,8 +21,11 @@ private const val KEY_APPEARANCE_MODE = "appearance_mode"
 @Composable
 fun MusicAppScreen(
     repository: PluginRepository,
+    libraryStore: LibraryStore,
+    catalogService: CatalogService,
     playerController: MusicPlayerController,
     onPickJsPluginFile: () -> Unit,
+    onRequestScanLocalMusic: () -> Unit,
     statusBanner: String?,
     onClearBanner: () -> Unit
 ) {
@@ -33,6 +38,8 @@ fun MusicAppScreen(
     XinranTheme(appearanceMode = appearanceMode) {
         RootTabScaffold(
             repository = repository,
+            libraryStore = libraryStore,
+            catalogService = catalogService,
             playerController = playerController,
             appearanceMode = appearanceMode,
             onAppearanceChange = { next ->
@@ -40,6 +47,7 @@ fun MusicAppScreen(
                 prefs.edit().putString(KEY_APPEARANCE_MODE, next.key).apply()
             },
             onPickJsPluginFile = onPickJsPluginFile,
+            onRequestScanLocalMusic = onRequestScanLocalMusic,
             statusBanner = statusBanner,
             onClearBanner = onClearBanner
         )
