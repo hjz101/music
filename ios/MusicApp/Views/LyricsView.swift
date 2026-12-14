@@ -22,6 +22,7 @@ struct LyricsView: View {
     @State private var showSearchBar = false
     @State private var searchQuery = ""
     @State private var showShareCard = false
+    @State private var showToolsExpanded = false
     @State private var pronunciationCache: [Int: String] = [:]
 
     private var lyricDisplayMode: LyricDisplayMode {
@@ -178,6 +179,7 @@ struct LyricsView: View {
                     .onChange(of: track.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
                         searchQuery = ""
                         showSearchBar = false
+                        showToolsExpanded = false
                     }
                     .task(id: pronunciationTaskId(document: document)) {
                         await rebuildPronunciationCacheOffMain(document: document)
@@ -312,152 +314,220 @@ struct LyricsView: View {
         pronunciationCache = computed
     }
 
+    private var hasActiveLyricCustomization: Bool {
+        pronunciationMode != .off
+            || isPiPActive
+            || showSearchBar
+            || abs(lyricOffsetSeconds) >= 0.05
+            || hasCustomLyric
+    }
+
     private func lyricControlsBar(showOffset: Bool, canShare: Bool, hasTranslation: Bool) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                if hasTranslation {
-                    Button {
-                        lyricDisplayModeRaw = lyricDisplayMode.next.rawValue
-                    } label: {
-                        Label("译 · \(lyricDisplayMode.displayName)", systemImage: "character.book.closed")
+        VStack(spacing: 8) {
+            if showToolsExpanded {
+                VStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        if hasTranslation {
+                            lyricToolChip(
+                                title: "译·\(lyricDisplayMode.displayName)",
+                                systemImage: "character.book.closed",
+                                isActive: lyricDisplayMode != .originalOnly
+                            ) {
+                                lyricDisplayModeRaw = lyricDisplayMode.next.rawValue
+                            }
+                        }
+
+                        lyricToolChip(
+                            title: pronunciationMode == .off ? "注音" : pronunciationMode.displayName,
+                            systemImage: "textformat.abc",
+                            isActive: pronunciationMode != .off
+                        ) {
+                            pronunciationModeRaw = pronunciationMode.next.rawValue
+                        }
+
+                        if isPiPSupported, let onTogglePiP {
+                            lyricToolChip(
+                                title: isPiPActive ? "关悬浮" : "悬浮词",
+                                systemImage: isPiPActive ? "pip.exit" : "pip.enter",
+                                isActive: isPiPActive
+                            ) {
+                                onTogglePiP()
+                            }
+                        }
+
+                        lyricToolChip(
+                            title: "搜词",
+                            systemImage: "magnifyingglass",
+                            isActive: showSearchBar
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showSearchBar.toggle()
+                                if !showSearchBar { searchQuery = "" }
+                            }
+                        }
+
+                        if canShare {
+                            lyricToolChip(
+                                title: "海报",
+                                systemImage: "square.and.arrow.up",
+                                isActive: false
+                            ) {
+                                showShareCard = true
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        if showOffset {
+                            HStack(spacing: 6) {
+                                Button("-0.5s") {
+                                    lyricOffsetSeconds = max(-10, lyricOffsetSeconds - 0.5)
+                                }
+                                Button {
+                                    lyricOffsetSeconds = 0
+                                } label: {
+                                    Text(String(format: "%+.1fs", lyricOffsetSeconds))
+                                        .monospacedDigit()
+                                        .foregroundStyle(abs(lyricOffsetSeconds) >= 0.05 ? AppTheme.accentPrimary : AppTheme.textSecondary)
+                                        .frame(minWidth: 38)
+                                }
+                                Button("+0.5s") {
+                                    lyricOffsetSeconds = min(10, lyricOffsetSeconds + 0.5)
+                                }
+                            }
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(lyricDisplayMode == .originalOnly ? AppTheme.textSecondary : AppTheme.accentPrimary)
+                            .foregroundStyle(AppTheme.textSecondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(AppTheme.surfacePill, in: Capsule())
-                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                    }
-                }
+                            .background(AppTheme.surfaceRow, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.6))
+                        }
 
-                Button {
-                    pronunciationModeRaw = pronunciationMode.next.rawValue
-                } label: {
-                    Label("注音 · \(pronunciationMode.displayName)", systemImage: "textformat.abc")
+                        HStack(spacing: 8) {
+                            Button("A-") {
+                                fontScale = max(0.8, (fontScale - 0.1).rounded(toPlaces: 2))
+                            }
+                            Button("A+") {
+                                fontScale = min(1.35, (fontScale + 0.1).rounded(toPlaces: 2))
+                            }
+                        }
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(pronunciationMode == .off ? AppTheme.textSecondary : AppTheme.accentPrimary)
+                        .foregroundStyle(AppTheme.textSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(AppTheme.surfacePill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                }
+                        .background(AppTheme.surfaceRow, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.6))
 
-                if isPiPSupported, let onTogglePiP {
-                    Button {
-                        onTogglePiP()
-                    } label: {
-                        Label(isPiPActive ? "关悬浮词" : "悬浮词", systemImage: isPiPActive ? "pip.exit" : "pip.enter")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(isPiPActive ? AppTheme.accentPrimary : AppTheme.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(AppTheme.surfacePill, in: Capsule())
-                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                    }
-                }
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showSearchBar.toggle()
-                        if !showSearchBar { searchQuery = "" }
-                    }
-                } label: {
-                    Label("搜词", systemImage: "magnifyingglass")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(showSearchBar ? AppTheme.accentPrimary : AppTheme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(AppTheme.surfacePill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                }
-
-                if canShare {
-                    Button {
-                        showShareCard = true
-                    } label: {
-                        Label("海报", systemImage: "square.and.arrow.up")
+                        if let onImportLRC {
+                            Button(hasCustomLyric ? "换词" : ".lrc") {
+                                onImportLRC()
+                            }
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(AppTheme.accentPrimary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(AppTheme.surfacePill, in: Capsule())
-                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                    }
-                }
+                            .background(AppTheme.surfaceRow, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.6))
+                        }
 
-                if showOffset {
-                    HStack(spacing: 6) {
-                        Button("-0.5s") {
-                            lyricOffsetSeconds = max(-10, lyricOffsetSeconds - 0.5)
-                        }
-                        Button {
-                            lyricOffsetSeconds = 0
-                        } label: {
-                            Text(String(format: "%+.1fs", lyricOffsetSeconds))
-                                .monospacedDigit()
-                                .frame(minWidth: 44)
-                        }
-                        Button("+0.5s") {
-                            lyricOffsetSeconds = min(10, lyricOffsetSeconds + 0.5)
+                        if hasCustomLyric, let onRemoveCustomLRC {
+                            Button("还原") {
+                                onRemoveCustomLRC()
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentRose)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.surfaceRow, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.6))
                         }
                     }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.surfacePill, in: Capsule())
-                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                 }
-
-                HStack(spacing: 8) {
-                    Button("A-") {
-                        fontScale = max(0.8, (fontScale - 0.1).rounded(toPlaces: 2))
-                    }
-                    Button("A+") {
-                        fontScale = min(1.35, (fontScale + 0.1).rounded(toPlaces: 2))
-                    }
-                }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(AppTheme.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(AppTheme.surfacePill, in: Capsule())
-                .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-
-                if let onImportLRC {
-                    Button(hasCustomLyric ? "换词" : ".lrc") {
-                        onImportLRC()
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AppTheme.accentPrimary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.surfacePill, in: Capsule())
-                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                }
-
-                if hasCustomLyric, let onRemoveCustomLRC {
-                    Button("还原") {
-                        onRemoveCustomLRC()
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AppTheme.accentRose)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.surfacePill, in: Capsule())
-                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                }
-
-                Button("封面") {
-                    onTapBackground()
-                }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(AppTheme.accentPrimary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(AppTheme.surfacePill, in: Capsule())
-                .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
+                )
+                .padding(.horizontal, 20)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .padding(.horizontal, 20)
+
+            HStack(spacing: 0) {
+                Button {
+                    onTapBackground()
+                } label: {
+                    Label("封面", systemImage: "photo")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                }
+
+                Rectangle()
+                    .fill(AppTheme.borderHairline)
+                    .frame(width: 0.7, height: 14)
+
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                        showToolsExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.caption.weight(.semibold))
+                        Text("歌词工具")
+                            .font(.caption.weight(.semibold))
+                        if hasActiveLyricCustomization && !showToolsExpanded {
+                            Circle()
+                                .fill(AppTheme.accentPrimary)
+                                .frame(width: 5, height: 5)
+                        }
+                        Image(systemName: showToolsExpanded ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(AppTheme.textTertiary)
+                    }
+                    .foregroundStyle(showToolsExpanded ? AppTheme.accentPrimary : AppTheme.textSecondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                }
+            }
+            .background(AppTheme.surfacePill, in: Capsule())
+            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func lyricToolChip(
+        title: String,
+        systemImage: String,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isActive ? AppTheme.accentPrimary : AppTheme.textSecondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(
+                isActive ? AppTheme.accentPrimary.opacity(0.12) : AppTheme.surfaceRow,
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    isActive ? AppTheme.accentPrimary.opacity(0.35) : AppTheme.borderHairline,
+                    lineWidth: 0.6
+                )
+            )
         }
         .buttonStyle(.plain)
     }

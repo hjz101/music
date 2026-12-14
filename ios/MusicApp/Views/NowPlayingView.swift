@@ -10,6 +10,7 @@ struct NowPlayingView: View {
     @AppStorage("com.hjz101.music.playerVisualStyle") private var visualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @State private var showLyrics = false
     @State private var showQueue = false
+    @State private var showMoreTools = false
     @State private var showSleepTimer = false
     @State private var showEqualizer = false
     @State private var showInspector = false
@@ -55,126 +56,30 @@ struct NowPlayingView: View {
                 isNowPlaying: true
             )
 
-            VStack(spacing: isCompactHeight ? 8 : 18) {
-                // Top handle & subtle controls
-                ZStack {
-                    if !isCompactHeight {
-                        Capsule()
-                            .fill(AppTheme.surfaceSubtle)
-                            .frame(width: 36, height: 4.5)
-                    }
-
-                    HStack(spacing: 6) {
-                        Button { dismiss() } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(AppTheme.textPrimary)
-                                .frame(width: 34, height: 34)
-                                .background(AppTheme.surfacePill, in: Circle())
-                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("收起播放页")
-
-                        Spacer(minLength: 4)
-
-                        if let resolverId = player.activeResolverId,
-                           !player.sleepTimerMode.isActive || isCompactHeight {
-                            Text(sourceLabel(for: resolverId))
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(AppTheme.textSecondary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(AppTheme.surfacePill, in: Capsule())
-                        }
-
-                        Button {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                                visualStyleRaw = visualStyle.next.rawValue
-                            }
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        } label: {
-                            Image(systemName: visualStyle.systemImage)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(visualStyle == .frostedCover ? AppTheme.textSecondary : dynamicAccentPrimary)
-                                .frame(width: 34, height: 34)
-                                .background(AppTheme.surfacePill, in: Circle())
-                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("切换播放页视觉样式（当前：\(visualStyle.displayName)）")
-
-                        Button {
-                            showSleepTimer = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: player.sleepTimerMode.isActive ? "moon.zzz.fill" : "moon.zzz")
-                                    .font(.system(size: 13, weight: .semibold))
-                                if let badge = sleepTimerBadge(player: player) {
-                                    Text(badge)
-                                        .font(.caption2.monospacedDigit().weight(.semibold))
-                                }
-                            }
-                            .foregroundStyle(player.sleepTimerMode.isActive ? AppTheme.accentPrimary : AppTheme.textSecondary)
-                            .padding(.horizontal, player.sleepTimerMode.isActive ? 9 : 0)
-                            .frame(minWidth: 34, minHeight: 34)
-                            .background(AppTheme.surfacePill, in: Capsule())
-                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("定时关闭")
-
-                        Button {
-                            showEqualizer = true
-                        } label: {
-                            Image(systemName: "slider.vertical.3")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(env.equalizerSettings.isEffectivelyActive ? AppTheme.accentPrimary : AppTheme.textSecondary)
-                                .frame(width: 34, height: 34)
-                                .background(AppTheme.surfacePill, in: Circle())
-                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("均衡器")
-
-                        if track != nil {
-                            Button {
-                                showInspector = true
-                            } label: {
-                                Image(systemName: "info.circle")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(AppTheme.textSecondary)
-                                    .frame(width: 34, height: 34)
-                                    .background(AppTheme.surfacePill, in: Circle())
-                                    .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("歌曲详情")
-                        }
-
-                        Button {
-                            env.openDrivingMode()
-                        } label: {
-                            Image(systemName: "car.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(AppTheme.textSecondary)
-                                .frame(width: 34, height: 34)
-                                .background(AppTheme.surfacePill, in: Circle())
-                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("驾驶/摆台模式")
-
-                        AirPlayRoutePickerView(tintColor: UIColor(AppTheme.textSecondary))
-                            .frame(width: 34, height: 34)
+            VStack(spacing: isCompactHeight ? 8 : 16) {
+                // Top bar: Left dismiss | Center Source · Quality pill | Right unified 3-in-1 glass capsule
+                HStack(spacing: 10) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .frame(width: 36, height: 36)
                             .background(AppTheme.surfacePill, in: Circle())
                             .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
-                            .accessibilityLabel("AirPlay 音频输出")
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("收起播放页")
+
+                    Spacer(minLength: 4)
+
+                    topSourceQualityPill(player: player, track: track)
+
+                    Spacer(minLength: 4)
+
+                    topUnifiedActionCapsule(player: player)
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, isCompactHeight ? 4 : 8)
+                .padding(.top, isCompactHeight ? 4 : 10)
 
                 if isCompactHeight {
                     HStack(alignment: .center, spacing: 20) {
@@ -255,6 +160,12 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showQueue) {
             QueueSheet()
                 .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showMoreTools) {
+            moreToolsSheet(player: player, track: track)
+                .presentationDetents([.height(320), .medium])
+                .presentationDragIndicator(.visible)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
         .sheet(isPresented: $showSleepTimer) {
@@ -539,84 +450,7 @@ struct NowPlayingView: View {
                         }
                     }
 
-                    Spacer(minLength: 4)
-
-                    let displayedQuality = player.activeQuality ?? player.preferredQuality
-                    Menu {
-                        Section("切换音质") {
-                            ForEach(AudioQuality.allCases, id: \.self) { quality in
-                                Button {
-                                    player.reloadCurrentWithQuality(quality)
-                                } label: {
-                                    if quality == displayedQuality {
-                                        Label(quality.displayName, systemImage: "checkmark")
-                                    } else {
-                                        Text(quality.displayName)
-                                    }
-                                }
-                            }
-                        }
-                        Section("全局播放倍速") {
-                            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as [Float], id: \.self) { rate in
-                                Button {
-                                    env.playbackRate = rate
-                                } label: {
-                                    let label = rate == 1.0 ? "1.0x（正常）" : formatPlaybackRate(rate)
-                                    if abs(env.playbackRate - rate) < 0.01 {
-                                        Label(label, systemImage: "checkmark")
-                                    } else {
-                                        Text(label)
-                                    }
-                                }
-                            }
-                        }
-                        if let track {
-                            let customRate = env.longAudioBookmarkStore.customPlaybackRate(for: track)
-                            Menu("本曲独立倍速\(customRate.map { "（\(formatPlaybackRate($0))）" } ?? "")") {
-                                Button {
-                                    env.longAudioBookmarkStore.setCustomPlaybackRate(nil, for: track)
-                                    player.refreshCurrentTrackPlaybackRate()
-                                } label: {
-                                    if customRate == nil {
-                                        Label("跟随全局", systemImage: "checkmark")
-                                    } else {
-                                        Text("跟随全局")
-                                    }
-                                }
-                                ForEach([0.75, 1.0, 1.25, 1.5, 1.75, 2.0] as [Float], id: \.self) { rate in
-                                    Button {
-                                        env.longAudioBookmarkStore.setCustomPlaybackRate(rate, for: track)
-                                        player.refreshCurrentTrackPlaybackRate()
-                                    } label: {
-                                        if let customRate, abs(customRate - rate) < 0.01 {
-                                            Label(formatPlaybackRate(rate), systemImage: "checkmark")
-                                        } else {
-                                            Text(formatPlaybackRate(rate))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        let _ = env.longAudioBookmarkStore.revision
-                        let activeRate = player.effectivePlaybackRate
-                        HStack(spacing: 4) {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(
-                                abs(activeRate - 1.0) > 0.01
-                                    ? "\(qualityBadgeText(displayedQuality)) · \(formatPlaybackRate(activeRate))"
-                                    : qualityBadgeText(displayedQuality)
-                            )
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(AppTheme.surfacePill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                    }
-                    .accessibilityLabel("切换音质与倍速")
+                    Spacer(minLength: 6)
 
                     if let track {
                         if track.sourceKind != .local {
@@ -672,29 +506,27 @@ struct NowPlayingView: View {
                 HStack {
                     Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
                     Spacer()
-                    if track != nil {
+                    if track != nil, player.abLoop != nil {
                         Button {
                             player.cycleABLoop()
                         } label: {
                             Text(abLoopLabel(player.abLoop))
                                 .font(.caption2.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(player.abLoop != nil ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                                .foregroundStyle(AppTheme.accentPrimary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(AppTheme.surfacePill, in: Capsule())
                                 .overlay(
                                     Capsule().strokeBorder(
-                                        player.abLoop != nil ? AppTheme.accentPrimary.opacity(0.45) : AppTheme.borderHairline,
+                                        AppTheme.accentPrimary.opacity(0.45),
                                         lineWidth: 0.7
                                     )
                                 )
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            if player.abLoop != nil {
-                                Button("清除 A-B 复读", role: .destructive) {
-                                    player.clearABLoop()
-                                }
+                            Button("清除 A-B 复读", role: .destructive) {
+                                player.clearABLoop()
                             }
                         }
                         .accessibilityLabel("A-B 区间复读")
@@ -772,15 +604,336 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
 
-            inlineLyricsPeek(document: player.lyrics, currentTime: player.currentTime)
-                .padding(.horizontal, isCompact ? 4 : 26)
-                .padding(.bottom, isCompact ? 2 : 12)
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        showLyrics.toggle()
+            if !showLyrics {
+                inlineLyricsPeek(document: player.lyrics, currentTime: player.currentTime)
+                    .padding(.horizontal, isCompact ? 4 : 26)
+                    .padding(.bottom, isCompact ? 2 : 12)
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            showLyrics = true
+                        }
+                    }
+            } else {
+                Spacer().frame(height: isCompact ? 2 : 10)
+            }
+        }
+    }
+
+    // MARK: - Top Unified Glass Capsules & More Tools Sheet
+
+    @ViewBuilder
+    private func topSourceQualityPill(player: AudioPlayerService, track: Track?) -> some View {
+        let displayedQuality = player.activeQuality ?? player.preferredQuality
+        let _ = env.longAudioBookmarkStore.revision
+        let activeRate = player.effectivePlaybackRate
+        let qualityShort = compactQualityLabel(displayedQuality)
+        let pillTitle: String = {
+            var parts: [String] = []
+            if let resolverId = player.activeResolverId {
+                parts.append(shortSourceLabel(for: resolverId))
+            }
+            parts.append(qualityShort)
+            if abs(activeRate - 1.0) > 0.01 {
+                parts.append(formatPlaybackRate(activeRate))
+            }
+            return parts.joined(separator: " · ")
+        }()
+
+        Menu {
+            Section("切换音质") {
+                ForEach(AudioQuality.allCases, id: \.self) { quality in
+                    Button {
+                        player.reloadCurrentWithQuality(quality)
+                    } label: {
+                        if quality == displayedQuality {
+                            Label(quality.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(quality.displayName)
+                        }
                     }
                 }
+            }
+            Section("全局播放倍速") {
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as [Float], id: \.self) { rate in
+                    Button {
+                        env.playbackRate = rate
+                    } label: {
+                        let label = rate == 1.0 ? "1.0x（正常）" : formatPlaybackRate(rate)
+                        if abs(env.playbackRate - rate) < 0.01 {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+            if let track {
+                let customRate = env.longAudioBookmarkStore.customPlaybackRate(for: track)
+                Menu("本曲独立倍速\(customRate.map { "（\(formatPlaybackRate($0))）" } ?? "")") {
+                    Button {
+                        env.longAudioBookmarkStore.setCustomPlaybackRate(nil, for: track)
+                        player.refreshCurrentTrackPlaybackRate()
+                    } label: {
+                        if customRate == nil {
+                            Label("跟随全局", systemImage: "checkmark")
+                        } else {
+                            Text("跟随全局")
+                        }
+                    }
+                    ForEach([0.75, 1.0, 1.25, 1.5, 1.75, 2.0] as [Float], id: \.self) { rate in
+                        Button {
+                            env.longAudioBookmarkStore.setCustomPlaybackRate(rate, for: track)
+                            player.refreshCurrentTrackPlaybackRate()
+                        } label: {
+                            if let customRate, abs(customRate - rate) < 0.01 {
+                                Label(formatPlaybackRate(rate), systemImage: "checkmark")
+                            } else {
+                                Text(formatPlaybackRate(rate))
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(pillTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(AppTheme.surfacePill, in: Capsule())
+            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
         }
+        .accessibilityLabel("切换音质与倍速")
+    }
+
+    private func topUnifiedActionCapsule(player: AudioPlayerService) -> some View {
+        let hasActiveTool = player.sleepTimerMode.isActive
+            || env.equalizerSettings.isEffectivelyActive
+            || player.abLoop != nil
+
+        return HStack(spacing: 0) {
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                    visualStyleRaw = visualStyle.next.rawValue
+                }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+                Image(systemName: visualStyle.systemImage)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(visualStyle == .frostedCover ? AppTheme.textSecondary : dynamicAccentPrimary)
+                    .frame(width: 34, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换播放页视觉样式（当前：\(visualStyle.displayName)）")
+
+            Rectangle()
+                .fill(AppTheme.borderHairline)
+                .frame(width: 0.6, height: 14)
+
+            AirPlayRoutePickerView(tintColor: UIColor(AppTheme.textSecondary))
+                .frame(width: 34, height: 36)
+                .accessibilityLabel("AirPlay 音频输出")
+
+            Rectangle()
+                .fill(AppTheme.borderHairline)
+                .frame(width: 0.6, height: 14)
+
+            Button {
+                showMoreTools = true
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(hasActiveTool ? dynamicAccentPrimary : AppTheme.textPrimary)
+                        .frame(width: 34, height: 36)
+                    if hasActiveTool {
+                        Circle()
+                            .fill(dynamicAccentPrimary)
+                            .frame(width: 5, height: 5)
+                            .offset(x: -7, y: 9)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("更多播放工具")
+        }
+        .padding(.horizontal, 3)
+        .background(AppTheme.surfacePill, in: Capsule())
+        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+    }
+
+    private func moreToolsSheet(player: AudioPlayerService, track: Track?) -> some View {
+        let columns = [
+            GridItem(.flexible(), spacing: 12),
+            GridItem(.flexible(), spacing: 12),
+            GridItem(.flexible(), spacing: 12)
+        ]
+        return NavigationStack {
+            ZStack {
+                PastelMeshBackground()
+                VStack(spacing: 16) {
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        moreToolTile(
+                            icon: player.sleepTimerMode.isActive ? "moon.zzz.fill" : "moon.zzz",
+                            title: "定时关闭",
+                            subtitle: sleepTimerBadge(player: player) ?? "未开启",
+                            isActive: player.sleepTimerMode.isActive
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showSleepTimer = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "slider.vertical.3",
+                            title: "均衡器",
+                            subtitle: env.equalizerSettings.isEffectivelyActive ? "已开启" : "直通",
+                            isActive: env.equalizerSettings.isEffectivelyActive
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showEqualizer = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "repeat",
+                            title: "A-B 复读",
+                            subtitle: player.abLoop != nil ? abLoopLabel(player.abLoop) : "设置起点",
+                            isActive: player.abLoop != nil
+                        ) {
+                            player.cycleABLoop()
+                            showMoreTools = false
+                        }
+
+                        moreToolTile(
+                            icon: "car.fill",
+                            title: "驾驶模式",
+                            subtitle: "大按钮防息屏",
+                            isActive: false
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                env.openDrivingMode()
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "info.circle",
+                            title: "歌曲详情",
+                            subtitle: track != nil ? "音源与参数" : "无曲目",
+                            isActive: false
+                        ) {
+                            guard track != nil else { return }
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showInspector = true
+                            }
+                        }
+                        .opacity(track == nil ? 0.45 : 1.0)
+
+                        moreToolTile(
+                            icon: showLyrics ? "opticaldisc" : "quote.bubble",
+                            title: showLyrics ? "切回封面" : "查看歌词",
+                            subtitle: showLyrics ? visualStyle.displayName : "全屏滚动",
+                            isActive: showLyrics
+                        ) {
+                            showMoreTools = false
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                showLyrics.toggle()
+                            }
+                        }
+                    }
+
+                    if player.abLoop != nil {
+                        Button(role: .destructive) {
+                            player.clearABLoop()
+                            showMoreTools = false
+                        } label: {
+                            Label("清除当前 A-B 区间复读", systemImage: "xmark.circle")
+                                .font(.footnote.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.surfaceRow, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(20)
+            }
+            .navigationTitle("播放工具")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { showMoreTools = false }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+
+    private func moreToolTile(
+        icon: String,
+        title: String,
+        subtitle: String,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(isActive ? dynamicAccentPrimary : AppTheme.textPrimary)
+                    .frame(height: 24)
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(isActive ? dynamicAccentPrimary : AppTheme.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .padding(.horizontal, 6)
+            .background(AppTheme.surfaceRow, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(isActive ? dynamicAccentPrimary.opacity(0.45) : AppTheme.borderHairline, lineWidth: 0.9)
+            )
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    private func compactQualityLabel(_ quality: AudioQuality) -> String {
+        switch quality {
+        case .flac: return "FLAC"
+        case .flac24bit: return "24bit"
+        case .hires: return "Hi-Res"
+        case .atmos, .atmosPlus: return "Atmos"
+        case .master: return "Master"
+        default: return quality.rawValue.uppercased()
+        }
+    }
+
+    private func shortSourceLabel(for resolverId: String) -> String {
+        let full = sourceLabel(for: resolverId)
+        // Strip trailing parenthetical promo suffixes like "(赞助版)" so the center pill stays crisp.
+        if let idx = full.firstIndex(where: { $0 == "(" || $0 == "（" }) {
+            let trimmed = full[..<idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return full
     }
 
     private func abLoopLabel(_ loop: ABLoopRange?) -> String {
