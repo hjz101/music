@@ -6,8 +6,8 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -60,17 +61,15 @@ class MainActivity : ComponentActivity() {
 
         val app = application as MusicApplication
         setContent {
-            MaterialTheme {
-                MusicAppScreen(
-                    repository = app.repository,
-                    playerController = app.playerController,
-                    onPickJsPluginFile = {
-                        pluginFilePicker.launch(arrayOf("text/javascript", "application/javascript", "text/plain", "*/*"))
-                    },
-                    statusBanner = statusBanner,
-                    onClearBanner = { statusBanner = null }
-                )
-            }
+            MusicAppScreen(
+                repository = app.repository,
+                playerController = app.playerController,
+                onPickJsPluginFile = {
+                    pluginFilePicker.launch(arrayOf("text/javascript", "application/javascript", "text/plain", "*/*"))
+                },
+                statusBanner = statusBanner,
+                onClearBanner = { statusBanner = null }
+            )
         }
     }
 }

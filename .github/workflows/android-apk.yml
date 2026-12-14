@@ -1,0 +1,82 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x android/gradlew
+
+      - name: Run Android JVM unit tests
+        working-directory: android
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build installable Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Package Xinran APK
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          mkdir -p build
+          cp android/app/build/outputs/apk/debug/app-debug.apk "build/Xinran-${SHORT_SHA}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk build/Xinran.apk
+          ls -lh build/*.apk
+
+      - name: Upload APK to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Xinran-APK-${{ github.sha }}
+          path: build/Xinran.apk
+          retention-days: 14
+
+      - name: Publish to GitHub Releases (Tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/Xinran.apk
+          generate_release_notes: true
+
+      - name: Publish to Rolling Latest Release (main)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build (main)
+          body: |
+            自动构建产物：
+            - iOS：`MusicApp.ipa`（未签名，适用于 AltStore / SideStore / Sideloadly 自签安装）
+            - Android：`Xinran.apk`（可直接安装至 Android 8.0+ 设备）
+            - Commit: `${{ github.sha }}`
+          prerelease: true
+          make_latest: false
+          files: build/Xinran.apk

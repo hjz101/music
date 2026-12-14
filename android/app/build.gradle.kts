@@ -76,6 +76,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
 
+    // Real-time backdrop blur for Liquid Glass surfaces (Android 12+ RenderEffect, graceful fallback below)
+    implementation("dev.chrisbanes.haze:haze:1.6.10")
+
     // Unit tests (JVM)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
