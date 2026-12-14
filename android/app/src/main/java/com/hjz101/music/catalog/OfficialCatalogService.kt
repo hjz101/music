@@ -238,7 +238,8 @@ class OfficialCatalogService(
             artist = artist,
             album = album,
             artworkUrl = artwork,
-            durationSec = durationMs?.div(1000.0)
+            durationSec = durationMs?.div(1000.0),
+            rawPayloadJson = o.toString()
         )
     }
 
@@ -385,7 +386,8 @@ class OfficialCatalogService(
             artist = singers,
             album = albumName,
             artworkUrl = artwork,
-            durationSec = duration
+            durationSec = duration,
+            rawPayloadJson = o.toString()
         )
     }
 
@@ -393,15 +395,38 @@ class OfficialCatalogService(
     // 3. Kugou Music (kg)
     // =========================================================================
 
+    private suspend fun getKugouMobileJson(pathAndQuery: String): JsonObject {
+        val hosts = listOf(
+            "http://mobilecdn.kugou.com",
+            "http://mobilecdnbj.kugou.com",
+            "https://mobilecdn.kugou.com",
+            "https://mobilecdnbj.kugou.com"
+        )
+        var lastError: Throwable? = null
+        for (base in hosts) {
+            try {
+                val root = getJson("$base$pathAndQuery", referer = "https://m.kugou.com/")
+                val errCode = root.intVal("errcode")
+                if (errCode != null && errCode != 0 && root["data"] == null) continue
+                return root
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
+                lastError = err
+            }
+        }
+        throw lastError ?: IllegalStateException("Kugou mobile endpoints unavailable")
+    }
+
     private suspend fun loadKugouPortal(): PlatformPortalSnapshot? = coroutineScope {
         val topListsDeferred = async {
             runCatchingNonCancel {
-                val root = getJson(
-                    "https://mobilecdn.kugou.com/api/v3/rank/list?version=9108&plat=0&showtype=2&parentid=0&apiver=6&area_code=1&withsong=1",
-                    referer = "https://m.kugou.com/"
+                val root = getKugouMobileJson(
+                    "/api/v3/rank/list?version=9108&plat=0&showtype=2&parentid=0&apiver=6&area_code=1&withsong=1"
                 )
                 val info = (root["data"] as? JsonObject)?.get("info") as? JsonArray ?: return@runCatchingNonCancel emptyList()
-                info.take(12).mapNotNull { el ->
+                val preferredOrder = listOf("8888", "6666", "31308", "31310", "23784", "33160")
+                info.mapNotNull { el ->
                     val o = el as? JsonObject ?: return@mapNotNull null
                     val id = o.str("rankid") ?: return@mapNotNull null
                     val title = o.str("rankname") ?: return@mapNotNull null
@@ -410,9 +435,12 @@ class OfficialCatalogService(
                         platformCode = "kg",
                         title = title,
                         description = o.str("update_frequency") ?: "每天更新",
-                        artworkUrl = cleanUrl(o.str("imgurl")?.replace("{size}", "400"))
+                        artworkUrl = cleanUrl((o.str("imgurl") ?: o.str("banner7url"))?.replace("{size}", "400"))
                     )
-                }
+                }.sortedBy { s ->
+                    val idx = preferredOrder.indexOf(s.id)
+                    if (idx >= 0) idx else Int.MAX_VALUE
+                }.take(12)
             } ?: emptyList()
         }
 
@@ -439,9 +467,8 @@ class OfficialCatalogService(
     }
 
     private suspend fun fetchKugouChartTracks(rankId: String): List<Track> {
-        val root = getJson(
-            "https://mobilecdn.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&pagesize=30&area_code=1&page=1&rankid=${enc(rankId)}&with_res_tag=0",
-            referer = "https://m.kugou.com/"
+        val root = getKugouMobileJson(
+            "/api/v3/rank/song?version=9108&ranktype=1&plat=0&pagesize=30&area_code=1&page=1&rankid=${enc(rankId)}&with_res_tag=0"
         )
         val info = (root["data"] as? JsonObject)?.get("info") as? JsonArray ?: return emptyList()
         return info.mapNotNull { parseKugouTrack(it as? JsonObject ?: return@mapNotNull null) }
@@ -492,7 +519,8 @@ class OfficialCatalogService(
             artist = artist,
             album = album,
             artworkUrl = artwork,
-            durationSec = duration
+            durationSec = duration,
+            rawPayloadJson = o.toString()
         )
     }
 
@@ -581,7 +609,8 @@ class OfficialCatalogService(
             artist = artist,
             album = album,
             artworkUrl = artwork,
-            durationSec = duration
+            durationSec = duration,
+            rawPayloadJson = o.toString()
         )
     }
 

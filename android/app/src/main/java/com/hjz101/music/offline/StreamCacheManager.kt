@@ -3,6 +3,8 @@ package com.hjz101.music.offline
 import com.hjz101.music.model.AudioQuality
 import com.hjz101.music.model.ResolvedMediaSource
 import com.hjz101.music.model.Track
+import com.hjz101.music.playback.AudioStreamKind
+import com.hjz101.music.playback.AudioStreamSniffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -91,7 +93,8 @@ class StreamCacheManager(
                 val key = cacheKey(track, candidate)
                 val entry = entries[key] ?: continue
                 val file = File(directory, entry.fileName)
-                if (!file.exists() || file.length() <= 0L) {
+                if (!file.exists() || file.length() <= 0L || !isValidAudioFile(file)) {
+                    file.delete()
                     entries.remove(key)
                     saveIndexLocked()
                     continue
@@ -177,7 +180,7 @@ class StreamCacheManager(
                 FileOutputStream(partFile).use { out ->
                     body.byteStream().copyTo(out)
                 }
-                if (partFile.length() <= 0L) {
+                if (partFile.length() <= 0L || !isValidAudioFile(partFile)) {
                     partFile.delete()
                     return@withContext null
                 }
@@ -223,12 +226,31 @@ class StreamCacheManager(
         }
     }
 
+    fun removeEntry(key: String) {
+        synchronized(lock) {
+            val removed = entries.remove(key) ?: return
+            File(directory, removed.fileName).delete()
+            saveIndexLocked()
+        }
+    }
+
     fun clearAll() {
         synchronized(lock) {
             entries.values.forEach { File(directory, it.fileName).delete() }
             entries.clear()
             saveIndexLocked()
         }
+    }
+
+    private fun isValidAudioFile(file: File): Boolean {
+        return runCatching {
+            file.inputStream().use { input ->
+                val buf = ByteArray(128)
+                val n = input.read(buf)
+                if (n < 4) return false
+                AudioStreamSniffer.sniff(buf.copyOf(n)) == AudioStreamKind.PROGRESSIVE
+            }
+        }.getOrDefault(false)
     }
 
     private fun commitEntry(

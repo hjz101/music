@@ -8,6 +8,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
@@ -145,6 +146,8 @@ class MusicPlayerController(
     private var equalizer: Equalizer? = null
     private var loadJob: Job? = null
     private var activeResolverId: String? = null
+    private var activeStreamCacheKey: String? = null
+    private var pendingCacheCandidate: Pair<Track, ResolvedMediaSource>? = null
     private var activeFailedResolvers: Set<String> = emptySet()
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -161,18 +164,39 @@ class MusicPlayerController(
                     val dur = exoPlayer.duration.takeIf { it > 0 } ?: 0L
                     _state.update { it.copy(durationMs = dur, isLoading = false) }
                     ensureEqualizerAttached()
+                    // Only cache to disk after ExoPlayer confirms the stream is genuinely playable
+                    val candidate = pendingCacheCandidate
+                    if (candidate != null) {
+                        pendingCacheCandidate = null
+                        val (cachedTrack, cachedSource) = candidate
+                        streamCacheManager?.let { cache ->
+                            cache.activeKey = cache.cacheKey(cachedTrack, cachedSource.quality)
+                            scope.launch {
+                                runCatching { cache.cacheRemoteInBackground(cachedTrack, cachedSource, okHttpClient) }
+                            }
+                        }
+                    }
                 } else if (playbackState == Player.STATE_ENDED) {
                     advance(manual = false)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                val failedId = activeResolverId
+                pendingCacheCandidate = null
                 val idx = _state.value.currentIndex
-                if (failedId != null && idx >= 0 && activeFailedResolvers.size < 8) {
+                val badCacheKey = activeStreamCacheKey
+                if (badCacheKey != null && idx >= 0) {
+                    // Self-heal corrupted stream cache file and fall back to fresh online resolution
+                    activeStreamCacheKey = null
+                    streamCacheManager?.removeEntry(badCacheKey)
+                    loadAndPlay(idx, failedResolvers = activeFailedResolvers, skipStreamCache = true)
+                    return
+                }
+                val failedId = activeResolverId
+                if (failedId != null && idx >= 0 && activeFailedResolvers.size < MAX_RESOLVER_FAILOVER_ATTEMPTS) {
                     val nextFailed = activeFailedResolvers + failedId
                     activeResolverId = null
-                    loadAndPlay(idx, failedResolvers = nextFailed)
+                    loadAndPlay(idx, failedResolvers = nextFailed, skipStreamCache = true)
                     return
                 }
                 val detail = formatPlaybackError(error)
@@ -388,11 +412,17 @@ class MusicPlayerController(
         loadAndPlay(nextIdx)
     }
 
-    private fun loadAndPlay(index: Int, failedResolvers: Set<String> = emptySet()) {
+    private fun loadAndPlay(
+        index: Int,
+        failedResolvers: Set<String> = emptySet(),
+        skipStreamCache: Boolean = false
+    ) {
         val curQueue = _state.value.queue
         val track = curQueue.getOrNull(index) ?: return
         val gen = loadGeneration.incrementAndGet()
         activeResolverId = null
+        activeStreamCacheKey = null
+        pendingCacheCandidate = null
         activeFailedResolvers = failedResolvers
         loadJob?.cancel()
         exoPlayer.stop()
@@ -412,7 +442,9 @@ class MusicPlayerController(
             // 1. Direct local MediaStore track, permanent offline download, library cache, or LRU stream cache
             val offlineFile = offlineDownloadManager?.completedFile(track.stableKey)
             val localFile = offlineFile ?: libraryStore?.localCachedFile(track.stableKey)
-            val streamHit = if (localFile == null && track.sourceId != "local" && track.sourceId != "remote") {
+            val streamHit = if (!skipStreamCache && failedResolvers.isEmpty() && localFile == null &&
+                track.sourceId != "local" && track.sourceId != "remote"
+            ) {
                 streamCacheManager?.completeCachedFile(track, _state.value.preferredQuality)
             } else {
                 null
@@ -427,18 +459,22 @@ class MusicPlayerController(
 
             val resolvedQuality: AudioQuality
             val targetUri: Uri
+            var explicitMimeType: String? = null
             if (directUri != null) {
                 val hdrs = if (track.sourceId == "remote") remoteHeaderResolver(track.id) else emptyMap()
                 applyStreamHeaders(hdrs)
                 targetUri = directUri
                 resolvedQuality = streamHit?.second ?: AudioQuality.FLAC
-                streamCacheManager?.activeKey = streamHit?.let { streamCacheManager.cacheKey(track, it.second) }
+                val hitKey = streamHit?.let { streamCacheManager?.cacheKey(track, it.second) }
+                activeStreamCacheKey = hitKey
+                streamCacheManager?.activeKey = hitKey
             } else {
                 val tried = failedResolvers.toMutableSet()
                 var chosen: ResolvedMediaSource? = null
+                var chosenKind = AudioStreamKind.PROGRESSIVE
                 var lastProbeFailure: String? = null
                 var attempts = 0
-                while (attempts < 8 && chosen == null) {
+                while (attempts < MAX_RESOLVER_FAILOVER_ATTEMPTS && chosen == null) {
                     attempts++
                     ensureActive()
                     if (loadGeneration.get() != gen) return@launch
@@ -450,11 +486,12 @@ class MusicPlayerController(
                         null
                     } ?: break
 
-                    val probeError = probePlayableAudio(candidate)
-                    if (probeError == null) {
+                    val probe = probePlayableAudio(candidate)
+                    if (probe.kind != AudioStreamKind.INVALID) {
                         chosen = candidate
+                        chosenKind = probe.kind
                     } else {
-                        lastProbeFailure = probeError
+                        lastProbeFailure = probe.errorReason
                         tried.add(candidate.resolverId)
                     }
                 }
@@ -472,14 +509,15 @@ class MusicPlayerController(
                 }
                 activeResolverId = resolved.resolverId
                 activeFailedResolvers = tried
+                if (chosenKind == AudioStreamKind.HLS) {
+                    explicitMimeType = MimeTypes.APPLICATION_M3U8
+                }
                 applyStreamHeaders(resolved.headers)
                 targetUri = Uri.parse(resolved.url)
                 resolvedQuality = resolved.quality
-                streamCacheManager?.let { cache ->
-                    cache.activeKey = cache.cacheKey(track, resolved.quality)
-                    scope.launch {
-                        runCatching { cache.cacheRemoteInBackground(track, resolved, okHttpClient) }
-                    }
+                // Defer disk caching until ExoPlayer reaches STATE_READY
+                if (chosenKind == AudioStreamKind.PROGRESSIVE) {
+                    pendingCacheCandidate = track to resolved
                 }
             }
 
@@ -493,6 +531,7 @@ class MusicPlayerController(
                 .setUri(targetUri)
                 .setMediaId(track.stableKey)
                 .setMediaMetadata(metadata)
+                .apply { explicitMimeType?.let { setMimeType(it) } }
                 .build()
 
             ensureMediaServiceStarted()
@@ -520,7 +559,12 @@ class MusicPlayerController(
         }
     }
 
-    private suspend fun probePlayableAudio(source: ResolvedMediaSource): String? = withContext(Dispatchers.IO) {
+    private data class AudioProbeResult(
+        val kind: AudioStreamKind,
+        val errorReason: String? = null
+    )
+
+    private suspend fun probePlayableAudio(source: ResolvedMediaSource): AudioProbeResult = withContext(Dispatchers.IO) {
         val probeClient = okHttpClient.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
@@ -528,42 +572,42 @@ class MusicPlayerController(
         val reqBuilder = Request.Builder()
             .url(source.url)
             .header("User-Agent", defaultStreamUserAgent)
-            .header("Range", "bytes=0-63")
+            .header("Range", "bytes=0-127")
         for ((k, v) in source.headers) {
             if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
         }
         try {
             probeClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code !in 200..299) {
-                    return@withContext "HTTP ${resp.code}"
+                    return@withContext AudioProbeResult(AudioStreamKind.INVALID, "HTTP ${resp.code}")
                 }
                 val ct = resp.header("Content-Type")?.lowercase().orEmpty()
-                val isHls = source.url.lowercase().contains(".m3u8") || ct.contains("mpegurl")
-                if (isHls) return@withContext null
-                if (ct.startsWith("text/html") || ct.startsWith("application/json") || ct.startsWith("text/plain")) {
-                    return@withContext "返回非音频内容($ct)"
-                }
                 val bytes = resp.body?.byteStream()?.let { stream ->
-                    val buf = ByteArray(64)
-                    val n = stream.read(buf)
-                    if (n > 0) buf.copyOf(n) else ByteArray(0)
+                    val buf = ByteArray(128)
+                    var total = 0
+                    while (total < buf.size) {
+                        val n = stream.read(buf, total, buf.size - total)
+                        if (n <= 0) break
+                        total += n
+                    }
+                    if (total > 0) buf.copyOf(total) else ByteArray(0)
                 } ?: ByteArray(0)
                 if (bytes.isEmpty()) {
-                    return@withContext "音频流为空"
+                    return@withContext AudioProbeResult(AudioStreamKind.INVALID, "音频流为空")
                 }
-                val head = bytes.toString(Charsets.UTF_8).trimStart()
-                if (head.startsWith("<!DOCTYPE", ignoreCase = true) ||
-                    head.startsWith("<html", ignoreCase = true) ||
-                    head.startsWith("{") && head.contains('"')
-                ) {
-                    return@withContext "音源返回错误页或 JSON"
+                val sniffed = AudioStreamSniffer.sniff(bytes)
+                if (sniffed != AudioStreamKind.INVALID) {
+                    return@withContext AudioProbeResult(sniffed)
                 }
-                null
+                if (ct.startsWith("text/html") || ct.startsWith("application/json") || ct.startsWith("text/plain")) {
+                    return@withContext AudioProbeResult(AudioStreamKind.INVALID, "返回非音频内容($ct)")
+                }
+                AudioProbeResult(AudioStreamKind.INVALID, "非标准音频流或加密数据")
             }
         } catch (c: CancellationException) {
             throw c
         } catch (err: Throwable) {
-            err.localizedMessage ?: "连接超时"
+            AudioProbeResult(AudioStreamKind.INVALID, err.localizedMessage ?: "连接超时")
         }
     }
 
@@ -607,5 +651,9 @@ class MusicPlayerController(
         equalizer = null
         scope.cancel()
         exoPlayer.release()
+    }
+
+    companion object {
+        private const val MAX_RESOLVER_FAILOVER_ATTEMPTS = 12
     }
 }
