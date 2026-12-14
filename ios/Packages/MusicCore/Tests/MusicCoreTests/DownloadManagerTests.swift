@@ -215,10 +215,13 @@ struct DownloadManagerTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let resolveCounter = CounterBox()
+        let transportStarted = CounterBox()
         let resolver = CountingResolver(counter: resolveCounter) { track, attempt in
             ResolvedMediaSource(url: URL(string: "https://cdn.test/\(track.id)?v=\(attempt)")!, quality: .q320k, resolverId: "lx")
         }
         let transport = StubDownloadTransport { url, _, _ in
+            transportStarted.enter(headers: [:])
+            defer { transportStarted.exit() }
             if url.absoluteString.contains("v=1") {
                 try await Task.sleep(nanoseconds: 300_000_000)
             }
@@ -237,16 +240,21 @@ struct DownloadManagerTests {
         let track = Track(id: "pr1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "PR", artist: "A")
         let key = DownloadManager.trackKey(track)
         manager.enqueue(track: track, preferredQuality: .q320k)
-        try await Task.sleep(nanoseconds: 40_000_000)
+
+        // 轮询等待首次下载真正开始，而不是固定 sleep：慢机上 40ms 内 resolve 可能尚未被调度，
+        // 此时 pause 会取消一个还没解析过的任务，导致 resume 后只解析一次，断言误判为回归。
+        let startDeadline = Date().addingTimeInterval(2.0)
+        while transportStarted.totalCalls == 0 && Date() < startDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(transportStarted.totalCalls >= 1)
+
         manager.pause(trackKey: key)
         #expect(manager.activeTasks.first(where: { $0.id == key })?.status == .paused)
 
         manager.resume(trackKey: key)
-        let deadline = Date().addingTimeInterval(2.0)
-        while manager.activeTasks.filter({
-            if case .failed = $0.status { return true }
-            return false
-        }).count < 2 && Date() < deadline {
+        let deadline = Date().addingTimeInterval(3.0)
+        while manager.isDownloaded(track) == false && Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
 
