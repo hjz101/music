@@ -178,11 +178,18 @@ class PluginRepository(
         return results
     }
 
-    suspend fun resolveMedia(track: Track, quality: AudioQuality): ResolvedMediaSource? {
+    suspend fun resolveMedia(
+        track: Track,
+        quality: AudioQuality,
+        excludeResolverIds: Set<String> = emptySet()
+    ): ResolvedMediaSource? {
         val platform = PlatformCode.normalize(track.platformCode) ?: "tx"
         // 1. Prioritize LX & QT direct resolvers over CR3 / MusicFree (matching iOS PlaybackResolver priority)
         val primaryResolvers = _plugins.value.filter {
-            it.isEnabled && (it.protocol == PluginProtocolKind.LX || it.protocol == PluginProtocolKind.QT)
+            it.isEnabled &&
+                it.id !in excludeResolverIds &&
+                (it.protocol == PluginProtocolKind.LX || it.protocol == PluginProtocolKind.QT) &&
+                (it.supportedPlatforms.isEmpty() || it.supportedPlatforms.any { p -> PlatformCode.normalize(p) == platform })
         }
         for (plugin in primaryResolvers) {
             val rt = runtimes[plugin.id] ?: continue
@@ -201,7 +208,12 @@ class PluginRepository(
         }
 
         // 2. Fallback to CR3 resolvers
-        val cr3Resolvers = _plugins.value.filter { it.isEnabled && it.protocol == PluginProtocolKind.CR3 }
+        val cr3Resolvers = _plugins.value.filter {
+            it.isEnabled &&
+                it.id !in excludeResolverIds &&
+                it.protocol == PluginProtocolKind.CR3 &&
+                (it.supportedPlatforms.isEmpty() || it.supportedPlatforms.any { p -> PlatformCode.normalize(p) == platform })
+        }
         for (plugin in cr3Resolvers) {
             val rt = runtimes[plugin.id] ?: continue
             val resolved = try {
@@ -216,7 +228,7 @@ class PluginRepository(
 
         // 3. Fallback to origin MusicFree plugin
         val originRt = runtimes[track.sourceId]
-        if (originRt != null && originRt.protocol == PluginProtocolKind.MUSICFREE) {
+        if (originRt != null && originRt.protocol == PluginProtocolKind.MUSICFREE && originRt.pluginId !in excludeResolverIds) {
             return try {
                 originRt.resolveMusicFreeMedia(track, quality)
             } catch (c: CancellationException) {
