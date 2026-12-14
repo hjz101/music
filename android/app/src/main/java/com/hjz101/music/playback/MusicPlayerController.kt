@@ -19,6 +19,8 @@ import com.hjz101.music.model.EqPreset
 import com.hjz101.music.model.LyricDocument
 import com.hjz101.music.model.PlayMode
 import com.hjz101.music.model.Track
+import com.hjz101.music.offline.OfflineDownloadManager
+import com.hjz101.music.offline.StreamCacheManager
 import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.storage.LibraryStore
 import com.hjz101.music.storage.PluginRepository
@@ -66,6 +68,8 @@ class MusicPlayerController(
     context: Context,
     private val repository: PluginRepository,
     private val libraryStore: LibraryStore? = null,
+    private val streamCacheManager: StreamCacheManager? = null,
+    private val offlineDownloadManager: OfflineDownloadManager? = null,
     private val remoteHeaderResolver: (String) -> Map<String, String> = { emptyMap() },
     private val lyricFetcher: suspend (Track) -> LyricDocument? = { repository.fetchLyrics(it) }
 ) {
@@ -380,12 +384,19 @@ class MusicPlayerController(
         }
 
         loadJob = scope.launch {
-            // 1. Direct local MediaStore track or offline cached file
-            val localFile = libraryStore?.localCachedFile(track.stableKey)
+            // 1. Direct local MediaStore track, permanent offline download, library cache, or LRU stream cache
+            val offlineFile = offlineDownloadManager?.completedFile(track.stableKey)
+            val localFile = offlineFile ?: libraryStore?.localCachedFile(track.stableKey)
+            val streamHit = if (localFile == null && track.sourceId != "local" && track.sourceId != "remote") {
+                streamCacheManager?.completeCachedFile(track, _state.value.preferredQuality)
+            } else {
+                null
+            }
             val directUri: Uri? = when {
                 track.sourceId == "local" -> Uri.parse(track.id)
                 track.sourceId == "remote" -> Uri.parse(track.id)
                 localFile != null -> Uri.fromFile(localFile)
+                streamHit != null -> Uri.fromFile(streamHit.first)
                 else -> null
             }
 
@@ -395,7 +406,8 @@ class MusicPlayerController(
                 val hdrs = if (track.sourceId == "remote") remoteHeaderResolver(track.id) else emptyMap()
                 httpDataSourceFactory.setDefaultRequestProperties(hdrs)
                 targetUri = directUri
-                resolvedQuality = AudioQuality.FLAC
+                resolvedQuality = streamHit?.second ?: AudioQuality.FLAC
+                streamCacheManager?.activeKey = streamHit?.let { streamCacheManager.cacheKey(track, it.second) }
             } else {
                 val resolved = try {
                     repository.resolveMedia(track, _state.value.preferredQuality)
@@ -421,6 +433,12 @@ class MusicPlayerController(
                 httpDataSourceFactory.setDefaultRequestProperties(resolved.headers)
                 targetUri = Uri.parse(resolved.url)
                 resolvedQuality = resolved.quality
+                streamCacheManager?.let { cache ->
+                    cache.activeKey = cache.cacheKey(track, resolved.quality)
+                    scope.launch {
+                        runCatching { cache.cacheRemoteInBackground(track, resolved, okHttpClient) }
+                    }
+                }
             }
 
             val metadata = MediaMetadata.Builder()

@@ -3,6 +3,8 @@ package com.hjz101.music
 import android.app.Application
 import com.hjz101.music.catalog.CatalogService
 import com.hjz101.music.lyrics.LyricOverrideStore
+import com.hjz101.music.offline.OfflineDownloadManager
+import com.hjz101.music.offline.StreamCacheManager
 import com.hjz101.music.playback.MusicPlayerController
 import com.hjz101.music.playback.ShakeToSkipManager
 import com.hjz101.music.remote.RemoteLibraryManager
@@ -51,6 +53,12 @@ class MusicApplication : Application() {
     lateinit var wifiTransferServer: WiFiTransferServer
         private set
 
+    lateinit var streamCacheManager: StreamCacheManager
+        private set
+
+    lateinit var offlineDownloadManager: OfflineDownloadManager
+        private set
+
     lateinit var playerController: MusicPlayerController
         private set
 
@@ -88,10 +96,17 @@ class MusicApplication : Application() {
                 libraryStore.addImportedLocalTrack(importedTrack)
             }
         )
+        streamCacheManager = StreamCacheManager(File(cacheDir, "stream_cache"))
+        offlineDownloadManager = OfflineDownloadManager(
+            directory = File(rootDir, "offline_downloads"),
+            mediaResolver = { track, quality -> repository.resolveMedia(track, quality) }
+        )
         playerController = MusicPlayerController(
             context = this,
             repository = repository,
             libraryStore = libraryStore,
+            streamCacheManager = streamCacheManager,
+            offlineDownloadManager = offlineDownloadManager,
             remoteHeaderResolver = { url -> remoteLibraryManager.resolveRemoteHeaders(url) },
             lyricFetcher = { track -> catalogService.fetchLyrics(track) }
         )
