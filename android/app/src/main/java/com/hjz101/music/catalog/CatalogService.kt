@@ -71,9 +71,9 @@ class CatalogService(
         }
 
         val queries = platformSeedQueries[code] ?: listOf("热歌", "新歌")
-        val hotTracks = pluginRepository.searchAll(queries.first())
+        val hotTracks = pluginRepository.searchAll(queries.first(), preferredPlatform = code)
         val freshTracks = if (queries.size > 1) {
-            pluginRepository.searchAll(queries[1]).ifEmpty { hotTracks }
+            pluginRepository.searchAll(queries[1], preferredPlatform = code).ifEmpty { hotTracks }
         } else {
             hotTracks
         }

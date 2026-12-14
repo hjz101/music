@@ -181,8 +181,14 @@ class MainActivity : ComponentActivity() {
                 val urlMatch = Regex("""https?://\S+""").find(sharedText)?.value ?: return
                 lifecycleScope.launch {
                     statusBanner = "正在从系统分享导入链接..."
-                    runCatching { app.repository.importPluginFromUrl(urlMatch) }
-                        .onSuccess { imported -> statusBanner = "已通过分享导入音源：${imported.name}" }
+                    runCatching { app.repository.importFromUrlOrSubscription(urlMatch) }
+                        .onSuccess { list ->
+                            statusBanner = if (list.size == 1) {
+                                "已通过分享导入音源：${list.first().name}"
+                            } else {
+                                "已通过分享批量导入 ${list.size} 个音源插件"
+                            }
+                        }
                         .onFailure { err -> statusBanner = "分享导入失败：${LogRedactor.redact(err.message ?: "不支持的链接")}" }
                 }
             }

@@ -162,9 +162,24 @@ fun RootTabScaffold(
         scope.launch {
             isSearching = true
             localNotice = null
-            searchResults = repository.searchAll(q)
+            val remoteMatches = repository.searchAll(q)
+            val localMatches = libraryPool.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    (it.album?.contains(q, ignoreCase = true) == true)
+            }
+            val seen = LinkedHashSet<String>()
+            searchResults = buildList {
+                for (t in remoteMatches + localMatches) {
+                    if (seen.add(t.stableKey)) add(t)
+                }
+            }
             if (searchResults.isEmpty()) {
-                localNotice = if (plugins.isEmpty()) "请先在「设置」导入音源插件" else "未找到相关歌曲"
+                localNotice = when {
+                    plugins.isEmpty() -> "请先在「设置」导入音源插件"
+                    !repository.hasSearchCapablePlugin() -> "当前仅安装了 LX/QT 播放解析源，请在「设置」导入 MusicFree 搜索插件或 plugins.json 订阅"
+                    else -> "未找到相关歌曲"
+                }
             }
             isSearching = false
         }
@@ -250,8 +265,15 @@ fun RootTabScaffold(
                         onPickJsPluginFile = onPickJsPluginFile,
                         onImportPluginUrl = { url ->
                             scope.launch {
-                                runCatching { repository.importPluginFromUrl(url) }
-                                    .onSuccess { localNotice = "已导入音源：${it.name}" }
+                                localNotice = "正在拉取插件或订阅链接..."
+                                runCatching { repository.importFromUrlOrSubscription(url) }
+                                    .onSuccess { list ->
+                                        localNotice = if (list.size == 1) {
+                                            "已导入音源：${list.first().name}"
+                                        } else {
+                                            "已从订阅批量导入 ${list.size} 个音源插件"
+                                        }
+                                    }
                                     .onFailure { localNotice = "导入失败：${LogRedactor.redact(it.message ?: "未知错误")}" }
                             }
                         },

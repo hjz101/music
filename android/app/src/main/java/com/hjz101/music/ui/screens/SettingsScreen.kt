@@ -239,7 +239,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "自动识别 MusicFree / LX Music / QT 标准 .js 插件",
+                        text = "支持 MusicFree / LX / QT 单个 .js，或 MusicFree plugins.json 订阅链接一键批量导入",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -261,7 +261,7 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                             shape = CircleShape
                         ) {
-                            Text("通过 URL 导入", color = colors.textPrimary)
+                            Text("URL / 订阅导入", color = colors.textPrimary)
                         }
                     }
                 }
@@ -309,8 +309,9 @@ fun SettingsScreen(
                             color = colors.textPrimary
                         )
                         Spacer(Modifier.height(2.dp))
+                        val cleanVer = plugin.version.trim().trimStart('v', 'V').ifBlank { "1.0.0" }
                         Text(
-                            text = "${plugin.protocol.name} · v${plugin.version}",
+                            text = "${plugin.protocol.name} · v$cleanVer",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )

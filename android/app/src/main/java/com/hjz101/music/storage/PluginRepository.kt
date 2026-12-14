@@ -27,6 +27,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.util.UUID
@@ -56,6 +60,9 @@ class PluginRepository(
         _plugins.value = readJsonList(pluginsManifestFile)
         _favorites.value = readJsonList(favoritesFile)
     }
+
+    fun hasSearchCapablePlugin(): Boolean =
+        _plugins.value.any { it.isEnabled && it.protocol == PluginProtocolKind.MUSICFREE }
 
     suspend fun loadAllEnabled() = repoMutex.withLock {
         val snapshot = _plugins.value.filter { it.isEnabled }
@@ -96,10 +103,11 @@ class PluginRepository(
         }
 
         val fileName = "$id.js"
+        val cleanVersion = meta.version.trim().trimStart('v', 'V').ifBlank { "1.0.0" }
         val record = InstalledPlugin(
             id = id,
             name = meta.name.ifBlank { detected.headerName ?: id },
-            version = meta.version,
+            version = cleanVersion,
             protocol = detected.protocol,
             isEnabled = true,
             fileName = fileName,
@@ -120,8 +128,17 @@ class PluginRepository(
     }
 
     suspend fun importPluginFromUrl(url: String): InstalledPlugin {
+        val imported = importFromUrlOrSubscription(url)
+        return imported.firstOrNull() ?: throw IllegalStateException("未在订阅链接中找到可导入的插件")
+    }
+
+    /**
+     * Supports both single `.js` plugin URLs and MusicFree-compatible `plugins.json` subscription URLs
+     * (`{"plugins":[{"name":"...","url":"https://...js"}]}` or a bare JSON array).
+     */
+    suspend fun importFromUrlOrSubscription(url: String): List<InstalledPlugin> {
         val parsed = url.trim().toHttpUrlOrNull()
-            ?: throw IllegalArgumentException("仅支持有效的 http/https 插件地址")
+            ?: throw IllegalArgumentException("仅支持有效的 http/https 插件或订阅地址")
         if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
             throw IllegalArgumentException("禁止导入包含内嵌账号密码的 URL")
         }
@@ -129,7 +146,48 @@ class PluginRepository(
         if (resp.statusCode !in 200..299) {
             throw IllegalStateException("下载插件失败（HTTP ${resp.statusCode}）")
         }
-        return importPlugin(resp.body, sourceUrl = parsed.toString())
+        val trimmedBody = resp.body.trimStart('\uFEFF').trim()
+        if (trimmedBody.startsWith("{") || trimmedBody.startsWith("[")) {
+            val urls = extractSubscriptionPluginUrls(trimmedBody)
+            if (urls.isEmpty()) {
+                throw IllegalArgumentException("JSON 订阅中未找到有效的插件 url 字段")
+            }
+            val imported = mutableListOf<InstalledPlugin>()
+            val existingUrls = _plugins.value.mapNotNull { it.sourceUrl }.toSet()
+            for (pluginUrl in urls.take(30)) {
+                val redacted = LogRedactor.redact(pluginUrl)
+                if (redacted in existingUrls) continue
+                runCatching {
+                    val subResp = httpClient.send(BridgeHttpRequest(url = pluginUrl, method = "GET"))
+                    if (subResp.statusCode in 200..299) {
+                        importPlugin(subResp.body, sourceUrl = pluginUrl)
+                    } else {
+                        null
+                    }
+                }.getOrNull()?.let { imported.add(it) }
+            }
+            if (imported.isEmpty()) {
+                throw IllegalStateException("订阅中的插件均已安装或下载失败")
+            }
+            return imported
+        }
+        return listOf(importPlugin(resp.body, sourceUrl = parsed.toString()))
+    }
+
+    private fun extractSubscriptionPluginUrls(rawJson: String): List<String> {
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
+        val array = when (root) {
+            is JsonArray -> root
+            is JsonObject -> (root["plugins"] as? JsonArray) ?: (root["data"] as? JsonArray)
+            else -> null
+        } ?: return emptyList()
+
+        return array.mapNotNull { el ->
+            when (el) {
+                is JsonObject -> el["url"]?.jsonPrimitive?.contentOrNull?.trim()
+                else -> el.jsonPrimitive.contentOrNull?.trim()
+            }?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        }.distinct()
     }
 
     suspend fun deletePlugin(pluginId: String) = repoMutex.withLock {
@@ -142,7 +200,7 @@ class PluginRepository(
         }
     }
 
-    suspend fun searchAll(query: String): List<Track> {
+    suspend fun searchAll(query: String, preferredPlatform: String = "tx"): List<Track> {
         val results = mutableListOf<Track>()
         val seen = mutableSetOf<String>()
         val catalogPlugins = _plugins.value.filter { it.isEnabled && it.protocol == PluginProtocolKind.MUSICFREE }
@@ -186,13 +244,14 @@ class PluginRepository(
         // 2. Fallback to origin MusicFree plugin
         val originRt = runtimes[track.sourceId]
         if (originRt != null && originRt.protocol == PluginProtocolKind.MUSICFREE) {
-            return try {
+            val resolved = try {
                 originRt.resolveMusicFreeMedia(track, quality)
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Throwable) {
                 null
             }
+            if (resolved != null) return resolved
         }
         return null
     }
