@@ -13,7 +13,7 @@ import org.junit.Test
 
 class PluginFormatAndLrcTest {
     @Test
-    fun detectsMusicFreeLxQtAndRejectsCr3() {
+    fun detectsMusicFreeLxQtCr3AndRejectsEncryptedBlobs() {
         val mf = PluginFormatDetector.detect("module.exports = { platform: 'qq', search() {} };")
         assertTrue(mf is PluginDetectionResult.Supported && mf.protocol == PluginProtocolKind.MUSICFREE)
 
@@ -23,8 +23,11 @@ class PluginFormatAndLrcTest {
         val qt = PluginFormatDetector.detect("globalThis.MusicPlugin = { info: { name: 'DemoQT' }, async getMusicUrl() {} };")
         assertTrue(qt is PluginDetectionResult.Supported && qt.protocol == PluginProtocolKind.QT)
 
-        val cr3 = PluginFormatDetector.detect("CR3:encrypted-blob")
-        assertTrue(cr3 is PluginDetectionResult.Unsupported)
+        val cr3 = PluginFormatDetector.detect("exports.manifest = { manifestVersion: 3, engines: { logicRuntime: 'ceru-js@1' } };")
+        assertTrue(cr3 is PluginDetectionResult.Supported && cr3.protocol == PluginProtocolKind.CR3)
+
+        val encrypted = PluginFormatDetector.detect("CR3:encrypted-blob")
+        assertTrue(encrypted is PluginDetectionResult.Unsupported)
     }
 
     @Test

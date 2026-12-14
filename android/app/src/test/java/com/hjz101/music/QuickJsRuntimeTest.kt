@@ -21,12 +21,13 @@ class QuickJsRuntimeTest {
             coreShims = File(shimsDir, "core-shims.js").readText(Charsets.UTF_8),
             bootstrapMusicFree = File(shimsDir, "bootstrap-musicfree.js").readText(Charsets.UTF_8),
             bootstrapLx = File(shimsDir, "bootstrap-lx.js").readText(Charsets.UTF_8),
-            bootstrapQt = File(shimsDir, "bootstrap-qt.js").readText(Charsets.UTF_8)
+            bootstrapQt = File(shimsDir, "bootstrap-qt.js").readText(Charsets.UTF_8),
+            bootstrapCr3 = File(shimsDir, "bootstrap-cr3.js").readText(Charsets.UTF_8)
         )
     }
 
     @Test
-    fun executesMusicFreeSearchAndLxResolveUsingSharedJsShims() = runBlocking {
+    fun executesMusicFreeLxQtAndCr3UsingSharedJsShims() = runBlocking {
         val shims = loadSharedShims()
         val mockHttp = object : HttpBridgeClient {
             override suspend fun send(request: BridgeHttpRequest): BridgeHttpResponse {
@@ -40,6 +41,11 @@ class QuickJsRuntimeTest {
                         statusCode = 200,
                         headers = mapOf("content-type" to "application/json"),
                         body = """{"url":"https://cdn.example/song-7-flac.flac"}"""
+                    )
+                    request.url.contains("cr3-api.example") -> BridgeHttpResponse(
+                        statusCode = 200,
+                        headers = mapOf("content-type" to "application/json"),
+                        body = """{"stream":"https://cr3-cdn.example/wy-42.flac"}"""
                     )
                     else -> BridgeHttpResponse(404, emptyMap(), "{}")
                 }
@@ -139,6 +145,75 @@ class QuickJsRuntimeTest {
             assertEquals("https://qt-cdn.example/tx/mid-99.flac", resolved?.url)
         } finally {
             qtRuntime.close()
+        }
+
+        // 4. CR3 plugin using shared/js-shims/bootstrap-cr3.js (search + resolve + lyrics)
+        val cr3Code = """
+            exports.manifest = {
+              manifestVersion: 3,
+              id: "demo.cr3",
+              name: "DemoCR3",
+              version: "3.0.1",
+              engines: { hostApi: "^3.0.0", logicRuntime: "ceru-js@1" },
+              contributes: {
+                providers: [{ id: "wy", name: "网易云音乐", qualities: ["128k", "320k", "flac"] }]
+              }
+            };
+            exports.activate = function (ctx) {
+              ctx.providers.register("wy", {
+                tracks: {
+                  async search(req) {
+                    return {
+                      items: [{
+                        ref: { pluginId: "demo.cr3", providerId: "wy", kind: "track", id: "wy-42" },
+                        title: "夜曲",
+                        artists: [{ name: "周杰伦" }],
+                        album: { title: "十一月的萧邦" },
+                        durationMs: 226000
+                      }]
+                    };
+                  },
+                  async resolve(ref, quality) {
+                    const data = await ctx.http.get("https://cr3-api.example/resolve?id=" + ref.id);
+                    return ctx.playback.success({
+                      url: data.stream,
+                      quality: quality,
+                      requestHeaders: { Referer: "https://music.163.com/" }
+                    });
+                  },
+                  async lyrics(ref) {
+                    return { lrc: "[00:02.00]为你弹奏肖邦的夜曲", tlyric: "[00:02.00]Nocturne" };
+                  }
+                }
+              });
+            };
+        """.trimIndent()
+
+        val cr3Runtime = QuickJsPluginRuntime("cr3-demo", PluginProtocolKind.CR3, shims, mockHttp)
+        try {
+            val meta = cr3Runtime.loadPlugin(cr3Code)
+            assertEquals("DemoCR3", meta.name)
+            assertEquals("3.0.1", meta.version)
+            assertEquals(listOf("wy"), meta.supportedPlatforms)
+
+            val tracks = cr3Runtime.searchCr3("夜曲", platformCode = "wy")
+            assertEquals(1, tracks.size)
+            assertEquals("wy-42", tracks[0].id)
+            assertEquals("wy", tracks[0].platformCode)
+            assertEquals("周杰伦", tracks[0].artist)
+            assertEquals("十一月的萧邦", tracks[0].album)
+
+            val resolved = cr3Runtime.resolveCr3Media(tracks[0], "wy", AudioQuality.FLAC)
+            assertNotNull(resolved)
+            assertEquals("https://cr3-cdn.example/wy-42.flac", resolved?.url)
+            assertEquals("https://music.163.com/", resolved?.headers?.get("Referer"))
+
+            val lyric = cr3Runtime.fetchCr3Lyric(tracks[0])
+            assertNotNull(lyric)
+            assertEquals("为你弹奏肖邦的夜曲", lyric?.lines?.first()?.text)
+            assertEquals("Nocturne", lyric?.lines?.first()?.translation)
+        } finally {
+            cr3Runtime.close()
         }
     }
 }

@@ -26,6 +26,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -41,13 +42,21 @@ data class ShimSources(
     val coreShims: String,
     val bootstrapMusicFree: String,
     val bootstrapLx: String,
-    val bootstrapQt: String
+    val bootstrapQt: String,
+    val bootstrapCr3: String = ""
 )
 
 data class LoadedPluginMetadata(
     val name: String,
     val version: String,
     val supportedPlatforms: List<String>
+)
+
+data class Cr3ProviderDescriptor(
+    val id: String,
+    val name: String,
+    val platformCode: String,
+    val capabilities: Set<String>
 )
 
 class QuickJsPluginRuntime(
@@ -70,11 +79,15 @@ class QuickJsPluginRuntime(
     private var quickJs: QuickJs? = null
     private var lxInitedDeferred = CompletableDeferred<String>()
     private var defaultPluginPlatform: String? = null
+    private var cr3PluginId: String? = null
+    private var cr3Providers: List<Cr3ProviderDescriptor> = emptyList()
 
     suspend fun loadPlugin(code: String): LoadedPluginMetadata = runtimeMutex.withLock {
         closeInternal()
         isClosed = false
         lxInitedDeferred = CompletableDeferred()
+        cr3PluginId = null
+        cr3Providers = emptyList()
         val qjs = QuickJs.create(Dispatchers.Default)
         quickJs = qjs
 
@@ -191,6 +204,53 @@ class QuickJsPluginRuntime(
                     supportedPlatforms = platforms.ifEmpty { listOf("tx", "wy", "kw", "kg", "mg") }
                 )
             }
+            PluginProtocolKind.CR3 -> {
+                require(shims.bootstrapCr3.isNotBlank()) { "缺少 bootstrap-cr3.js 运行时垫片" }
+                qjs.evaluate<Any?>(shims.bootstrapCr3, "bootstrap-cr3.js")
+                val callId = callSeq.getAndIncrement()
+                val deferred = CompletableDeferred<String>()
+                pendingCalls[callId] = deferred
+                val payload = try {
+                    val escapedCode = JsonPrimitive(code).toString()
+                    qjs.evaluate<Any?>("__loadCR3Plugin($callId, $escapedCode);")
+                    withTimeout(15_000) { deferred.await() }
+                } finally {
+                    pendingCalls.remove(callId)
+                }
+                val root = json.parseToJsonElement(payload).jsonObject
+                if ((root["ok"] as? JsonPrimitive)?.contentOrNull != "true") {
+                    val errMsg = (root["error"] as? JsonPrimitive)?.contentOrNull ?: "CR3 插件初始化失败"
+                    throw IllegalArgumentException(LogRedactor.redact(errMsg))
+                }
+                val valObj = root["value"] as? JsonObject
+                    ?: throw IllegalArgumentException("CR3 插件初始化未返回有效元数据")
+                val id = (valObj["id"] as? JsonPrimitive)?.contentOrNull ?: pluginId
+                val name = (valObj["name"] as? JsonPrimitive)?.contentOrNull ?: id
+                val version = (valObj["version"] as? JsonPrimitive)?.contentOrNull ?: "1.0.0"
+                val rawProviders = valObj["providers"] as? JsonArray ?: JsonArray(emptyList())
+                val parsedProviders = rawProviders.mapNotNull { el ->
+                    val pObj = el as? JsonObject ?: return@mapNotNull null
+                    val pid = (pObj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    val pName = (pObj["name"] as? JsonPrimitive)?.contentOrNull ?: pid
+                    val platform = PlatformCode.normalize(pid) ?: pid.lowercase()
+                    val caps = (pObj["capabilities"] as? JsonArray)
+                        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        ?.toSet()
+                        ?: emptySet()
+                    Cr3ProviderDescriptor(id = pid, name = pName, platformCode = platform, capabilities = caps)
+                }
+                if (parsedProviders.isEmpty()) {
+                    throw IllegalArgumentException("CR3 插件未注册任何音乐 Provider")
+                }
+                cr3PluginId = id
+                cr3Providers = parsedProviders
+                LoadedPluginMetadata(
+                    name = name,
+                    version = version,
+                    supportedPlatforms = parsedProviders.map { it.platformCode }.distinct()
+                )
+            }
         }
     }
 
@@ -231,6 +291,110 @@ class QuickJsPluginRuntime(
                 rawPayloadJson = item.toString()
             )
         }
+    }
+
+    suspend fun searchCr3(query: String, platformCode: String? = null, limit: Int = 30): List<Track> = runtimeMutex.withLock {
+        require(protocol == PluginProtocolKind.CR3) { "Only CR3 plugins support CR3 search" }
+        val normalizedTarget = platformCode?.let { PlatformCode.normalize(it) ?: it.lowercase() }
+        val targets = cr3Providers.filter { desc ->
+            "search" in desc.capabilities && (normalizedTarget == null || desc.platformCode == normalizedTarget)
+        }
+        if (targets.isEmpty()) return emptyList()
+
+        val out = mutableListOf<Track>()
+        val seen = mutableSetOf<String>()
+        for (provider in targets) {
+            val reqObj = buildJsonObject {
+                put("query", query)
+                put("kinds", buildJsonArray { add(JsonPrimitive("track")) })
+                put("filters", buildJsonObject {})
+                put("limit", limit)
+            }
+            val argsJson = JsonArray(listOf(reqObj)).toString()
+            val payload = try {
+                invokeCr3Call(provider.id, "tracks", "search", argsJson)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                continue
+            }
+            val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
+            if ((root["ok"] as? JsonPrimitive)?.contentOrNull != "true") continue
+            val valObj = root["value"] as? JsonObject ?: continue
+            val items = (valObj["items"] as? JsonArray) ?: (valObj["data"] as? JsonArray) ?: continue
+            for (el in items) {
+                val track = parseCr3Track(el as? JsonObject ?: continue, provider) ?: continue
+                if (seen.add(track.stableKey)) out.add(track)
+            }
+        }
+        out
+    }
+
+    suspend fun resolveCr3Media(track: Track, sourcePlatform: String, quality: AudioQuality): ResolvedMediaSource? =
+        runtimeMutex.withLock {
+            require(protocol == PluginProtocolKind.CR3)
+            val canonicalPlatform = PlatformCode.normalize(sourcePlatform) ?: sourcePlatform.lowercase()
+            val rawRefProvider = extractCr3RefProviderId(track)
+            val provider = cr3Providers.firstOrNull {
+                "resolveMedia" in it.capabilities && (it.id == rawRefProvider || it.platformCode == canonicalPlatform)
+            } ?: return null
+
+            val refObj = buildCr3TrackRef(track, provider.id)
+            for (q in quality.fallbackChain()) {
+                val argsJson = JsonArray(listOf(refObj, JsonPrimitive(q.code))).toString()
+                val payload = try {
+                    invokeCr3Call(provider.id, "tracks", "resolve", argsJson)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    continue
+                }
+                val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
+                if ((root["ok"] as? JsonPrimitive)?.contentOrNull != "true") continue
+                val valObj = root["value"] as? JsonObject ?: continue
+                if ((valObj["ok"] as? JsonPrimitive)?.contentOrNull == "false") continue
+                val url = (valObj["url"] as? JsonPrimitive)?.contentOrNull?.trim() ?: continue
+                if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+                val headersObj = (valObj["requestHeaders"] as? JsonObject) ?: (valObj["headers"] as? JsonObject)
+                val headers = headersObj
+                    ?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }
+                    ?.toMap()
+                    ?: emptyMap()
+                val actualQuality = (valObj["quality"] as? JsonPrimitive)?.contentOrNull?.lowercase()?.let { rawQ ->
+                    AudioQuality.entries.firstOrNull { it.code.equals(rawQ, ignoreCase = true) }
+                } ?: q
+                return ResolvedMediaSource(url = url, headers = headers, quality = actualQuality, resolverId = pluginId)
+            }
+            null
+        }
+
+    suspend fun fetchCr3Lyric(track: Track): LyricDocument? = runtimeMutex.withLock {
+        if (protocol != PluginProtocolKind.CR3) return null
+        val canonicalPlatform = PlatformCode.normalize(track.platformCode)
+        val rawRefProvider = extractCr3RefProviderId(track)
+        val provider = cr3Providers.firstOrNull {
+            "lyric" in it.capabilities && (it.id == rawRefProvider || (canonicalPlatform != null && it.platformCode == canonicalPlatform))
+        } ?: cr3Providers.firstOrNull { "lyric" in it.capabilities } ?: return null
+
+        val refObj = buildCr3TrackRef(track, provider.id)
+        val argsJson = JsonArray(listOf(refObj)).toString()
+        val payload = try {
+            invokeCr3Call(provider.id, "tracks", "lyrics", argsJson)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            return null
+        }
+        val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return null
+        if ((root["ok"] as? JsonPrimitive)?.contentOrNull != "true") return null
+        val valObj = root["value"] as? JsonObject ?: return null
+        val rawLrc = (valObj["lrc"] as? JsonPrimitive)?.contentOrNull
+            ?: (valObj["rawLrc"] as? JsonPrimitive)?.contentOrNull
+            ?: (valObj["lyric"] as? JsonPrimitive)?.contentOrNull
+            ?: return null
+        val translation = (valObj["tlyric"] as? JsonPrimitive)?.contentOrNull
+            ?: (valObj["translation"] as? JsonPrimitive)?.contentOrNull
+        return LrcParser.parse(rawLrc, translation)
     }
 
     suspend fun resolveMusicFreeMedia(track: Track, quality: AudioQuality): ResolvedMediaSource? = runtimeMutex.withLock {
@@ -372,6 +536,109 @@ class QuickJsPluginRuntime(
         val translation = (valObj["translation"] as? JsonPrimitive)?.contentOrNull
             ?: (valObj["tlyric"] as? JsonPrimitive)?.contentOrNull
         return LrcParser.parse(rawLrc, translation)
+    }
+
+    private fun parseCr3Track(item: JsonObject, provider: Cr3ProviderDescriptor): Track? {
+        val refObj = item["ref"] as? JsonObject
+        val id = (refObj?.get("id") as? JsonPrimitive)?.contentOrNull
+            ?: (item["id"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["songmid"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["hash"] as? JsonPrimitive)?.contentOrNull
+            ?: return null
+        val title = (item["title"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["name"] as? JsonPrimitive)?.contentOrNull
+            ?: id
+        val artist = (item["artists"] as? JsonArray)
+            ?.mapNotNull { el ->
+                when (el) {
+                    is JsonPrimitive -> el.contentOrNull
+                    is JsonObject -> (el["name"] as? JsonPrimitive)?.contentOrNull
+                    else -> null
+                }
+            }
+            ?.filter { it.isNotBlank() }
+            ?.joinToString(" / ")
+            ?.takeIf { it.isNotBlank() }
+            ?: (item["artist"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["singer"] as? JsonPrimitive)?.contentOrNull
+            ?: "未知歌手"
+        val album = when (val alb = item["album"]) {
+            is JsonPrimitive -> alb.contentOrNull
+            is JsonObject -> (alb["title"] as? JsonPrimitive)?.contentOrNull
+                ?: (alb["name"] as? JsonPrimitive)?.contentOrNull
+            else -> null
+        }
+        val artwork = (item["artwork"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["coverUrl"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["pic"] as? JsonPrimitive)?.contentOrNull
+            ?: ((item["artwork"] as? JsonObject)?.get("url") as? JsonPrimitive)?.contentOrNull
+        val rawDuration = (item["durationMs"] as? JsonPrimitive)?.doubleOrNull?.div(1000.0)
+            ?: (item["duration"] as? JsonPrimitive)?.doubleOrNull
+        val payloadWithRef = buildJsonObject {
+            item.forEach { (k, v) -> put(k, v) }
+            if (refObj != null) put("cr3Ref", refObj)
+        }
+        return Track(
+            id = id,
+            sourceId = "$pluginId::${provider.id}",
+            platformCode = provider.platformCode,
+            title = title,
+            artist = artist,
+            album = album,
+            artworkUrl = artwork,
+            durationSec = rawDuration,
+            rawPayloadJson = payloadWithRef.toString()
+        )
+    }
+
+    private fun extractCr3RefProviderId(track: Track): String? {
+        val raw = track.rawPayloadJson?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+        val ref = raw?.get("cr3Ref") as? JsonObject
+        return (ref?.get("providerId") as? JsonPrimitive)?.contentOrNull
+    }
+
+    private fun buildCr3TrackRef(track: Track, providerId: String): JsonObject {
+        val raw = track.rawPayloadJson?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+        val existingRef = raw?.get("cr3Ref") as? JsonObject
+        val defaultPid = cr3PluginId ?: pluginId
+        return if (existingRef != null) {
+            buildJsonObject {
+                existingRef.forEach { (k, v) -> put(k, v) }
+                if ("pluginId" !in existingRef) put("pluginId", defaultPid)
+                if ("providerId" !in existingRef) put("providerId", providerId)
+                if ("kind" !in existingRef) put("kind", "track")
+                if ("id" !in existingRef) put("id", track.id)
+            }
+        } else {
+            buildJsonObject {
+                put("pluginId", defaultPid)
+                put("providerId", providerId)
+                put("kind", "track")
+                put("id", track.id)
+                if (raw != null) {
+                    put("data", buildJsonObject {
+                        raw.forEach { (k, v) -> if (k != "cr3Ref") put(k, v) }
+                    })
+                }
+            }
+        }
+    }
+
+    private suspend fun invokeCr3Call(providerId: String, group: String, method: String, argsJson: String): String {
+        val qjs = requireNotNull(quickJs) { "QuickJS runtime not initialized" }
+        val callId = callSeq.getAndIncrement()
+        val deferred = CompletableDeferred<String>()
+        pendingCalls[callId] = deferred
+        val pidLit = JsonPrimitive(providerId).toString()
+        val groupLit = JsonPrimitive(group).toString()
+        val methodLit = JsonPrimitive(method).toString()
+        val argsLit = JsonPrimitive(argsJson).toString()
+        qjs.evaluate<Any?>("__cr3Invoke($callId, $pidLit, $groupLit, $methodLit, $argsLit);")
+        return try {
+            withTimeout(15_000) { deferred.await() }
+        } finally {
+            pendingCalls.remove(callId)
+        }
     }
 
     private fun buildCanonicalMusicInfoObject(track: Track): JsonObject {
