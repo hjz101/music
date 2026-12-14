@@ -64,6 +64,7 @@ dependencies {
 
     // Media3 ExoPlayer + MediaSession for background & lock-screen playback
     implementation("androidx.media3:media3-exoplayer:1.6.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
     implementation("androidx.media3:media3-session:1.6.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.6.1")
 

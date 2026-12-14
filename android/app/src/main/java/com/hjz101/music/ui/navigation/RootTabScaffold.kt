@@ -162,7 +162,7 @@ fun RootTabScaffold(
         scope.launch {
             isSearching = true
             localNotice = null
-            val remoteMatches = repository.searchAll(q)
+            val remoteMatches = catalogService.searchAll(q)
             val localMatches = libraryPool.filter {
                 it.title.contains(q, ignoreCase = true) ||
                     it.artist.contains(q, ignoreCase = true) ||

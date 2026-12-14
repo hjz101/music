@@ -250,9 +250,10 @@ private fun FloatingLyricsPipOverlay(app: MusicApplication) {
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (!activeLine?.translation.isNullOrBlank()) {
+        val translation = activeLine?.translation
+        if (!translation.isNullOrBlank()) {
             Text(
-                text = activeLine!!.translation!!,
+                text = translation,
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.72f),
                 textAlign = TextAlign.Center,

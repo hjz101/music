@@ -132,7 +132,7 @@ fun PlatformPortalDialog(
                     snapshot == null || snapshot!!.isEmpty -> {
                         EmptyStateCard(
                             title = "暂无可展示曲目",
-                            subtitle = "请先在「设置」中导入对应平台的 MusicFree / LX / QT 插件"
+                            subtitle = "请先在「设置」中导入对应平台的 MusicFree / LX / QT / CR3 插件"
                         )
                     }
 

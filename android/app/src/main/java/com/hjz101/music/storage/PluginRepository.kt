@@ -212,14 +212,30 @@ class PluginRepository(
         return matched.ifEmpty { enabled }
     }
 
-    suspend fun searchAll(query: String, preferredPlatform: String = "tx"): List<Track> {
+    suspend fun searchAll(query: String, platformCode: String? = null): List<Track> {
+        val normalizedPlatform = platformCode?.let { PlatformCode.normalize(it) ?: it.lowercase() }
         val results = mutableListOf<Track>()
         val seen = mutableSetOf<String>()
-        val catalogPlugins = _plugins.value.filter { it.isEnabled && it.protocol == PluginProtocolKind.MUSICFREE }
+        val catalogPlugins = _plugins.value.filter {
+            it.isEnabled && (it.protocol == PluginProtocolKind.MUSICFREE || it.protocol == PluginProtocolKind.CR3)
+        }
         for (plugin in catalogPlugins) {
             val rt = runtimes[plugin.id] ?: continue
             val list = try {
-                rt.searchMusicFree(query, page = 1)
+                when (plugin.protocol) {
+                    PluginProtocolKind.MUSICFREE -> {
+                        if (normalizedPlatform != null &&
+                            plugin.supportedPlatforms.isNotEmpty() &&
+                            plugin.supportedPlatforms.none { PlatformCode.normalize(it) == normalizedPlatform }
+                        ) {
+                            emptyList()
+                        } else {
+                            rt.searchMusicFree(query, page = 1)
+                        }
+                    }
+                    PluginProtocolKind.CR3 -> rt.searchCr3(query, platformCode = normalizedPlatform)
+                    else -> emptyList()
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Throwable) {
@@ -294,19 +310,26 @@ class PluginRepository(
         }
     }
 
-    suspend fun resolveMedia(track: Track, quality: AudioQuality): ResolvedMediaSource? {
+    suspend fun resolveMedia(
+        track: Track,
+        quality: AudioQuality,
+        excludeResolverIds: Set<String> = emptySet()
+    ): ResolvedMediaSource? {
         val platform = PlatformCode.normalize(track.platformCode) ?: "tx"
-        // 1. Try external LX & QT direct resolvers first (matching iOS PlaybackResolver priority)
-        val resolvers = _plugins.value.filter {
-            it.isEnabled && (it.protocol == PluginProtocolKind.LX || it.protocol == PluginProtocolKind.QT)
+        // 1. Prioritize LX & QT direct resolvers over CR3 / MusicFree (matching iOS PlaybackResolver priority)
+        val primaryResolvers = _plugins.value.filter {
+            it.isEnabled &&
+                it.id !in excludeResolverIds &&
+                (it.protocol == PluginProtocolKind.LX || it.protocol == PluginProtocolKind.QT) &&
+                (it.supportedPlatforms.isEmpty() || it.supportedPlatforms.any { p -> PlatformCode.normalize(p) == platform })
         }
-        for (plugin in resolvers) {
+        for (plugin in primaryResolvers) {
             val rt = runtimes[plugin.id] ?: continue
             val resolved = try {
                 when (plugin.protocol) {
                     PluginProtocolKind.LX -> rt.resolveLxMedia(track, platform, quality)
                     PluginProtocolKind.QT -> rt.resolveQtMedia(track, platform, quality)
-                    PluginProtocolKind.MUSICFREE -> null
+                    else -> null
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -315,9 +338,29 @@ class PluginRepository(
             }
             if (resolved != null) return resolved
         }
-        // 2. Fallback to origin MusicFree plugin
+
+        // 2. Fallback to CR3 resolvers
+        val cr3Resolvers = _plugins.value.filter {
+            it.isEnabled &&
+                it.id !in excludeResolverIds &&
+                it.protocol == PluginProtocolKind.CR3 &&
+                (it.supportedPlatforms.isEmpty() || it.supportedPlatforms.any { p -> PlatformCode.normalize(p) == platform })
+        }
+        for (plugin in cr3Resolvers) {
+            val rt = runtimes[plugin.id] ?: continue
+            val resolved = try {
+                rt.resolveCr3Media(track, platform, quality)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
+            if (resolved != null) return resolved
+        }
+
+        // 3. Fallback to origin MusicFree plugin
         val originRt = runtimes[track.sourceId]
-        if (originRt != null && originRt.protocol == PluginProtocolKind.MUSICFREE) {
+        if (originRt != null && originRt.protocol == PluginProtocolKind.MUSICFREE && originRt.pluginId !in excludeResolverIds) {
             val resolved = try {
                 originRt.resolveMusicFreeMedia(track, quality)
             } catch (c: CancellationException) {
@@ -334,10 +377,15 @@ class PluginRepository(
         var bestDoc: LyricDocument? = null
         var bestScore = 0
 
-        val originRt = runtimes[track.sourceId]
-        if (originRt != null && originRt.protocol == PluginProtocolKind.MUSICFREE) {
+        val originPluginId = track.sourceId.substringBefore("::")
+        val originRt = runtimes[track.sourceId] ?: runtimes[originPluginId]
+        if (originRt != null) {
             val originDoc = try {
-                originRt.fetchMusicFreeLyric(track)
+                when (originRt.protocol) {
+                    PluginProtocolKind.MUSICFREE -> originRt.fetchMusicFreeLyric(track)
+                    PluginProtocolKind.CR3 -> originRt.fetchCr3Lyric(track)
+                    else -> null
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Throwable) {
@@ -391,6 +439,7 @@ class PluginRepository(
             val rt = runtimes[cand.sourceId] ?: continue
             val doc = try {
                 rt.fetchMusicFreeLyric(cand)
+
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Throwable) {
@@ -402,6 +451,26 @@ class PluginRepository(
                 bestScore = score
             }
             if (bestScore >= 115) break
+        }
+
+        // Fallback to any enabled CR3 plugin that can fetch lyrics for this platform
+        if (bestScore < 115) {
+            for (plugin in _plugins.value.filter { it.isEnabled && it.protocol == PluginProtocolKind.CR3 }) {
+                val rt = runtimes[plugin.id] ?: continue
+                val doc = try {
+                    rt.fetchCr3Lyric(track)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    null
+                }
+                val score = com.hjz101.music.lyrics.LyricMatcher.scoreLyricDocument(doc)
+                if (doc != null && score > bestScore) {
+                    bestDoc = doc
+                    bestScore = score
+                }
+                if (bestScore >= 115) break
+            }
         }
 
         return bestDoc
@@ -452,7 +521,8 @@ class PluginRepository(
                 coreShims = readAsset("core-shims.js"),
                 bootstrapMusicFree = readAsset("bootstrap-musicfree.js"),
                 bootstrapLx = readAsset("bootstrap-lx.js"),
-                bootstrapQt = readAsset("bootstrap-qt.js")
+                bootstrapQt = readAsset("bootstrap-qt.js"),
+                bootstrapCr3 = readAsset("bootstrap-cr3.js")
             )
         }
     }

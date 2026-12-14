@@ -35,7 +35,8 @@ enum class PlayMode {
 enum class PluginProtocolKind {
     MUSICFREE,
     LX,
-    QT
+    QT,
+    CR3
 }
 
 object PlatformCode {

@@ -22,16 +22,28 @@ object PluginFormatDetector {
             return PluginDetectionResult.Unsupported("插件脚本内容为空")
         }
 
-        // Reject proprietary CR3 encrypted plugins cleanly (matching iOS MusicCore)
-        if (trimmed.contains("cr3_source") || trimmed.contains("CR3_ENCRYPTED") || trimmed.startsWith("CR3:")) {
-            return PluginDetectionResult.Unsupported("暂不支持加密的 CR3 专有格式音源")
+        // Reject proprietary encrypted blobs cleanly
+        if (trimmed.contains("CR3_ENCRYPTED") || trimmed.startsWith("CR3:")) {
+            return PluginDetectionResult.Unsupported("暂不支持加密的 CR3 专有二进制格式音源")
         }
 
         val headerName = nameHeaderRegex.find(trimmed)?.groupValues?.get(1)?.trim()
         val headerVersion = versionHeaderRegex.find(trimmed)?.groupValues?.get(1)?.trim()
 
+        // CeruMusic v2/v3 (CR3 / ceru-js@1) protocol
+        if (trimmed.contains("ceru-js@1")
+            || (trimmed.contains("exports.manifest") && trimmed.contains("manifestVersion"))
+            || trimmed.contains("__ceruRequire")
+        ) {
+            return PluginDetectionResult.Supported(PluginProtocolKind.CR3, headerName, headerVersion)
+        }
+
         // LX Music protocol
-        if (trimmed.contains("globalThis.lx") || Regex("""\blx\.(on|send|EVENT_NAMES)\b""").containsMatchIn(trimmed)) {
+        if (trimmed.contains("globalThis.lx")
+            || trimmed.contains("globalThis['lx']")
+            || trimmed.contains("globalThis[\"lx\"]")
+            || Regex("""\blx\.(on|send|EVENT_NAMES)\b""").containsMatchIn(trimmed)
+        ) {
             return PluginDetectionResult.Supported(PluginProtocolKind.LX, headerName, headerVersion)
         }
 
@@ -53,6 +65,6 @@ object PluginFormatDetector {
             return PluginDetectionResult.Supported(PluginProtocolKind.MUSICFREE, headerName, headerVersion)
         }
 
-        return PluginDetectionResult.Unsupported("未识别的音源插件协议（仅支持 MusicFree / LX / QT）")
+        return PluginDetectionResult.Unsupported("未识别的音源插件协议（仅支持 MusicFree / LX / QT / CR3）")
     }
 }

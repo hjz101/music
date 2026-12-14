@@ -8,9 +8,11 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -19,6 +21,8 @@ import com.hjz101.music.model.EqPreset
 import com.hjz101.music.model.LyricDocument
 import com.hjz101.music.model.PlayMode
 import com.hjz101.music.model.Track
+import com.hjz101.music.offline.OfflineDownloadManager
+import com.hjz101.music.offline.StreamCacheManager
 import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.storage.LibraryStore
 import com.hjz101.music.storage.PluginRepository
@@ -39,6 +43,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import com.hjz101.music.model.ResolvedMediaSource
+import java.util.concurrent.TimeUnit
+import okhttp3.Request
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
@@ -66,7 +74,10 @@ class MusicPlayerController(
     context: Context,
     private val repository: PluginRepository,
     private val libraryStore: LibraryStore? = null,
-    private val remoteHeaderResolver: (String) -> Map<String, String> = { emptyMap() }
+    private val streamCacheManager: StreamCacheManager? = null,
+    private val offlineDownloadManager: OfflineDownloadManager? = null,
+    private val remoteHeaderResolver: (String) -> Map<String, String> = { emptyMap() },
+    private val lyricFetcher: suspend (Track) -> LyricDocument? = { repository.fetchLyrics(it) }
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -83,14 +94,12 @@ class MusicPlayerController(
                 val nextUrl = if (!loc.isNullOrBlank()) req.url.resolve(loc) else null
                 if (nextUrl != null && (nextUrl.scheme == "http" || nextUrl.scheme == "https")) {
                     resp.close()
-                    if (req.url.scheme == "https" && nextUrl.scheme == "http") {
-                        throw IOException("Blocked unsafe HTTPS -> HTTP stream redirect")
-                    }
                     val sameOrigin = req.url.scheme == nextUrl.scheme &&
                         req.url.host == nextUrl.host &&
                         req.url.port == nextUrl.port
+                    val schemeDowngrade = req.url.scheme == "https" && nextUrl.scheme == "http"
                     val builder = req.newBuilder().url(nextUrl)
-                    if (!sameOrigin) {
+                    if (!sameOrigin || schemeDowngrade) {
                         for (name in req.headers.names()) {
                             if (name.lowercase() in sensitive) builder.removeHeader(name)
                         }
@@ -112,7 +121,11 @@ class MusicPlayerController(
         .addInterceptor(safeRedirectInterceptor)
         .build()
 
+    private val defaultStreamUserAgent =
+        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
     private val httpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
+        .setUserAgent(defaultStreamUserAgent)
     private val dataSourceFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
@@ -132,6 +145,10 @@ class MusicPlayerController(
 
     private var equalizer: Equalizer? = null
     private var loadJob: Job? = null
+    private var activeResolverId: String? = null
+    private var activeStreamCacheKey: String? = null
+    private var pendingCacheCandidate: Pair<Track, ResolvedMediaSource>? = null
+    private var activeFailedResolvers: Set<String> = emptySet()
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
 
@@ -147,17 +164,47 @@ class MusicPlayerController(
                     val dur = exoPlayer.duration.takeIf { it > 0 } ?: 0L
                     _state.update { it.copy(durationMs = dur, isLoading = false) }
                     ensureEqualizerAttached()
+                    // Only cache to disk after ExoPlayer confirms the stream is genuinely playable
+                    val candidate = pendingCacheCandidate
+                    if (candidate != null) {
+                        pendingCacheCandidate = null
+                        val (cachedTrack, cachedSource) = candidate
+                        streamCacheManager?.let { cache ->
+                            cache.activeKey = cache.cacheKey(cachedTrack, cachedSource.quality)
+                            scope.launch {
+                                runCatching { cache.cacheRemoteInBackground(cachedTrack, cachedSource, okHttpClient) }
+                            }
+                        }
+                    }
                 } else if (playbackState == Player.STATE_ENDED) {
                     advance(manual = false)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                pendingCacheCandidate = null
+                val idx = _state.value.currentIndex
+                val badCacheKey = activeStreamCacheKey
+                if (badCacheKey != null && idx >= 0) {
+                    // Self-heal corrupted stream cache file and fall back to fresh online resolution
+                    activeStreamCacheKey = null
+                    streamCacheManager?.removeEntry(badCacheKey)
+                    loadAndPlay(idx, failedResolvers = activeFailedResolvers, skipStreamCache = true)
+                    return
+                }
+                val failedId = activeResolverId
+                if (failedId != null && idx >= 0 && activeFailedResolvers.size < MAX_RESOLVER_FAILOVER_ATTEMPTS) {
+                    val nextFailed = activeFailedResolvers + failedId
+                    activeResolverId = null
+                    loadAndPlay(idx, failedResolvers = nextFailed, skipStreamCache = true)
+                    return
+                }
+                val detail = formatPlaybackError(error)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         isLoading = false,
-                        errorMessage = LogRedactor.redact(error.localizedMessage ?: "播放失败")
+                        errorMessage = LogRedactor.redact(detail)
                     )
                 }
             }
@@ -224,6 +271,11 @@ class MusicPlayerController(
     fun togglePlayPause() {
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
+        } else if (exoPlayer.playerError != null || exoPlayer.playbackState == Player.STATE_IDLE) {
+            val idx = _state.value.currentIndex
+            if (idx >= 0) {
+                loadAndPlay(idx)
+            }
         } else if (exoPlayer.mediaItemCount > 0) {
             ensureMediaServiceStarted()
             exoPlayer.play()
@@ -374,10 +426,18 @@ class MusicPlayerController(
         loadAndPlay(nextIdx)
     }
 
-    private fun loadAndPlay(index: Int) {
+    private fun loadAndPlay(
+        index: Int,
+        failedResolvers: Set<String> = emptySet(),
+        skipStreamCache: Boolean = false
+    ) {
         val curQueue = _state.value.queue
         val track = curQueue.getOrNull(index) ?: return
         val gen = loadGeneration.incrementAndGet()
+        activeResolverId = null
+        activeStreamCacheKey = null
+        pendingCacheCandidate = null
+        activeFailedResolvers = failedResolvers
         loadJob?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
@@ -393,47 +453,86 @@ class MusicPlayerController(
         }
 
         loadJob = scope.launch {
-            // 1. Direct local MediaStore track or offline cached file
-            val localFile = libraryStore?.localCachedFile(track.stableKey)
+            // 1. Direct local MediaStore track, permanent offline download, library cache, or LRU stream cache
+            val offlineFile = offlineDownloadManager?.completedFile(track.stableKey)
+            val localFile = offlineFile ?: libraryStore?.localCachedFile(track.stableKey)
+            val streamHit = if (!skipStreamCache && failedResolvers.isEmpty() && localFile == null &&
+                track.sourceId != "local" && track.sourceId != "remote"
+            ) {
+                streamCacheManager?.completeCachedFile(track, _state.value.preferredQuality)
+            } else {
+                null
+            }
             val directUri: Uri? = when {
                 track.sourceId == "local" -> Uri.parse(track.id)
                 track.sourceId == "remote" -> Uri.parse(track.id)
                 localFile != null -> Uri.fromFile(localFile)
+                streamHit != null -> Uri.fromFile(streamHit.first)
                 else -> null
             }
 
             val resolvedQuality: AudioQuality
             val targetUri: Uri
+            var explicitMimeType: String? = null
             if (directUri != null) {
                 val hdrs = if (track.sourceId == "remote") remoteHeaderResolver(track.id) else emptyMap()
-                httpDataSourceFactory.setDefaultRequestProperties(hdrs)
+                applyStreamHeaders(hdrs)
                 targetUri = directUri
-                resolvedQuality = AudioQuality.FLAC
+                resolvedQuality = streamHit?.second ?: AudioQuality.FLAC
+                val hitKey = streamHit?.let { streamCacheManager?.cacheKey(track, it.second) }
+                activeStreamCacheKey = hitKey
+                streamCacheManager?.activeKey = hitKey
             } else {
-                val resolved = try {
-                    repository.resolveMedia(track, _state.value.preferredQuality)
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (err: Throwable) {
-                    if (loadGeneration.get() == gen) {
-                        _state.update {
-                            it.copy(
-                                isLoading = false,
-                                errorMessage = LogRedactor.redact(err.message ?: "解析失败")
-                            )
-                        }
+                val tried = failedResolvers.toMutableSet()
+                var chosen: ResolvedMediaSource? = null
+                var chosenKind = AudioStreamKind.PROGRESSIVE
+                var lastProbeFailure: String? = null
+                var attempts = 0
+                while (attempts < MAX_RESOLVER_FAILOVER_ATTEMPTS && chosen == null) {
+                    attempts++
+                    ensureActive()
+                    if (loadGeneration.get() != gen) return@launch
+                    val candidate = try {
+                        repository.resolveMedia(track, _state.value.preferredQuality, excludeResolverIds = tried)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        null
+                    } ?: break
+
+                    val probe = probePlayableAudio(candidate)
+                    if (probe.kind != AudioStreamKind.INVALID) {
+                        chosen = candidate
+                        chosenKind = probe.kind
+                    } else {
+                        lastProbeFailure = probe.errorReason
+                        tried.add(candidate.resolverId)
                     }
-                    return@launch
                 }
                 ensureActive()
                 if (loadGeneration.get() != gen) return@launch
+                val resolved = chosen
                 if (resolved == null) {
-                    _state.update { it.copy(isLoading = false, errorMessage = "无法解析该歌曲的播放链接，请确认已导入 LX/QT 或对应音源插件") }
+                    val msg = if (lastProbeFailure != null) {
+                        "已尝试 ${tried.size} 个音源均无法播放（$lastProbeFailure）"
+                    } else {
+                        "无法解析该歌曲的播放链接，请确认已导入可用 LX / QT / CR3 音源插件"
+                    }
+                    _state.update { it.copy(isLoading = false, errorMessage = LogRedactor.redact(msg)) }
                     return@launch
                 }
-                httpDataSourceFactory.setDefaultRequestProperties(resolved.headers)
+                activeResolverId = resolved.resolverId
+                activeFailedResolvers = tried
+                if (chosenKind == AudioStreamKind.HLS) {
+                    explicitMimeType = MimeTypes.APPLICATION_M3U8
+                }
+                applyStreamHeaders(resolved.headers)
                 targetUri = Uri.parse(resolved.url)
                 resolvedQuality = resolved.quality
+                // Defer disk caching until ExoPlayer reaches STATE_READY
+                if (chosenKind == AudioStreamKind.PROGRESSIVE) {
+                    pendingCacheCandidate = track to resolved
+                }
             }
 
             val metadata = MediaMetadata.Builder()
@@ -446,6 +545,7 @@ class MusicPlayerController(
                 .setUri(targetUri)
                 .setMediaId(track.stableKey)
                 .setMediaMetadata(metadata)
+                .apply { explicitMimeType?.let { setMimeType(it) } }
                 .build()
 
             ensureMediaServiceStarted()
@@ -465,10 +565,87 @@ class MusicPlayerController(
                 runCatching { libraryStore?.recordPlay(track) }
             }
 
-            val lyricDoc = runCatching { repository.fetchLyrics(track) }.getOrNull()
+            val lyricDoc = runCatching { lyricFetcher(track) }.getOrNull()
             ensureActive()
             if (loadGeneration.get() == gen && _state.value.currentTrack?.stableKey == track.stableKey) {
                 _state.update { it.copy(lyrics = lyricDoc) }
+            }
+        }
+    }
+
+    private data class AudioProbeResult(
+        val kind: AudioStreamKind,
+        val errorReason: String? = null
+    )
+
+    private suspend fun probePlayableAudio(source: ResolvedMediaSource): AudioProbeResult = withContext(Dispatchers.IO) {
+        val probeClient = okHttpClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        val reqBuilder = Request.Builder()
+            .url(source.url)
+            .header("User-Agent", defaultStreamUserAgent)
+            .header("Range", "bytes=0-127")
+        for ((k, v) in source.headers) {
+            if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
+        }
+        try {
+            probeClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code !in 200..299) {
+                    return@withContext AudioProbeResult(AudioStreamKind.INVALID, "HTTP ${resp.code}")
+                }
+                val ct = resp.header("Content-Type")?.lowercase().orEmpty()
+                val bytes = resp.body?.byteStream()?.let { stream ->
+                    val buf = ByteArray(128)
+                    var total = 0
+                    while (total < buf.size) {
+                        val n = stream.read(buf, total, buf.size - total)
+                        if (n <= 0) break
+                        total += n
+                    }
+                    if (total > 0) buf.copyOf(total) else ByteArray(0)
+                } ?: ByteArray(0)
+                if (bytes.isEmpty()) {
+                    return@withContext AudioProbeResult(AudioStreamKind.INVALID, "音频流为空")
+                }
+                val sniffed = AudioStreamSniffer.sniff(bytes)
+                if (sniffed != AudioStreamKind.INVALID) {
+                    return@withContext AudioProbeResult(sniffed)
+                }
+                if (ct.startsWith("text/html") || ct.startsWith("application/json") || ct.startsWith("text/plain")) {
+                    return@withContext AudioProbeResult(AudioStreamKind.INVALID, "返回非音频内容($ct)")
+                }
+                AudioProbeResult(AudioStreamKind.INVALID, "非标准音频流或加密数据")
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (err: Throwable) {
+            AudioProbeResult(AudioStreamKind.INVALID, err.localizedMessage ?: "连接超时")
+        }
+    }
+
+    private fun applyStreamHeaders(headers: Map<String, String>) {
+        val merged = LinkedHashMap<String, String>()
+        merged["User-Agent"] = defaultStreamUserAgent
+        for ((k, v) in headers) {
+            if (k.isNotBlank() && v.isNotBlank()) {
+                merged[k] = v
+            }
+        }
+        httpDataSourceFactory.setDefaultRequestProperties(merged)
+    }
+
+    private fun formatPlaybackError(error: PlaybackException): String {
+        val cause = error.cause
+        return when (cause) {
+            is HttpDataSource.InvalidResponseCodeException ->
+                "音频流拒绝访问（HTTP ${cause.responseCode}），建议换源或降低音质重试"
+            is HttpDataSource.HttpDataSourceException ->
+                "音频流网络加载失败：${cause.cause?.localizedMessage ?: cause.localizedMessage ?: "连接中断"}"
+            else -> {
+                val rootMsg = cause?.localizedMessage?.takeIf { it.isNotBlank() }
+                if (rootMsg != null) "播放失败：$rootMsg" else (error.localizedMessage ?: "播放失败")
             }
         }
     }
@@ -488,5 +665,9 @@ class MusicPlayerController(
         equalizer = null
         scope.cancel()
         exoPlayer.release()
+    }
+
+    companion object {
+        private const val MAX_RESOLVER_FAILOVER_ATTEMPTS = 12
     }
 }
