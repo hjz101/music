@@ -1,14 +1,17 @@
 import MusicCore
 import SwiftUI
+import UIKit
 
 struct LibraryView: View {
     @Environment(AppEnvironment.self) private var env
+    @AppStorage("com.hjz101.music.libraryCrateMode") private var useCrateMode = true
     @State private var showCreatePlaylist = false
     @State private var showImportPlaylist = false
     @State private var showAddRemoteSource = false
     @State private var showPlaylistSetOps = false
     @State private var newPlaylistName = ""
     @State private var importNotice: String?
+    @State private var crateDestination: VinylCrateItem.Destination?
 
     private var downloadedTracks: [Track] {
         env.downloadManager.downloadedRecords.compactMap { $0.decodedTrack() }
@@ -17,6 +20,84 @@ struct LibraryView: View {
     private var totalLocalTrackCount: Int {
         let folderCount = env.localLibraryManager.folderTracksById.values.reduce(0) { $0 + $1.count }
         return env.localLibraryManager.singleTracks.count + folderCount
+    }
+
+    private var vinylCrateItems: [VinylCrateItem] {
+        var list: [VinylCrateItem] = [
+            VinylCrateItem(
+                id: "crate::favorites",
+                title: "我喜欢",
+                subtitle: "\(env.libraryStore.favorites.count) 首红心收藏",
+                trackCount: env.libraryStore.favorites.count,
+                artworkURL: env.libraryStore.favorites.first?.artworkURL,
+                seed: "favorites-crate",
+                icon: "heart.fill",
+                accentColor: AppTheme.accentRose,
+                tracks: env.libraryStore.favorites,
+                destination: .favorites
+            ),
+            VinylCrateItem(
+                id: "crate::downloads",
+                title: "离线歌曲",
+                subtitle: "\(downloadedTracks.count) 首已缓存",
+                trackCount: downloadedTracks.count,
+                artworkURL: downloadedTracks.first?.artworkURL,
+                seed: "downloads-crate",
+                icon: "arrow.down.to.line",
+                accentColor: AppTheme.accentSecondary,
+                tracks: downloadedTracks,
+                destination: .downloads
+            ),
+            VinylCrateItem(
+                id: "crate::local",
+                title: "本地音乐",
+                subtitle: "\(totalLocalTrackCount) 首 · \(env.localLibraryManager.folders.count) 目录",
+                trackCount: totalLocalTrackCount,
+                artworkURL: env.localLibraryManager.allTracks.first?.artworkURL,
+                seed: "local-crate",
+                icon: "music.note",
+                accentColor: AppTheme.accentLavender,
+                tracks: env.localLibraryManager.allTracks,
+                destination: .local
+            )
+        ]
+
+        if !env.libraryStore.playHistory.isEmpty {
+            list.append(
+                VinylCrateItem(
+                    id: "crate::history",
+                    title: "听歌日记",
+                    subtitle: "最近播放 \(env.libraryStore.playHistory.count) 首",
+                    trackCount: env.libraryStore.playHistory.count,
+                    artworkURL: env.libraryStore.playHistory.first?.artworkURL,
+                    seed: "history-crate",
+                    icon: "film",
+                    accentColor: AppTheme.accentMint,
+                    tracks: env.libraryStore.playHistory,
+                    destination: .history
+                )
+            )
+        }
+
+        for playlist in env.libraryStore.playlists {
+            let tracks = playlist.decodedTracks()
+            let customCover = env.playlistCoverStore.coverURL(for: playlist.playlistId)
+            list.append(
+                VinylCrateItem(
+                    id: "crate::pl::\(playlist.playlistId)",
+                    title: playlist.name,
+                    subtitle: "自建歌单 · \(tracks.count) 首",
+                    trackCount: tracks.count,
+                    artworkURL: customCover ?? tracks.first?.artworkURL,
+                    seed: playlist.name,
+                    icon: "music.note.list",
+                    accentColor: AppTheme.accentPrimary,
+                    tracks: tracks,
+                    destination: .playlist(playlist.playlistId)
+                )
+            )
+        }
+        return list
     }
 
     private var quickListenTracks: [Track] {
@@ -42,63 +123,89 @@ struct LibraryView: View {
                     artworkOpacity: 0.16
                 )
 
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 24) {
-                        if let importNotice {
-                            HStack(spacing: 10) {
-                                Image(systemName: "info.circle.fill")
-                                    .foregroundStyle(AppTheme.accentPrimary)
-                                Text(importNotice)
-                                    .font(.footnote)
-                                    .foregroundStyle(AppTheme.textPrimary)
-                                Spacer()
-                                Button {
-                                    self.importNotice = nil
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(AppTheme.textSecondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(14)
-                            .glassCard(cornerRadius: 18)
+                if useCrateMode {
+                    VinylCrateStackView(
+                        items: vinylCrateItems,
+                        onPlay: { item in
+                            guard !item.tracks.isEmpty else { return }
+                            env.playerService.play(tracks: item.tracks, startIndex: 0)
+                        },
+                        onOpen: { item in
+                            crateDestination = item.destination
                         }
-
-                        bentoGridSection
-
-                        libraryToolsStripSection
-
-                        if !env.downloadManager.activeTasks.isEmpty {
-                            activeDownloadsSection
-                        }
-
-                        playlistsCarouselSection
-
-                        SmartPlaylistsSection()
-
-                        if !env.libraryStore.playHistory.isEmpty {
-                            HStack(spacing: 12) {
-                                recentHistoryEntryCard
-                                listeningStatsEntryCard
-                            }
-                        }
-
-                        if !env.remoteLibraryManager.sources.isEmpty {
-                            remoteLibrariesSection
-                        }
-
-                        quickListenSection
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 8)
+                    )
                     .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 24) {
+                            if let importNotice {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "info.circle.fill")
+                                        .foregroundStyle(AppTheme.accentPrimary)
+                                    Text(importNotice)
+                                        .font(.footnote)
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Spacer()
+                                    Button {
+                                        self.importNotice = nil
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(14)
+                                .glassCard(cornerRadius: 18)
+                            }
+
+                            bentoGridSection
+
+                            libraryToolsStripSection
+
+                            if !env.downloadManager.activeTasks.isEmpty {
+                                activeDownloadsSection
+                            }
+
+                            playlistsCarouselSection
+
+                            SmartPlaylistsSection()
+
+                            if !env.libraryStore.playHistory.isEmpty {
+                                HStack(spacing: 12) {
+                                    recentHistoryEntryCard
+                                    listeningStatsEntryCard
+                                }
+                            }
+
+                            if !env.remoteLibraryManager.sources.isEmpty {
+                                remoteLibrariesSection
+                            }
+
+                            quickListenSection
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.top, 8)
+                        .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+                    }
                 }
             }
             .navigationTitle("曲库")
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            useCrateMode.toggle()
+                        }
+                    } label: {
+                        Image(systemName: useCrateMode ? "square.grid.2x2" : "opticaldisc")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                    }
+                    .accessibilityLabel(useCrateMode ? "切换到经典曲库" : "切换到黑胶唱片箱")
+
                     Menu {
                         Button {
                             newPlaylistName = ""
@@ -130,6 +237,20 @@ struct LibraryView: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(AppTheme.textPrimary)
                     }
+                }
+            }
+            .navigationDestination(item: $crateDestination) { dest in
+                switch dest {
+                case .favorites:
+                    CollectionTracksView(title: "我喜欢", kind: .favorites)
+                case .downloads:
+                    CollectionTracksView(title: "离线歌曲", kind: .downloads)
+                case .local:
+                    LocalLibraryView()
+                case .history:
+                    CollectionTracksView(title: "最近播放", kind: .history)
+                case .playlist(let playlistId):
+                    PlaylistDetailView(playlistId: playlistId)
                 }
             }
             .alert("新建歌单", isPresented: $showCreatePlaylist) {
@@ -927,6 +1048,7 @@ private struct CollectionTracksView: View {
     let title: String
     let kind: CollectionKind
 
+    @AppStorage("com.hjz101.music.historyFilmstripMode") private var useFilmstrip = true
     @State private var sortOption: TrackSortOption = .defaultOrder
     @State private var filterQuery = ""
     @State private var isSelecting = false
@@ -958,164 +1080,181 @@ private struct CollectionTracksView: View {
         ZStack {
             PastelMeshBackground(artworkURL: currentTracks.first?.artworkURL, artworkOpacity: 0.22)
 
-            List {
-                if !displayedTracks.isEmpty && !isSelecting {
-                    Section {
-                        Button {
-                            env.playerService.play(tracks: displayedTracks, startIndex: 0)
-                        } label: {
-                            HStack {
-                                Image(systemName: "play.fill")
-                                Text("播放全部（\(displayedTracks.count) 首）")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .foregroundStyle(AppTheme.accentInkForeground)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(AppTheme.accentInk, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    }
+            if kind == .history && useFilmstrip && !isSelecting && !displayedTracks.isEmpty {
+                SoundFilmstripTimelineView(tracks: displayedTracks) { idx in
+                    env.playerService.play(tracks: displayedTracks, startIndex: idx)
                 }
-
-                if isSelecting && !displayedTracks.isEmpty {
-                    Section {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 12) {
-                                Button(allVisibleSelected ? "取消全选" : "全选") {
-                                    if allVisibleSelected {
-                                        selectedKeys.subtract(visibleKeys)
-                                    } else {
-                                        selectedKeys.formUnion(visibleKeys)
-                                    }
+            } else {
+                List {
+                    if !displayedTracks.isEmpty && !isSelecting {
+                        Section {
+                            Button {
+                                env.playerService.play(tracks: displayedTracks, startIndex: 0)
+                            } label: {
+                                HStack {
+                                    Image(systemName: "play.fill")
+                                    Text("播放全部（\(displayedTracks.count) 首）")
+                                        .font(.subheadline.weight(.semibold))
                                 }
-                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentInkForeground)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(AppTheme.accentInk, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        }
+                    }
 
-                                Button("下一首") {
-                                    env.playerService.enqueueNext(selectedTracks)
-                                    isSelecting = false
-                                    selectedKeys.removeAll()
-                                }
-                                .font(.caption.weight(.semibold))
-                                .disabled(selectedTracks.isEmpty)
-
-                                Button("加入歌单") {
-                                    showBatchPlaylistSheet = true
-                                }
-                                .font(.caption.weight(.semibold))
-                                .disabled(selectedTracks.isEmpty)
-
-                                if kind != .downloads {
-                                    Button("下载") {
-                                        for track in selectedTracks where track.sourceKind != .local {
-                                            env.downloadManager.enqueue(
-                                                track: track,
-                                                preferredQuality: env.playerService.preferredQuality
-                                            )
+                    if isSelecting && !displayedTracks.isEmpty {
+                        Section {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 12) {
+                                    Button(allVisibleSelected ? "取消全选" : "全选") {
+                                        if allVisibleSelected {
+                                            selectedKeys.subtract(visibleKeys)
+                                        } else {
+                                            selectedKeys.formUnion(visibleKeys)
                                         }
+                                    }
+                                    .font(.caption.weight(.semibold))
+
+                                    Button("下一首") {
+                                        env.playerService.enqueueNext(selectedTracks)
                                         isSelecting = false
                                         selectedKeys.removeAll()
                                     }
                                     .font(.caption.weight(.semibold))
-                                    .disabled(selectedTracks.allSatisfy { $0.sourceKind == .local })
-                                }
+                                    .disabled(selectedTracks.isEmpty)
 
-                                Button(swipeActionTitle, role: .destructive) {
-                                    for track in selectedTracks {
+                                    Button("加入歌单") {
+                                        showBatchPlaylistSheet = true
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .disabled(selectedTracks.isEmpty)
+
+                                    if kind != .downloads {
+                                        Button("下载") {
+                                            for track in selectedTracks where track.sourceKind != .local {
+                                                env.downloadManager.enqueue(
+                                                    track: track,
+                                                    preferredQuality: env.playerService.preferredQuality
+                                                )
+                                            }
+                                            isSelecting = false
+                                            selectedKeys.removeAll()
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .disabled(selectedTracks.allSatisfy { $0.sourceKind == .local })
+                                    }
+
+                                    Button(swipeActionTitle, role: .destructive) {
+                                        for track in selectedTracks {
+                                            removeSingle(track)
+                                        }
+                                        selectedKeys.subtract(Set(selectedTracks.map(trackKey)))
+                                        isSelecting = false
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .disabled(selectedTracks.isEmpty)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .listRowBackground(AppTheme.surfaceRowActive)
+                        }
+                    }
+
+                    if displayedTracks.isEmpty {
+                        ContentUnavailableView(
+                            currentTracks.isEmpty ? emptyTitle : "无匹配歌曲",
+                            systemImage: emptyIcon,
+                            description: Text(currentTracks.isEmpty ? emptyDescription : "请尝试调整筛选关键词")
+                        )
+                        .listRowBackground(Color.clear)
+                    } else {
+                        Section {
+                            ForEach(Array(displayedTracks.enumerated()), id: \.offset) { idx, track in
+                                let key = trackKey(track)
+                                Button {
+                                    if isSelecting {
+                                        if selectedKeys.contains(key) {
+                                            selectedKeys.remove(key)
+                                        } else {
+                                            selectedKeys.insert(key)
+                                        }
+                                    } else {
+                                        env.playerService.play(tracks: displayedTracks, startIndex: idx)
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        if isSelecting {
+                                            Image(systemName: selectedKeys.contains(key) ? "checkmark.circle.fill" : "circle")
+                                                .foregroundStyle(selectedKeys.contains(key) ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                                        }
+                                        TrackRowContent(
+                                            track: track,
+                                            isPlaying: env.playerService.currentTrack?.id == track.id
+                                                && env.playerService.currentTrack?.sourceId == track.sourceId,
+                                            isDownloaded: env.downloadManager.isDownloaded(track)
+                                        )
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(AppTheme.surfaceRow)
+                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                    if !isSelecting {
+                                        Button {
+                                            env.playerService.enqueueNext(track)
+                                        } label: {
+                                            Label("下一首", systemImage: "text.insert")
+                                        }
+                                        .tint(AppTheme.accentPrimary)
+                                    }
+                                }
+                                .swipeActions {
+                                    Button(swipeActionTitle, role: .destructive) {
                                         removeSingle(track)
                                     }
-                                    selectedKeys.subtract(Set(selectedTracks.map(trackKey)))
-                                    isSelecting = false
                                 }
-                                .font(.caption.weight(.semibold))
-                                .disabled(selectedTracks.isEmpty)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .listRowBackground(AppTheme.surfaceRowActive)
-                    }
-                }
-
-                if displayedTracks.isEmpty {
-                    ContentUnavailableView(
-                        currentTracks.isEmpty ? emptyTitle : "无匹配歌曲",
-                        systemImage: emptyIcon,
-                        description: Text(currentTracks.isEmpty ? emptyDescription : "请尝试调整筛选关键词")
-                    )
-                    .listRowBackground(Color.clear)
-                } else {
-                    Section {
-                        ForEach(Array(displayedTracks.enumerated()), id: \.offset) { idx, track in
-                            let key = trackKey(track)
-                            Button {
-                                if isSelecting {
-                                    if selectedKeys.contains(key) {
-                                        selectedKeys.remove(key)
-                                    } else {
-                                        selectedKeys.insert(key)
-                                    }
-                                } else {
-                                    env.playerService.play(tracks: displayedTracks, startIndex: idx)
-                                }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    if isSelecting {
-                                        Image(systemName: selectedKeys.contains(key) ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(selectedKeys.contains(key) ? AppTheme.accentPrimary : AppTheme.textTertiary)
-                                    }
-                                    TrackRowContent(
-                                        track: track,
-                                        isPlaying: env.playerService.currentTrack?.id == track.id
-                                            && env.playerService.currentTrack?.sourceId == track.sourceId,
-                                        isDownloaded: env.downloadManager.isDownloaded(track)
-                                    )
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .listRowBackground(AppTheme.surfaceRow)
-                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                if !isSelecting {
+                                .contextMenu {
                                     Button {
                                         env.playerService.enqueueNext(track)
                                     } label: {
-                                        Label("下一首", systemImage: "text.insert")
+                                        Label("下一首播放", systemImage: "text.insert")
                                     }
-                                    .tint(AppTheme.accentPrimary)
-                                }
-                            }
-                            .swipeActions {
-                                Button(swipeActionTitle, role: .destructive) {
-                                    removeSingle(track)
-                                }
-                            }
-                            .contextMenu {
-                                Button {
-                                    env.playerService.enqueueNext(track)
-                                } label: {
-                                    Label("下一首播放", systemImage: "text.insert")
-                                }
-                                if kind != .downloads && track.sourceKind != .local {
-                                    Button {
-                                        env.downloadManager.enqueue(track: track, preferredQuality: env.playerService.preferredQuality)
-                                    } label: {
-                                        Label("离线下载", systemImage: "arrow.down.circle")
+                                    if kind != .downloads && track.sourceKind != .local {
+                                        Button {
+                                            env.downloadManager.enqueue(track: track, preferredQuality: env.playerService.preferredQuality)
+                                        } label: {
+                                            Label("离线下载", systemImage: "arrow.down.circle")
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                .scrollContentBackground(.hidden)
+                .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
             }
-            .scrollContentBackground(.hidden)
-            .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
-        .navigationTitle(title)
+        .navigationTitle(kind == .history && useFilmstrip ? "听歌日记" : title)
         .navigationBarTitleDisplayMode(.large)
         .searchable(text: $filterQuery, prompt: "筛选歌名、歌手或专辑")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if kind == .history && !currentTracks.isEmpty && !isSelecting {
+                    Button {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                            useFilmstrip.toggle()
+                        }
+                    } label: {
+                        Image(systemName: useFilmstrip ? "list.bullet" : "film")
+                    }
+                    .accessibilityLabel(useFilmstrip ? "切换列表视图" : "切换胶片时间轴")
+                }
+
                 Menu {
                     ForEach(TrackSortOption.allCases) { option in
                         Button {
@@ -1195,6 +1334,498 @@ private struct CollectionTracksView: View {
         case .favorites: return "取消收藏"
         case .downloads: return "删除离线"
         case .history: return "移除记录"
+        }
+    }
+}
+
+// MARK: - 1. 3D Vinyl Crate Digging Stack (黑胶唱片箱)
+
+private struct VinylCrateItem: Identifiable {
+    enum Destination: Hashable {
+        case favorites
+        case downloads
+        case local
+        case history
+        case playlist(String)
+    }
+
+    let id: String
+    let title: String
+    let subtitle: String
+    let trackCount: Int
+    let artworkURL: URL?
+    let seed: String
+    let icon: String
+    let accentColor: Color
+    let tracks: [Track]
+    let destination: Destination
+}
+
+private struct VinylCrateStackView: View {
+    let items: [VinylCrateItem]
+    let onPlay: (VinylCrateItem) -> Void
+    let onOpen: (VinylCrateItem) -> Void
+
+    @State private var activeIndex: Int = 0
+    @State private var dragOffsetY: CGFloat = 0
+
+    var body: some View {
+        let safeIndex = min(max(activeIndex, 0), max(items.count - 1, 0))
+        let dragProgress = dragOffsetY / 130.0
+        let virtualIndex = CGFloat(safeIndex) - dragProgress
+
+        return VStack(spacing: 14) {
+            Spacer(minLength: 4)
+
+            GeometryReader { geo in
+                let centerX = geo.size.width * 0.5
+                let centerY = geo.size.height * 0.52
+                let cardSize = min(geo.size.width - 118, 232.0)
+
+                ZStack {
+                    Color.clear.contentShape(Rectangle())
+
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        let delta = CGFloat(idx) - virtualIndex
+                        if abs(delta) <= 4.2 {
+                            let isFront = abs(delta) < 0.45
+                            let clampedDepth = abs(delta)
+                            let yOffset: CGFloat = delta < 0
+                                ? delta * 52.0 - 18.0
+                                : delta * 46.0 + 18.0
+                            let scale = max(0.72, 1.0 - clampedDepth * 0.085)
+                            let rotationX: Double = delta < 0 ? Double(-min(24, clampedDepth * 14)) : Double(min(18, clampedDepth * 10))
+                            let cardOpacity = max(0.28, 1.0 - clampedDepth * 0.22)
+                            let zOrder = 100.0 - Double(clampedDepth * 20.0)
+
+                            VinylCrateCardView(
+                                item: item,
+                                cardSize: cardSize,
+                                vinylReveal: max(0, 1.0 - clampedDepth * 1.4),
+                                isFront: isFront,
+                                onPlay: { onPlay(item) },
+                                onOpen: { onOpen(item) }
+                            )
+                            .scaleEffect(scale)
+                            .opacity(cardOpacity)
+                            .rotation3DEffect(
+                                .degrees(rotationX),
+                                axis: (x: 1, y: 0, z: 0),
+                                perspective: 0.45
+                            )
+                            .position(x: centerX - (isFront ? 18 : 0), y: centerY + yOffset)
+                            .zIndex(zOrder)
+                            .onTapGesture {
+                                if isFront {
+                                    onOpen(item)
+                                } else {
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                                        activeIndex = idx
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .gesture(
+                    DragGesture(minimumDistance: 8)
+                        .onChanged { value in
+                            dragOffsetY = value.translation.height
+                        }
+                        .onEnded { value in
+                            let predicted = value.predictedEndTranslation.height
+                            let stepShift: Int
+                            if predicted < -70 {
+                                stepShift = 1
+                            } else if predicted > 70 {
+                                stepShift = -1
+                            } else {
+                                stepShift = 0
+                            }
+                            let nextIndex = min(max(safeIndex + stepShift, 0), max(items.count - 1, 0))
+                            if nextIndex != safeIndex {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                                activeIndex = nextIndex
+                                dragOffsetY = 0
+                            }
+                        }
+                )
+            }
+
+            if items.indices.contains(safeIndex) {
+                let current = items[safeIndex]
+                HStack(spacing: 12) {
+                    Button {
+                        onOpen(current)
+                    } label: {
+                        Label("打开列表", systemImage: "list.bullet")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.surfacePill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                    }
+                    .buttonStyle(TactileScaleButtonStyle())
+
+                    if !current.tracks.isEmpty {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            onPlay(current)
+                        } label: {
+                            Label("立即播放", systemImage: "play.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentInkForeground)
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.accentInk, in: Capsule())
+                                .shadow(color: current.accentColor.opacity(0.28), radius: 12, y: 5)
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
+                    }
+                }
+
+                Text("\(safeIndex + 1) / \(items.count) · 上下滑动翻找唱片")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+        }
+        .onChange(of: items.count) { _, newCount in
+            if activeIndex >= newCount {
+                activeIndex = max(0, newCount - 1)
+            }
+        }
+    }
+}
+
+private struct VinylCrateCardView: View {
+    let item: VinylCrateItem
+    let cardSize: CGFloat
+    let vinylReveal: CGFloat
+    let isFront: Bool
+    let onPlay: () -> Void
+    let onOpen: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            // Glossy peeking vinyl disc sliding out on the right
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color(white: 0.16),
+                                Color(white: 0.06),
+                                Color(white: 0.14),
+                                Color(white: 0.04)
+                            ],
+                            center: .center,
+                            startRadius: 16,
+                            endRadius: cardSize * 0.48
+                        )
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                            .padding(18)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
+                            .padding(34)
+                    )
+
+                Circle()
+                    .fill(item.accentColor.opacity(0.88))
+                    .frame(width: cardSize * 0.34, height: cardSize * 0.34)
+                    .overlay(
+                        Circle()
+                            .fill(Color.black.opacity(0.72))
+                            .frame(width: 10, height: 10)
+                    )
+            }
+            .frame(width: cardSize * 0.92, height: cardSize * 0.92)
+            .offset(x: cardSize * (0.14 + 0.34 * vinylReveal))
+            .opacity(Double(0.25 + 0.75 * vinylReveal))
+            .shadow(color: Color.black.opacity(0.28), radius: 14, y: 6)
+
+            // Main record sleeve cover
+            ZStack(alignment: .bottomLeading) {
+                ArtworkView(
+                    url: item.artworkURL,
+                    seed: item.seed,
+                    cornerRadius: 20,
+                    icon: item.icon,
+                    iconSize: 42,
+                    ambientShadow: false
+                )
+                .frame(width: cardSize, height: cardSize)
+
+                LinearGradient(
+                    colors: [Color.clear, Color.black.opacity(0.18), Color.black.opacity(0.76)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: cardSize * 0.52)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .font(.headline)
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                        Text(item.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Color.white.opacity(0.82))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 6)
+
+                    if isFront && !item.tracks.isEmpty {
+                        Button(action: onPlay) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text("播放")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(14)
+            }
+            .frame(width: cardSize, height: cardSize)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.white.opacity(isFront ? 0.55 : 0.24), lineWidth: isFront ? 1.1 : 0.7)
+            )
+            .shadow(color: Color.black.opacity(isFront ? 0.24 : 0.14), radius: isFront ? 20 : 10, y: isFront ? 12 : 5)
+        }
+    }
+}
+
+// MARK: - 5. Sound Filmstrip Timeline (声音胶片时间轴)
+
+struct SoundFilmstripTimelineView: View {
+    @Environment(AppEnvironment.self) private var env
+    let tracks: [Track]
+    let onPlayTrack: (Int) -> Void
+
+    private struct FilmstripEntry: Identifiable {
+        let id: String
+        let index: Int
+        let track: Track
+        let timeLabel: String
+        let moodPeriodLabel: String
+        let playCount: Int
+    }
+
+    private var entries: [FilmstripEntry] {
+        let meta = env.libraryStore.fetchPlayHistoryMetadata()
+        let cal = Calendar.current
+        let timeFormatter = DateFormatter()
+        timeFormatter.dateFormat = "HH:mm"
+        let dateFormatter = DateFormatter()
+        dateFormatter.dateFormat = "MM/dd"
+
+        return tracks.enumerated().map { idx, track in
+            let key = "\(track.sourceId)::\(track.id)"
+            let date = meta.lastPlayedByKey[key]
+            let count = max(1, meta.playCountByKey[key] ?? 1)
+            let dayText: String
+            let detailText: String
+            if let date {
+                let hour = cal.component(.hour, from: date)
+                let period: String
+                switch hour {
+                case 0..<5: period = "深夜"
+                case 5..<9: period = "清晨"
+                case 9..<12: period = "上午"
+                case 12..<14: period = "午间"
+                case 14..<18: period = "午后"
+                case 18..<22: period = "傍晚"
+                default: period = "夜色"
+                }
+                if cal.isDateInToday(date) {
+                    dayText = "今天"
+                    detailText = "\(timeFormatter.string(from: date)) · \(period)"
+                } else if cal.isDateInYesterday(date) {
+                    dayText = "昨天"
+                    detailText = "\(timeFormatter.string(from: date)) · \(period)"
+                } else {
+                    dayText = dateFormatter.string(from: date)
+                    detailText = period
+                }
+            } else {
+                dayText = "#\(idx + 1)"
+                detailText = "近期聆听"
+            }
+
+            return FilmstripEntry(
+                id: "\(key)-\(idx)",
+                index: idx,
+                track: track,
+                timeLabel: dayText,
+                moodPeriodLabel: detailText,
+                playCount: count
+            )
+        }
+    }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            LazyVStack(spacing: 22) {
+                ForEach(entries) { entry in
+                    let isPlaying = env.playerService.currentTrack?.id == entry.track.id
+                        && env.playerService.currentTrack?.sourceId == entry.track.sourceId
+                    let tiltAngle: Double = entry.index.isMultiple(of: 2) ? -3.0 : 2.8
+
+                    HStack(alignment: .center, spacing: 14) {
+                        // Left frosted timestamp rail
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text(entry.timeLabel)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isPlaying ? AppTheme.accentPrimary : AppTheme.textPrimary)
+                            Text(entry.moodPeriodLabel)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                        .frame(width: 78, alignment: .trailing)
+
+                        // Timeline node & vertical stem
+                        ZStack {
+                            Rectangle()
+                                .fill(AppTheme.borderHairline.opacity(0.85))
+                                .frame(width: 1.5, height: 158)
+                            Circle()
+                                .fill(isPlaying ? AppTheme.accentPrimary : AppTheme.surfaceRowActive)
+                                .frame(width: isPlaying ? 12 : 9, height: isPlaying ? 12 : 9)
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        isPlaying ? Color.white : AppTheme.accentPrimary.opacity(0.5),
+                                        lineWidth: 1.5
+                                    )
+                                )
+                                .shadow(color: AppTheme.accentPrimary.opacity(isPlaying ? 0.5 : 0.15), radius: 6)
+                        }
+                        .frame(width: 16)
+
+                        // Tilted filmstrip artwork card with sprocket holes
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onPlayTrack(entry.index)
+                        } label: {
+                            FilmstripTrackCard(
+                                track: entry.track,
+                                playCount: entry.playCount,
+                                isPlaying: isPlaying
+                            )
+                            .rotationEffect(.degrees(tiltAngle))
+                        }
+                        .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.96))
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+            .padding(.top, 12)
+            .padding(.bottom, env.playerService.currentTrack == nil ? 44 : 112)
+        }
+    }
+}
+
+private struct FilmstripTrackCard: View {
+    let track: Track
+    let playCount: Int
+    let isPlaying: Bool
+
+    var body: some View {
+        let glowColor = AppTheme.deterministicShadowColor(seed: "\(track.title)-\(track.artist)")
+
+        HStack(spacing: 8) {
+            sprocketColumn
+
+            ZStack(alignment: .bottomLeading) {
+                ArtworkView(
+                    url: track.artworkURL,
+                    seed: "\(track.title)-\(track.artist)",
+                    cornerRadius: 12,
+                    iconSize: 28,
+                    ambientShadow: false
+                )
+                .frame(height: 124)
+
+                LinearGradient(
+                    colors: [Color.clear, Color.black.opacity(0.18), Color.black.opacity(0.76)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 66)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(track.title) · \(track.artist)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(playCount > 1 ? "播放 \(playCount) 次" : "近期播放")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(Color.white.opacity(0.82))
+                        if isPlaying {
+                            Image(systemName: "waveform")
+                                .font(.caption2.bold())
+                                .foregroundStyle(Color.white)
+                                .symbolEffect(.variableColor.iterative)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+            }
+            .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            sprocketColumn
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 9)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(AppTheme.surfaceRow.opacity(0.65), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(isPlaying ? AppTheme.accentPrimary : AppTheme.borderHairline, lineWidth: isPlaying ? 1.5 : 0.8)
+        )
+        .shadow(color: glowColor.opacity(0.28), radius: 16, y: 8)
+    }
+
+    private var sprocketColumn: some View {
+        VStack(spacing: 11) {
+            ForEach(0..<5, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .fill(AppTheme.surfaceSubtle.opacity(0.9))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .strokeBorder(AppTheme.borderHairline.opacity(0.6), lineWidth: 0.5)
+                    )
+                    .frame(width: 9, height: 12)
+            }
         }
     }
 }

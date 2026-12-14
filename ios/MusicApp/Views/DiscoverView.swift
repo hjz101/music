@@ -7,6 +7,7 @@ struct DiscoverView: View {
 
     private enum DiscoverViewMode: String {
         case universe
+        case moodCompass
         case classic
     }
 
@@ -33,7 +34,7 @@ struct DiscoverView: View {
     @State private var loadGeneration: UInt64 = 0
     @State private var forgottenPicks: [ForgottenTrackPick] = []
 
-    // 2.5D Universe state
+    // 2.5D Universe & Mood Compass state
     @State private var universeTracks: [Track] = []
     @State private var universeLoading = false
     @State private var universeGeneration: UInt64 = 0
@@ -41,6 +42,7 @@ struct DiscoverView: View {
     @State private var universePanOffset: CGSize = .zero
     @State private var selectedUniversePlaylist: RemotePlaylist?
     @State private var universeStatusToast: String?
+    @State private var moodCoordinate: CGPoint = CGPoint(x: 0.36, y: -0.32)
 
     private var viewMode: DiscoverViewMode {
         DiscoverViewMode(rawValue: viewModeRaw) ?? .universe
@@ -164,27 +166,41 @@ struct DiscoverView: View {
             ZStack {
                 PastelMeshBackground(
                     artworkURL: env.playerService.currentTrack?.artworkURL,
-                    artworkOpacity: viewMode == .universe ? 0.22 : 0.14
+                    artworkOpacity: viewMode == .classic ? 0.14 : 0.22
                 )
 
-                if viewMode == .universe {
+                switch viewMode {
+                case .universe:
                     universeDiscoverBody
-                } else {
+                case .moodCompass:
+                    moodCompassDiscoverBody
+                case .classic:
                     classicDiscoverBody
                 }
             }
-            .navigationTitle(viewMode == .universe ? "" : "发现")
-            .toolbar(viewMode == .universe ? .hidden : .visible, for: .navigationBar)
+            .navigationTitle(viewMode == .classic ? "发现" : "")
+            .toolbar(viewMode == .classic ? .visible : .hidden, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 if viewMode == .classic {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                                viewModeRaw = DiscoverViewMode.universe.rawValue
+                        Menu {
+                            Button {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                    viewModeRaw = DiscoverViewMode.universe.rawValue
+                                }
+                            } label: {
+                                Label("2.5D 音乐星图", systemImage: "sparkles")
+                            }
+                            Button {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                    viewModeRaw = DiscoverViewMode.moodCompass.rawValue
+                                }
+                            } label: {
+                                Label("心境漫游罗盘", systemImage: "safari")
                             }
                         } label: {
-                            Label("音乐星图", systemImage: "sparkles")
+                            Label("漫游模式", systemImage: "sparkles")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.accentPrimary)
                         }
@@ -332,7 +348,14 @@ struct DiscoverView: View {
                                 }
                             }
 
-                            Section {
+                            Section("发现模式") {
+                                Button {
+                                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                        viewModeRaw = DiscoverViewMode.moodCompass.rawValue
+                                    }
+                                } label: {
+                                    Label("心境漫游罗盘", systemImage: "safari")
+                                }
                                 Button {
                                     withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                                         viewModeRaw = DiscoverViewMode.classic.rawValue
@@ -513,6 +536,181 @@ struct DiscoverView: View {
         guard !Task.isCancelled, universeGeneration == gen else { return }
         if !collected.isEmpty {
             universeTracks = collected.shuffled()
+        }
+    }
+
+    // MARK: - 2D Mood Compass Mode
+
+    private var moodPoolTracks: [Track] {
+        let primary = universeTracks.isEmpty ? fallbackLocalUniverseTracks : universeTracks
+        if !primary.isEmpty { return primary }
+        return env.libraryStore.favorites + env.libraryStore.playHistory + env.localLibraryManager.allTracks
+    }
+
+    private var moodCompassDiscoverBody: some View {
+        let pool = moodPoolTracks
+        let matched = MoodCompassEngine.rankedTracks(from: pool, around: moodCoordinate)
+        let moodTitle = MoodCompassEngine.label(for: moodCoordinate)
+        let moodTint = MoodCompassEngine.tint(for: moodCoordinate)
+
+        return ZStack {
+            RadialGradient(
+                colors: [moodTint.opacity(0.26), moodTint.opacity(0.06), Color.clear],
+                center: UnitPoint(
+                    x: 0.5 + moodCoordinate.x * 0.25,
+                    y: 0.48 + moodCoordinate.y * 0.22
+                ),
+                startRadius: 20,
+                endRadius: 320
+            )
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .animation(.easeOut(duration: 0.35), value: moodCoordinate)
+
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("心境漫游")
+                            .font(.title2.bold())
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text(moodTitle)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(moodTint)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 10) {
+                        Menu {
+                            Section("发现模式") {
+                                Button {
+                                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                        viewModeRaw = DiscoverViewMode.universe.rawValue
+                                    }
+                                } label: {
+                                    Label("2.5D 音乐星图", systemImage: "sparkles")
+                                }
+                                Button {
+                                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                                        viewModeRaw = DiscoverViewMode.classic.rawValue
+                                    }
+                                } label: {
+                                    Label("经典榜单与歌单", systemImage: "square.grid.2x2")
+                                }
+                            }
+
+                            if discoverScopes.count > 1 {
+                                Section("音源平台") {
+                                    ForEach(discoverScopes) { scope in
+                                        Button {
+                                            selectedSourceId = scope.id
+                                            universeTracks = []
+                                            Task { await loadUniverseContent(forceRefresh: true) }
+                                        } label: {
+                                            if activeScope?.id == scope.id {
+                                                Label(scope.title, systemImage: "checkmark")
+                                            } else {
+                                                Text(scope.title)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .frame(width: 40, height: 40)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .background(AppTheme.surfacePill.opacity(0.65), in: Circle())
+                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                                .shadow(color: AppTheme.softShadow, radius: 10, y: 4)
+                        }
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            let angle = Double.random(in: 0..<(2 * .pi))
+                            let radius = Double.random(in: 0.35...0.78)
+                            withAnimation(.spring(response: 0.52, dampingFraction: 0.8)) {
+                                moodCoordinate = CGPoint(x: cos(angle) * radius, y: sin(angle) * radius)
+                            }
+                        } label: {
+                            Image(systemName: "scope")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .frame(width: 40, height: 40)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .background(AppTheme.surfacePill.opacity(0.65), in: Circle())
+                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                                .shadow(color: AppTheme.softShadow, radius: 10, y: 4)
+                        }
+                        .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.9))
+                        .accessibilityLabel("随机心境")
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+
+                Spacer(minLength: 8)
+
+                if matched.isEmpty && !universeLoading {
+                    VStack(spacing: 12) {
+                        Image(systemName: "safari")
+                            .font(.system(size: 40))
+                            .foregroundStyle(AppTheme.primaryGradient)
+                        Text("暂无可漫游曲目")
+                            .font(.headline)
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("导入音源插件或添加收藏与本地音乐后即可开启心境漫游")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(24)
+                    .glassCard(cornerRadius: 24)
+                    .padding(.horizontal, 24)
+                } else {
+                    MoodCompassRadarView(
+                        coordinate: $moodCoordinate,
+                        tracks: Array(matched.prefix(6)),
+                        currentTrack: env.playerService.currentTrack,
+                        moodTint: moodTint,
+                        onSelectTrack: { track in
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            if let idx = matched.firstIndex(where: { $0.sourceId == track.sourceId && $0.id == track.id }) {
+                                env.playerService.play(tracks: matched, startIndex: idx)
+                            } else {
+                                env.playerService.play(tracks: [track], startIndex: 0)
+                            }
+                        }
+                    )
+                }
+
+                Spacer(minLength: 10)
+
+                if !matched.isEmpty {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        env.playerService.play(tracks: matched, startIndex: 0)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "play.fill")
+                                .font(.caption.bold())
+                            Text("连播「\(moodTitle)」 · \(min(matched.count, 20)) 首")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(AppTheme.accentInkForeground)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 11)
+                        .background(AppTheme.accentInk, in: Capsule())
+                        .shadow(color: moodTint.opacity(0.28), radius: 14, y: 6)
+                    }
+                    .buttonStyle(TactileScaleButtonStyle())
+                    .padding(.bottom, env.playerService.currentTrack == nil ? 98 : 158)
+                } else {
+                    Spacer().frame(height: 120)
+                }
+            }
         }
     }
 
@@ -1250,6 +1448,245 @@ private struct PuzzlePieceShape: Shape {
     }
 }
 
+
+// MARK: - 2D Mood Compass Components
+
+private enum MoodCompassEngine {
+    static func label(for point: CGPoint) -> String {
+        let energy = point.x >= 0 ? "律动" : "舒缓"
+        let light = point.y <= 0 ? "明朗" : "深夜"
+        if hypot(point.x, point.y) < 0.22 {
+            return "平衡漫游 · 随心"
+        }
+        return "\(light) · \(energy)"
+    }
+
+    static func tint(for point: CGPoint) -> Color {
+        if point.y <= 0 && point.x >= 0 {
+            return AppTheme.accentSecondary
+        } else if point.y <= 0 && point.x < 0 {
+            return AppTheme.accentMint
+        } else if point.y > 0 && point.x < 0 {
+            return AppTheme.accentLavender
+        } else {
+            return AppTheme.accentRose
+        }
+    }
+
+    /// Deterministic mood coordinate per track in [-0.92, 0.92]^2 based on metadata.
+    static func trackCoordinate(for track: Track) -> CGPoint {
+        var hash: UInt64 = 14695981039346656037
+        for byte in "\(track.title)|\(track.artist)|\(track.id)".utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        let h2 = hash ^ (hash >> 29)
+        var x = (Double(hash % 1000) / 1000.0) * 1.9 - 0.95
+        var y = (Double(h2 % 1000) / 1000.0) * 1.9 - 0.95
+
+        let text = "\(track.title) \(track.album ?? "")".lowercased()
+        if text.contains("夜") || text.contains("晚") || text.contains("眠") || text.contains("雨") || text.contains("moon") || text.contains("night") {
+            y = abs(y) * 0.7 + 0.22
+        } else if text.contains("晴") || text.contains("夏") || text.contains("光") || text.contains("sun") || text.contains("day") {
+            y = -abs(y) * 0.7 - 0.22
+        }
+        if text.contains("dj") || text.contains("remix") || text.contains("live") || text.contains("舞") || text.contains("rock") {
+            x = abs(x) * 0.7 + 0.22
+        } else if text.contains("piano") || text.contains("钢琴") || text.contains("轻") || text.contains("慢") || text.contains("民谣") {
+            x = -abs(x) * 0.7 - 0.22
+        }
+        return CGPoint(x: max(-0.92, min(0.92, x)), y: max(-0.92, min(0.92, y)))
+    }
+
+    static func rankedTracks(from tracks: [Track], around target: CGPoint) -> [Track] {
+        tracks.sorted { lhs, rhs in
+            let a = trackCoordinate(for: lhs)
+            let b = trackCoordinate(for: rhs)
+            let da = hypot(a.x - target.x, a.y - target.y)
+            let db = hypot(b.x - target.x, b.y - target.y)
+            return da < db
+        }
+    }
+}
+
+private struct MoodCompassRadarView: View {
+    @Binding var coordinate: CGPoint
+    let tracks: [Track]
+    let currentTrack: Track?
+    let moodTint: Color
+    let onSelectTrack: (Track) -> Void
+
+    @State private var lastQuadrant: Int = -1
+
+    var body: some View {
+        GeometryReader { geo in
+            let diameter = min(geo.size.width - 52, geo.size.height - 44, 336)
+            let radius = max(diameter * 0.5, 80)
+            let center = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+            let puckPos = CGPoint(
+                x: center.x + coordinate.x * (radius - 26),
+                y: center.y + coordinate.y * (radius - 26)
+            )
+            let bubbleAnchors: [CGPoint] = tracks.enumerated().map { idx, _ in
+                let angle = (Double(idx) / Double(max(tracks.count, 1))) * (2 * .pi) - .pi * 0.68
+                let ringFactor: CGFloat = idx.isMultiple(of: 2) ? 0.66 : 0.44
+                return CGPoint(
+                    x: center.x + cos(angle) * radius * ringFactor,
+                    y: center.y + sin(angle) * radius * ringFactor
+                )
+            }
+
+            ZStack {
+                Circle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(Circle().fill(moodTint.opacity(0.06)))
+                    .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 1))
+                    .frame(width: diameter, height: diameter)
+                    .shadow(color: AppTheme.softShadow, radius: 22, y: 10)
+                    .position(center)
+
+                ForEach([0.36, 0.68], id: \.self) { factor in
+                    Circle()
+                        .strokeBorder(AppTheme.borderHairline.opacity(0.7), lineWidth: 0.7)
+                        .frame(width: diameter * factor, height: diameter * factor)
+                        .position(center)
+                }
+
+                Path { path in
+                    path.move(to: CGPoint(x: center.x - radius + 16, y: center.y))
+                    path.addLine(to: CGPoint(x: center.x + radius - 16, y: center.y))
+                    path.move(to: CGPoint(x: center.x, y: center.y - radius + 16))
+                    path.addLine(to: CGPoint(x: center.x, y: center.y + radius - 16))
+                }
+                .stroke(AppTheme.borderHairline.opacity(0.65), style: StrokeStyle(lineWidth: 0.8, dash: [4, 4]))
+
+                Text("明朗")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(coordinate.y < -0.15 ? moodTint : AppTheme.textSecondary)
+                    .position(x: center.x, y: center.y - radius - 16)
+                Text("深夜")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(coordinate.y > 0.15 ? moodTint : AppTheme.textSecondary)
+                    .position(x: center.x, y: center.y + radius + 16)
+                Text("舒缓")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(coordinate.x < -0.15 ? moodTint : AppTheme.textSecondary)
+                    .position(x: center.x - radius - 18, y: center.y)
+                Text("律动")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(coordinate.x > 0.15 ? moodTint : AppTheme.textSecondary)
+                    .position(x: center.x + radius + 18, y: center.y)
+
+                Path { path in
+                    for anchor in bubbleAnchors {
+                        path.move(to: puckPos)
+                        path.addLine(to: anchor)
+                    }
+                }
+                .stroke(
+                    LinearGradient(
+                        colors: [moodTint.opacity(0.55), Color.white.opacity(0.28)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.1
+                )
+                .allowsHitTesting(false)
+
+                ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                    let pos = bubbleAnchors[idx]
+                    let isPlaying = currentTrack?.id == track.id && currentTrack?.sourceId == track.sourceId
+                    Button {
+                        onSelectTrack(track)
+                    } label: {
+                        VStack(spacing: 4) {
+                            ZStack {
+                                ArtworkView(
+                                    url: track.artworkURL,
+                                    seed: "\(track.title)-\(track.artist)",
+                                    cornerRadius: 22,
+                                    iconSize: 16
+                                )
+                                .frame(width: isPlaying ? 48 : 42, height: isPlaying ? 48 : 42)
+                                .clipShape(Circle())
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        isPlaying ? moodTint : Color.white.opacity(0.85),
+                                        lineWidth: isPlaying ? 2.2 : 1.4
+                                    )
+                                )
+                                .shadow(color: moodTint.opacity(isPlaying ? 0.42 : 0.18), radius: 10, y: 4)
+
+                                if isPlaying {
+                                    Image(systemName: "waveform")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(Color.white)
+                                        .symbolEffect(.variableColor.iterative)
+                                        .padding(4)
+                                        .background(moodTint.opacity(0.88), in: Circle())
+                                }
+                            }
+
+                            Text(track.title)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+                                .frame(maxWidth: 74)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(AppTheme.surfacePill.opacity(0.85), in: Capsule())
+                        }
+                    }
+                    .buttonStyle(TactileScaleButtonStyle(pressedScale: 0.92))
+                    .position(pos)
+                    .animation(.spring(response: 0.45, dampingFraction: 0.82), value: track.id)
+                }
+
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [Color.white.opacity(0.95), moodTint.opacity(0.45), AppTheme.accentLavender.opacity(0.25)],
+                                center: .topLeading,
+                                startRadius: 4,
+                                endRadius: 34
+                            )
+                        )
+                        .frame(width: 52, height: 52)
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 1.4))
+                        .shadow(color: moodTint.opacity(0.45), radius: 18, y: 4)
+
+                    Circle()
+                        .fill(Color.white.opacity(0.75))
+                        .frame(width: 14, height: 14)
+                        .blur(radius: 2)
+                        .offset(x: -9, y: -9)
+                }
+                .position(puckPos)
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let dx = value.location.x - center.x
+                            let dy = value.location.y - center.y
+                            let maxR = max(radius - 26, 1)
+                            let dist = hypot(dx, dy)
+                            let clampedDist = min(dist, maxR)
+                            let angle = atan2(dy, dx)
+                            let nx = (cos(angle) * clampedDist) / maxR
+                            let ny = (sin(angle) * clampedDist) / maxR
+                            coordinate = CGPoint(x: nx, y: ny)
+                            let q = (nx >= 0 ? 1 : 0) + (ny >= 0 ? 2 : 0)
+                            if q != lastQuadrant {
+                                lastQuadrant = q
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                        }
+                )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+}
 
 struct TopListDetailView: View {
     @Environment(AppEnvironment.self) private var env

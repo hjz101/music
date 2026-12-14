@@ -8,12 +8,25 @@ struct ListeningStatsView: View {
     @State private var heatmap: ListeningHeatmapSummary?
     @State private var selectedHeatmapCell: ListeningHeatmapCell?
     @State private var showRecapPoster = false
+    @State private var showFilmstripDiary = false
 
     var body: some View {
         ZStack {
             PastelMeshBackground(artworkURL: env.playerService.currentTrack?.artworkURL, artworkOpacity: 0.16)
 
-            if let currentStats = stats {
+            if showFilmstripDiary {
+                if env.libraryStore.playHistory.isEmpty {
+                    ContentUnavailableView(
+                        "暂无听歌日记",
+                        systemImage: "film",
+                        description: Text("播放歌曲后会自动按时间轴记录你的声音胶片")
+                    )
+                } else {
+                    SoundFilmstripTimelineView(tracks: env.libraryStore.playHistory) { idx in
+                        env.playerService.play(tracks: env.libraryStore.playHistory, startIndex: idx)
+                    }
+                }
+            } else if let currentStats = stats {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
                         Picker("统计周期", selection: $selectedPeriod) {
@@ -61,10 +74,19 @@ struct ListeningStatsView: View {
                     .tint(AppTheme.accentInk)
             }
         }
-        .navigationTitle("听歌统计")
+        .navigationTitle(showFilmstripDiary ? "听歌日记" : "听歌统计")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                        showFilmstripDiary.toggle()
+                    }
+                } label: {
+                    Image(systemName: showFilmstripDiary ? "chart.bar.fill" : "film")
+                }
+                .accessibilityLabel(showFilmstripDiary ? "查看听歌统计" : "查看声音胶片时间轴")
+
                 Button {
                     showRecapPoster = true
                 } label: {
