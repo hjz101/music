@@ -173,7 +173,7 @@ fun FocusPomodoroDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
             shape = RoundedCornerShape(28.dp),
-            color = colors.canvasElevated
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(
                 modifier = Modifier.padding(22.dp),
@@ -323,7 +323,7 @@ fun BookmarksSheetDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             shape = RoundedCornerShape(26.dp),
-            color = colors.canvasElevated
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(Modifier.padding(18.dp)) {
                 Row(

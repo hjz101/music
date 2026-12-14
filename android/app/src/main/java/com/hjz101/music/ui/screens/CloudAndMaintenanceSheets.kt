@@ -127,7 +127,7 @@ fun RemoteLibraryDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             shape = RoundedCornerShape(26.dp),
-            color = colors.canvasElevated
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(Modifier.padding(18.dp)) {
                 Row(
@@ -378,7 +378,7 @@ fun WiFiTransferDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp),
             shape = RoundedCornerShape(26.dp),
-            color = colors.canvasElevated
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(Modifier.padding(20.dp)) {
                 Row(
@@ -476,7 +476,7 @@ fun LibraryMaintenanceDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             shape = RoundedCornerShape(26.dp),
-            color = colors.canvasElevated
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(Modifier.padding(18.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -596,7 +596,7 @@ fun EntityDetailDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             shape = RoundedCornerShape(26.dp),
-            color = colors.canvasElevated
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(Modifier.padding(18.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -635,9 +635,9 @@ fun EntityDetailDialog(
                         TrackRowCard(
                             track = track,
                             isFavorite = track.stableKey in favoriteKeys,
-                            isCurrent = track.stableKey == currentTrackKey,
+                            isPlaying = track.stableKey == currentTrackKey,
                             onPlay = { onPlayTracks(tracks, idx) },
-                            onToggleFavorite = { onToggleFavorite(track) }
+                            onToggleFav = { onToggleFavorite(track) }
                         )
                     }
                 }
@@ -671,7 +671,7 @@ fun TrackInspectorDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp),
             shape = RoundedCornerShape(26.dp),
-            color = colors.canvasElevated
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -726,7 +726,7 @@ fun LosslessTranscodeDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             shape = RoundedCornerShape(26.dp),
-            color = colors.canvasElevated
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(Modifier.padding(18.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -837,7 +837,7 @@ fun PluginConfigDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp),
             shape = RoundedCornerShape(26.dp),
-            color = colors.canvasElevated
+            color = MaterialTheme.colorScheme.surface
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

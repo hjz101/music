@@ -123,7 +123,7 @@ fun PlayerVisualStage(
                         modifier = Modifier
                             .size(16.dp)
                             .clip(CircleShape)
-                            .background(colors.canvasBase)
+                            .background(colors.backgroundBase)
                             .border(2.dp, Color.White.copy(alpha = 0.4f), CircleShape)
                     )
                 }
