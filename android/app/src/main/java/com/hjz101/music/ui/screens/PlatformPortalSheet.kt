@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +78,7 @@ fun PlatformPortalDialog(
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<PlatformPortalSnapshot?>(null) }
     var isLoading by remember { mutableStateOf(true) }
+    var loadingItemId by remember { mutableStateOf<String?>(null) }
 
     fun load(force: Boolean = false) {
         scope.launch {
@@ -225,6 +228,120 @@ fun PlatformPortalDialog(
                                                             overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Recommended Playlists Row (from MusicFree getRecommendSheetsByTag / getMusicSheetInfo)
+                            if (snap.recommendPlaylists.isNotEmpty()) {
+                                item {
+                                    Text(
+                                        text = "推荐歌单",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                item {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(snap.recommendPlaylists, key = { "sheet:${it.pluginId}:${it.id}" }) { sheet ->
+                                            val isBusy = loadingItemId == sheet.id
+                                            LiquidGlassCard(
+                                                modifier = Modifier
+                                                    .width(156.dp)
+                                                    .clickable(enabled = !isBusy) {
+                                                        scope.launch {
+                                                            loadingItemId = sheet.id
+                                                            val tracks = if (sheet.pluginId != null) {
+                                                                catalogService.loadPlaylistTracks(sheet)
+                                                            } else {
+                                                                snap.daily30Tracks
+                                                            }
+                                                            loadingItemId = null
+                                                            if (tracks.isNotEmpty()) {
+                                                                onPlayTracks(tracks, 0)
+                                                            }
+                                                        }
+                                                    },
+                                                cornerRadius = 18.dp
+                                            ) {
+                                                Column(Modifier.padding(12.dp)) {
+                                                    Text(
+                                                        text = sheet.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.textPrimary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text(
+                                                        text = if (isBusy) "加载歌单曲目中…" else (sheet.creator ?: "点击连播"),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Additional Top Lists (if plugin returned >2 charts)
+                            if (snap.topLists.size > 2) {
+                                item {
+                                    Text(
+                                        text = "更多榜单（${snap.topLists.size}）",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                item {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(snap.topLists.drop(2).take(12), key = { "chart:${it.pluginId}:${it.id}" }) { chart ->
+                                            val isBusy = loadingItemId == chart.id
+                                            LiquidGlassCard(
+                                                modifier = Modifier
+                                                    .width(148.dp)
+                                                    .clickable(enabled = !isBusy) {
+                                                        scope.launch {
+                                                            loadingItemId = chart.id
+                                                            val tracks = catalogService.loadTopListTracks(chart)
+                                                            loadingItemId = null
+                                                            if (tracks.isNotEmpty()) {
+                                                                onPlayTracks(tracks, 0)
+                                                            }
+                                                        }
+                                                    },
+                                                cornerRadius = 16.dp
+                                            ) {
+                                                Column(Modifier.padding(12.dp)) {
+                                                    Text(
+                                                        text = chart.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text(
+                                                        text = if (isBusy) "加载榜单中…" else chart.description,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
                                             }
                                         }

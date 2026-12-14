@@ -19,6 +19,8 @@ class CatalogService(
     private val pluginRepository: PluginRepository
 ) {
     private val portalCache = ConcurrentHashMap<String, PlatformPortalSnapshot>()
+    private val topListTrackCache = ConcurrentHashMap<String, List<Track>>()
+    private val sheetTrackCache = ConcurrentHashMap<String, List<Track>>()
 
     companion object {
         private const val CACHE_TTL_MS = 5 * 60 * 1000L
@@ -54,7 +56,33 @@ class CatalogService(
     }
 
     fun clearCache(platformCode: String? = null) {
-        if (platformCode == null) portalCache.clear() else portalCache.remove(platformCode)
+        if (platformCode == null) {
+            portalCache.clear()
+            topListTrackCache.clear()
+            sheetTrackCache.clear()
+        } else {
+            portalCache.remove(platformCode)
+        }
+    }
+
+    suspend fun loadTopListTracks(topList: TopListSummary): List<Track> {
+        val cacheKey = "${topList.pluginId}:${topList.id}"
+        topListTrackCache[cacheKey]?.let { return it }
+        val tracks = pluginRepository.fetchTopListDetail(topList)
+        if (tracks.isNotEmpty()) {
+            topListTrackCache[cacheKey] = tracks
+        }
+        return tracks
+    }
+
+    suspend fun loadPlaylistTracks(sheet: RemotePlaylist): List<Track> {
+        val cacheKey = "${sheet.pluginId}:${sheet.id}"
+        sheetTrackCache[cacheKey]?.let { return it }
+        val tracks = pluginRepository.fetchSheetTracks(sheet, page = 1)
+        if (tracks.isNotEmpty()) {
+            sheetTrackCache[cacheKey] = tracks
+        }
+        return tracks
     }
 
     suspend fun loadPortalSnapshot(
@@ -70,74 +98,108 @@ class CatalogService(
             }
         }
 
-        val queries = platformSeedQueries[code] ?: listOf("热歌", "新歌")
-        val hotTracks = pluginRepository.searchAll(queries.first(), preferredPlatform = code)
-        val freshTracks = if (queries.size > 1) {
-            pluginRepository.searchAll(queries[1], preferredPlatform = code).ifEmpty { hotTracks }
-        } else {
-            hotTracks
+        // 1. Prefer real MusicFree plugin catalog protocol (getTopLists + getTopListDetail + getRecommendSheetsByTag)
+        val pluginTopLists = pluginRepository.fetchTopLists(code)
+        val pluginFeatured = buildList {
+            for (summary in pluginTopLists.take(2)) {
+                val tracks = loadTopListTracks(summary)
+                if (tracks.isNotEmpty()) {
+                    add(
+                        FeaturedChartPreview(
+                            summary = summary,
+                            previewTracks = tracks.take(3),
+                            allTracks = tracks,
+                            origin = CatalogOrigin.PLUGIN
+                        )
+                    )
+                }
+            }
+        }
+        val pluginSheets = pluginRepository.fetchRecommendSheets(code, page = 1)
+
+        // 2. Fall back to search-seeded discovery only when the installed plugin doesn't expose top lists
+        var hotTracks = pluginFeatured.getOrNull(0)?.allTracks.orEmpty()
+        var freshTracks = pluginFeatured.getOrNull(1)?.allTracks.orEmpty()
+        if (hotTracks.isEmpty() && freshTracks.isEmpty()) {
+            val queries = platformSeedQueries[code] ?: listOf("热歌", "新歌")
+            hotTracks = pluginRepository.searchAll(queries.first(), preferredPlatform = code)
+            freshTracks = if (queries.size > 1) {
+                pluginRepository.searchAll(queries[1], preferredPlatform = code).ifEmpty { hotTracks }
+            } else {
+                hotTracks
+            }
+        } else if (freshTracks.isEmpty()) {
+            freshTracks = hotTracks
         }
 
         val combined = deduplicate(hotTracks + freshTracks)
-        val hotChart = TopListSummary(
-            id = "$code-hot",
-            platformCode = code,
-            title = "热歌飙升榜",
-            description = "每天更新",
-            artworkUrl = hotTracks.firstOrNull()?.artworkUrl
-        )
-        val newChart = TopListSummary(
-            id = "$code-new",
-            platformCode = code,
-            title = "今日新声榜",
-            description = "每天更新",
-            artworkUrl = freshTracks.firstOrNull()?.artworkUrl
-        )
 
-        val featured = buildList {
-            if (hotTracks.isNotEmpty()) {
-                add(
-                    FeaturedChartPreview(
-                        summary = hotChart,
-                        previewTracks = hotTracks.take(3),
-                        allTracks = hotTracks,
-                        origin = CatalogOrigin.PLUGIN
+        val featured = if (pluginFeatured.isNotEmpty()) {
+            pluginFeatured
+        } else {
+            val hotChart = TopListSummary(
+                id = "$code-hot",
+                platformCode = code,
+                title = "热歌飙升榜",
+                description = "每天更新",
+                artworkUrl = hotTracks.firstOrNull()?.artworkUrl
+            )
+            val newChart = TopListSummary(
+                id = "$code-new",
+                platformCode = code,
+                title = "今日新声榜",
+                description = "每天更新",
+                artworkUrl = freshTracks.firstOrNull()?.artworkUrl
+            )
+            buildList {
+                if (hotTracks.isNotEmpty()) {
+                    add(
+                        FeaturedChartPreview(
+                            summary = hotChart,
+                            previewTracks = hotTracks.take(3),
+                            allTracks = hotTracks,
+                            origin = CatalogOrigin.PLUGIN
+                        )
                     )
-                )
-            }
-            if (freshTracks.isNotEmpty()) {
-                add(
-                    FeaturedChartPreview(
-                        summary = newChart,
-                        previewTracks = freshTracks.take(3),
-                        allTracks = freshTracks,
-                        origin = CatalogOrigin.PLUGIN
+                }
+                if (freshTracks.isNotEmpty()) {
+                    add(
+                        FeaturedChartPreview(
+                            summary = newChart,
+                            previewTracks = freshTracks.take(3),
+                            allTracks = freshTracks,
+                            origin = CatalogOrigin.PLUGIN
+                        )
                     )
-                )
+                }
             }
         }
 
-        val recommendSheets = combined.chunked(12).take(4).mapIndexed { idx, chunk ->
-            RemotePlaylist(
-                id = "$code-sheet-$idx",
-                platformCode = code,
-                title = when (idx) {
-                    0 -> "每日灵感歌单"
-                    1 -> "午后轻律动"
-                    2 -> "深夜独处时"
-                    else -> "高能循环精选"
-                },
-                creator = "欣然推荐",
-                artworkUrl = chunk.firstOrNull()?.artworkUrl,
-                trackCount = chunk.size
-            )
+        val recommendSheets = if (pluginSheets.isNotEmpty()) {
+            pluginSheets
+        } else {
+            combined.chunked(12).take(4).mapIndexed { idx, chunk ->
+                RemotePlaylist(
+                    id = "$code-sheet-$idx",
+                    platformCode = code,
+                    title = when (idx) {
+                        0 -> "每日灵感歌单"
+                        1 -> "午后轻律动"
+                        2 -> "深夜独处时"
+                        else -> "高能循环精选"
+                    },
+                    creator = "欣然推荐",
+                    artworkUrl = chunk.firstOrNull()?.artworkUrl,
+                    trackCount = chunk.size
+                )
+            }
         }
 
         val snapshot = PlatformPortalSnapshot(
             platformCode = code,
             daily30Tracks = buildDaily30(combined, code),
             featuredCharts = featured,
-            topLists = featured.map { it.summary },
+            topLists = pluginTopLists.ifEmpty { featured.map { it.summary } },
             freshTracks = freshTracks,
             recommendPlaylists = recommendSheets,
             origin = CatalogOrigin.PLUGIN

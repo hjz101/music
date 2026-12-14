@@ -6,7 +6,9 @@ import com.hjz101.music.model.InstalledPlugin
 import com.hjz101.music.model.LyricDocument
 import com.hjz101.music.model.PlatformCode
 import com.hjz101.music.model.PluginProtocolKind
+import com.hjz101.music.model.RemotePlaylist
 import com.hjz101.music.model.ResolvedMediaSource
+import com.hjz101.music.model.TopListSummary
 import com.hjz101.music.model.Track
 import com.hjz101.music.plugin.BridgeHttpRequest
 import com.hjz101.music.plugin.HttpBridgeClient
@@ -200,6 +202,16 @@ class PluginRepository(
         }
     }
 
+    private fun matchingMusicFreePlugins(platformCode: String?): List<InstalledPlugin> {
+        val enabled = _plugins.value.filter { it.isEnabled && it.protocol == PluginProtocolKind.MUSICFREE }
+        if (platformCode.isNullOrBlank()) return enabled
+        val normalized = PlatformCode.normalize(platformCode) ?: platformCode
+        val matched = enabled.filter { plugin ->
+            plugin.supportedPlatforms.any { PlatformCode.normalize(it) == normalized }
+        }
+        return matched.ifEmpty { enabled }
+    }
+
     suspend fun searchAll(query: String, preferredPlatform: String = "tx"): List<Track> {
         val results = mutableListOf<Track>()
         val seen = mutableSetOf<String>()
@@ -218,6 +230,68 @@ class PluginRepository(
             }
         }
         return results
+    }
+
+    suspend fun fetchTopLists(platformCode: String? = null): List<TopListSummary> {
+        val results = mutableListOf<TopListSummary>()
+        val seen = HashSet<String>()
+        for (plugin in matchingMusicFreePlugins(platformCode)) {
+            val rt = runtimes[plugin.id] ?: continue
+            val list = try {
+                rt.fetchMusicFreeTopLists()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            for (item in list) { if (seen.add("${item.pluginId}:${item.id}")) results.add(item) }
+            if (results.isNotEmpty()) break
+        }
+        return results
+    }
+
+    suspend fun fetchTopListDetail(topList: TopListSummary): List<Track> {
+        val targetRt = topList.pluginId?.let { runtimes[it] }
+            ?: matchingMusicFreePlugins(topList.platformCode).firstNotNullOfOrNull { runtimes[it.id] }
+            ?: return emptyList()
+        return try {
+            targetRt.fetchMusicFreeTopListDetail(topList)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    suspend fun fetchRecommendSheets(platformCode: String? = null, page: Int = 1): List<RemotePlaylist> {
+        val results = mutableListOf<RemotePlaylist>()
+        val seen = HashSet<String>()
+        for (plugin in matchingMusicFreePlugins(platformCode)) {
+            val rt = runtimes[plugin.id] ?: continue
+            val list = try {
+                rt.fetchMusicFreeRecommendSheets(page)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            for (item in list) { if (seen.add("${item.pluginId}:${item.id}")) results.add(item) }
+            if (results.isNotEmpty()) break
+        }
+        return results
+    }
+
+    suspend fun fetchSheetTracks(sheet: RemotePlaylist, page: Int = 1): List<Track> {
+        val targetRt = sheet.pluginId?.let { runtimes[it] }
+            ?: matchingMusicFreePlugins(sheet.platformCode).firstNotNullOfOrNull { runtimes[it.id] }
+            ?: return emptyList()
+        return try {
+            targetRt.fetchMusicFreeSheetTracks(sheet, page)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     suspend fun resolveMedia(track: Track, quality: AudioQuality): ResolvedMediaSource? {

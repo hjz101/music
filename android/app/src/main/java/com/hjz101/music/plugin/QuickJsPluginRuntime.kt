@@ -7,7 +7,9 @@ import com.hjz101.music.model.AudioQuality
 import com.hjz101.music.model.LyricDocument
 import com.hjz101.music.model.PlatformCode
 import com.hjz101.music.model.PluginProtocolKind
+import com.hjz101.music.model.RemotePlaylist
 import com.hjz101.music.model.ResolvedMediaSource
+import com.hjz101.music.model.TopListSummary
 import com.hjz101.music.model.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -31,6 +33,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.Closeable
@@ -204,33 +207,200 @@ class QuickJsPluginRuntime(
         }
         val valueObj = obj["value"] as? JsonObject ?: return emptyList()
         val dataArr = valueObj["data"] as? JsonArray ?: return emptyList()
+        dataArr.mapNotNull { (it as? JsonObject)?.let(::parseTrackItem) }
+    }
+
+    suspend fun fetchMusicFreeTopLists(): List<TopListSummary> = runtimeMutex.withLock {
+        if (protocol != PluginProtocolKind.MUSICFREE) return emptyList()
+        val payload = try {
+            invokeAsyncCall("__mfInvoke", "getTopLists", "[]")
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+        val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return emptyList()
+        if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") return emptyList()
+        val groups = obj["value"] as? JsonArray ?: return emptyList()
+        val results = mutableListOf<TopListSummary>()
+        val seen = HashSet<String>()
+        for (groupEl in groups) {
+            val groupObj = groupEl as? JsonObject ?: continue
+            val nested = groupObj["data"] as? JsonArray
+            val candidates = nested ?: JsonArray(listOf(groupObj))
+            for (itemEl in candidates) {
+                val item = itemEl as? JsonObject ?: continue
+                val id = (item["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                if (!seen.add(id)) continue
+                val title = (item["title"] as? JsonPrimitive)?.contentOrNull
+                    ?: (item["name"] as? JsonPrimitive)?.contentOrNull
+                    ?: id
+                val desc = (item["description"] as? JsonPrimitive)?.contentOrNull
+                    ?: (item["updateFrequency"] as? JsonPrimitive)?.contentOrNull
+                    ?: "每天更新"
+                val artwork = (item["coverImg"] as? JsonPrimitive)?.contentOrNull
+                    ?: (item["artwork"] as? JsonPrimitive)?.contentOrNull
+                    ?: (item["pic"] as? JsonPrimitive)?.contentOrNull
+                val period = (item["period"] as? JsonPrimitive)?.contentOrNull
+                val platform = PlatformCode.normalize((item["platform"] as? JsonPrimitive)?.contentOrNull)
+                    ?: defaultPluginPlatform
+                    ?: pluginId
+                results.add(
+                    TopListSummary(
+                        id = id,
+                        platformCode = platform,
+                        title = title,
+                        description = desc,
+                        artworkUrl = artwork,
+                        period = period,
+                        pluginId = pluginId,
+                        rawPayloadJson = item.toString()
+                    )
+                )
+            }
+        }
+        results
+    }
+
+    suspend fun fetchMusicFreeTopListDetail(topList: TopListSummary): List<Track> = runtimeMutex.withLock {
+        if (protocol != PluginProtocolKind.MUSICFREE) return emptyList()
+        val itemObj = topList.rawPayloadJson?.let {
+            runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull()
+        } ?: buildJsonObject {
+            put("id", topList.id)
+            put("title", topList.title)
+        }
+        val argsJson = JsonArray(listOf(itemObj)).toString()
+        val payload = try {
+            invokeAsyncCall("__mfInvoke", "getTopListDetail", argsJson)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+        val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return emptyList()
+        if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") return emptyList()
+        val valEl = obj["value"] ?: return emptyList()
+        val listArr = when (valEl) {
+            is JsonArray -> valEl
+            is JsonObject -> (valEl["musicList"] as? JsonArray) ?: (valEl["data"] as? JsonArray)
+            else -> null
+        } ?: return emptyList()
+        listArr.mapNotNull { (it as? JsonObject)?.let(::parseTrackItem) }
+    }
+
+    suspend fun fetchMusicFreeRecommendSheets(page: Int = 1): List<RemotePlaylist> = runtimeMutex.withLock {
+        if (protocol != PluginProtocolKind.MUSICFREE) return emptyList()
+        val defaultTag = buildJsonObject {
+            put("id", "")
+            put("title", "默认")
+        }
+        val argsJson = JsonArray(listOf(defaultTag, JsonPrimitive(page))).toString()
+        val payload = try {
+            invokeAsyncCall("__mfInvoke", "getRecommendSheetsByTag", argsJson)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+        val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return emptyList()
+        if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") return emptyList()
+        val valEl = obj["value"] ?: return emptyList()
+        val dataArr = when (valEl) {
+            is JsonArray -> valEl
+            is JsonObject -> (valEl["data"] as? JsonArray) ?: (valEl["sheets"] as? JsonArray)
+            else -> null
+        } ?: return emptyList()
+        val seen = HashSet<String>()
         dataArr.mapNotNull { el ->
             val item = el as? JsonObject ?: return@mapNotNull null
-            val id = (item["id"] as? JsonPrimitive)?.contentOrNull
-                ?: (item["songmid"] as? JsonPrimitive)?.contentOrNull
-                ?: (item["hash"] as? JsonPrimitive)?.contentOrNull
-                ?: return@mapNotNull null
+            val id = (item["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            if (!seen.add(id)) return@mapNotNull null
             val title = (item["title"] as? JsonPrimitive)?.contentOrNull
                 ?: (item["name"] as? JsonPrimitive)?.contentOrNull
                 ?: id
-            val artist = (item["artist"] as? JsonPrimitive)?.contentOrNull
-                ?: (item["singer"] as? JsonPrimitive)?.contentOrNull
-                ?: "未知歌手"
-            val normalizedPlatform = PlatformCode.normalize((item["platform"] as? JsonPrimitive)?.contentOrNull)
+            val creator = (item["artist"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["creator"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["author"] as? JsonPrimitive)?.contentOrNull
+            val artwork = (item["artwork"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["coverImg"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["pic"] as? JsonPrimitive)?.contentOrNull
+            val playCount = (item["playCount"] as? JsonPrimitive)?.longOrNull
+            val trackCount = (item["worksNum"] as? JsonPrimitive)?.intOrNull
+                ?: (item["trackCount"] as? JsonPrimitive)?.intOrNull
+            val desc = (item["description"] as? JsonPrimitive)?.contentOrNull
+            val platform = PlatformCode.normalize((item["platform"] as? JsonPrimitive)?.contentOrNull)
                 ?: defaultPluginPlatform
-            Track(
+                ?: pluginId
+            RemotePlaylist(
                 id = id,
-                sourceId = pluginId,
-                platformCode = normalizedPlatform,
+                platformCode = platform,
                 title = title,
-                artist = artist,
-                album = (item["album"] as? JsonPrimitive)?.contentOrNull,
-                artworkUrl = (item["artwork"] as? JsonPrimitive)?.contentOrNull
-                    ?: (item["pic"] as? JsonPrimitive)?.contentOrNull,
-                durationSec = (item["duration"] as? JsonPrimitive)?.doubleOrNull,
+                creator = creator,
+                artworkUrl = artwork,
+                playCount = playCount,
+                trackCount = trackCount,
+                description = desc,
+                pluginId = pluginId,
                 rawPayloadJson = item.toString()
             )
         }
+    }
+
+    suspend fun fetchMusicFreeSheetTracks(sheet: RemotePlaylist, page: Int = 1): List<Track> = runtimeMutex.withLock {
+        if (protocol != PluginProtocolKind.MUSICFREE) return emptyList()
+        val itemObj = sheet.rawPayloadJson?.let {
+            runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull()
+        } ?: buildJsonObject {
+            put("id", sheet.id)
+            put("title", sheet.title)
+        }
+        val argsJson = JsonArray(listOf(itemObj, JsonPrimitive(page))).toString()
+        val payload = try {
+            invokeAsyncCall("__mfInvoke", "getMusicSheetInfo", argsJson)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+        val obj = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return emptyList()
+        if ((obj["ok"] as? JsonPrimitive)?.contentOrNull != "true") return emptyList()
+        val valEl = obj["value"] ?: return emptyList()
+        val listArr = when (valEl) {
+            is JsonArray -> valEl
+            is JsonObject -> (valEl["musicList"] as? JsonArray) ?: (valEl["data"] as? JsonArray)
+            else -> null
+        } ?: return emptyList()
+        listArr.mapNotNull { (it as? JsonObject)?.let(::parseTrackItem) }
+    }
+
+    private fun parseTrackItem(item: JsonObject): Track? {
+        val id = (item["id"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["songmid"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["hash"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["mid"] as? JsonPrimitive)?.contentOrNull
+            ?: return null
+        val title = (item["title"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["name"] as? JsonPrimitive)?.contentOrNull
+            ?: id
+        val artist = (item["artist"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["singer"] as? JsonPrimitive)?.contentOrNull
+            ?: "未知歌手"
+        val normalizedPlatform = PlatformCode.normalize((item["platform"] as? JsonPrimitive)?.contentOrNull)
+            ?: defaultPluginPlatform
+        return Track(
+            id = id,
+            sourceId = pluginId,
+            platformCode = normalizedPlatform,
+            title = title,
+            artist = artist,
+            album = (item["album"] as? JsonPrimitive)?.contentOrNull,
+            artworkUrl = (item["artwork"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["pic"] as? JsonPrimitive)?.contentOrNull
+                ?: (item["coverImg"] as? JsonPrimitive)?.contentOrNull,
+            durationSec = (item["duration"] as? JsonPrimitive)?.doubleOrNull,
+            rawPayloadJson = item.toString()
+        )
     }
 
     suspend fun resolveMusicFreeMedia(track: Track, quality: AudioQuality): ResolvedMediaSource? = runtimeMutex.withLock {

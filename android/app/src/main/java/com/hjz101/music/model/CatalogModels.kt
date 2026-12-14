@@ -15,7 +15,9 @@ data class TopListSummary(
     val title: String,
     val description: String = "每天更新",
     val artworkUrl: String? = null,
-    val period: String? = null
+    val period: String? = null,
+    val pluginId: String? = null,
+    val rawPayloadJson: String? = null
 )
 
 @Serializable
@@ -27,7 +29,9 @@ data class RemotePlaylist(
     val artworkUrl: String? = null,
     val playCount: Long? = null,
     val trackCount: Int? = null,
-    val description: String? = null
+    val description: String? = null,
+    val pluginId: String? = null,
+    val rawPayloadJson: String? = null
 )
 
 data class FeaturedChartPreview(
