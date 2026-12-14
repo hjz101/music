@@ -20,7 +20,7 @@ struct MusicPlaybackControlValueProvider: ControlValueProvider {
         let snapshot = SharedWidgetStore.load()
         return MusicControlPlaybackValue(
             isPlaying: snapshot.isPlaying,
-            title: snapshot.hasTrack ? snapshot.title : "Music",
+            title: snapshot.hasTrack ? snapshot.title : "欣然",
             hasTrack: snapshot.hasTrack,
             isAppGroupAvailable: appGroupAvailable
         )
@@ -52,7 +52,7 @@ struct MusicPlayPauseControlWidget: ControlWidget {
             .tint(.indigo)
         }
         .displayName("播放 / 暂停")
-        .description("从控制中心快速控制 Music 播放或暂停")
+        .description("从控制中心快速控制欣然播放或暂停")
     }
 }
 
@@ -82,6 +82,6 @@ struct MusicDrivingModeControlWidget: ControlWidget {
             .tint(.mint)
         }
         .displayName("驾驶模式")
-        .description("一键启动 Music 驾驶 / 待机大触控界面")
+        .description("一键启动欣然驾驶 / 待机大触控界面")
     }
 }

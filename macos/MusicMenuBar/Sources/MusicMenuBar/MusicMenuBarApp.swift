@@ -105,7 +105,7 @@ private struct CompanionPopoverView: View {
 
             // Footer
             HStack {
-                Text("MusicCore · macOS 伴侣端")
+                Text("欣然 · macOS 伴侣端")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()

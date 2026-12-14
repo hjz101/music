@@ -148,7 +148,7 @@ struct MusicDrivingModeAccessoryWidget: Widget {
             .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("一键驾驶模式")
-        .description("在锁屏时钟下方一键进入 Music 高对比驾驶界面。")
+        .description("在锁屏时钟下方一键进入欣然高对比驾驶界面。")
         .supportedFamilies([.accessoryCircular])
     }
 }
@@ -265,7 +265,7 @@ private struct MusicNowPlayingWidgetView: View {
 
     private var accessoryInlineView: some View {
         Label {
-            Text(snap.hasTrack ? "\(snap.title) · \(snap.artist)" : "Music · 未在播放")
+            Text(snap.hasTrack ? "\(snap.title) · \(snap.artist)" : "欣然 · 未在播放")
         } icon: {
             Image(systemName: snap.isPlaying ? "waveform" : "music.note")
         }

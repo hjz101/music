@@ -346,12 +346,12 @@ private struct LyricPosterCanvas: View {
             .padding(.vertical, 4)
 
             HStack {
-                Text(track.album?.isEmpty == false ? "《\(track.album!)》" : "Music")
+                Text(track.album?.isEmpty == false ? "《\(track.album!)》" : "欣然")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(secondaryText)
                     .lineLimit(1)
                 Spacer()
-                Text("MusicApp")
+                Text("欣然")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(secondaryText.opacity(0.75))
             }

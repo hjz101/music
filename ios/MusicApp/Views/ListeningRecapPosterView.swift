@@ -259,7 +259,7 @@ private struct ListeningRecapPosterCanvas: View {
                     .font(.caption2)
                     .foregroundStyle(secondaryText)
                 Spacer()
-                Text("MusicApp · Airy Frosted Glass")
+                Text("欣然 · Airy Frosted Glass")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(secondaryText.opacity(0.8))
             }

@@ -125,7 +125,7 @@ final class ShareViewController: UIViewController {
             let opened = await openContainingApp(url: targetDeepLink)
             if opened {
                 updateUI(
-                    message: importedCount > 0 ? "已导入 \(importedCount) 项，正在打开 Music..." : "已识别链接，正在打开 Music...",
+                    message: importedCount > 0 ? "已导入 \(importedCount) 项，正在打开欣然..." : "已识别链接，正在打开欣然...",
                     isDone: true
                 )
                 try? await Task.sleep(nanoseconds: 450_000_000)
@@ -133,8 +133,8 @@ final class ShareViewController: UIViewController {
             } else {
                 updateUI(
                     message: importedCount > 0
-                        ? "已加入导入队列（\(importedCount) 项），打开 Music 后将自动完成导入"
-                        : "请打开 Music 继续导入该链接",
+                        ? "已加入导入队列（\(importedCount) 项），打开欣然将自动完成导入"
+                        : "请打开欣然继续导入该链接",
                     isDone: true
                 )
             }
