@@ -23,6 +23,8 @@ struct LibraryView: View {
     }
 
     private var vinylCrateItems: [VinylCrateItem] {
+        let downloads = downloadedTracks
+        let localTracks = env.localLibraryManager.allTracks
         var list: [VinylCrateItem] = [
             VinylCrateItem(
                 id: "crate::favorites",
@@ -39,25 +41,25 @@ struct LibraryView: View {
             VinylCrateItem(
                 id: "crate::downloads",
                 title: "离线歌曲",
-                subtitle: "\(downloadedTracks.count) 首已缓存",
-                trackCount: downloadedTracks.count,
-                artworkURL: downloadedTracks.first?.artworkURL,
+                subtitle: "\(downloads.count) 首已缓存",
+                trackCount: downloads.count,
+                artworkURL: downloads.first?.artworkURL,
                 seed: "downloads-crate",
                 icon: "arrow.down.to.line",
                 accentColor: AppTheme.accentSecondary,
-                tracks: downloadedTracks,
+                tracks: downloads,
                 destination: .downloads
             ),
             VinylCrateItem(
                 id: "crate::local",
                 title: "本地音乐",
-                subtitle: "\(totalLocalTrackCount) 首 · \(env.localLibraryManager.folders.count) 目录",
-                trackCount: totalLocalTrackCount,
-                artworkURL: env.localLibraryManager.allTracks.first?.artworkURL,
+                subtitle: "\(localTracks.count) 首 · \(env.localLibraryManager.folders.count) 目录",
+                trackCount: localTracks.count,
+                artworkURL: localTracks.first?.artworkURL,
                 seed: "local-crate",
                 icon: "music.note",
                 accentColor: AppTheme.accentLavender,
-                tracks: env.localLibraryManager.allTracks,
+                tracks: localTracks,
                 destination: .local
             )
         ]
@@ -100,19 +102,14 @@ struct LibraryView: View {
         return list
     }
 
-    private var quickListenTracks: [Track] {
-        if !env.libraryStore.playHistory.isEmpty { return env.libraryStore.playHistory }
-        if !env.libraryStore.favorites.isEmpty { return env.libraryStore.favorites }
-        if !downloadedTracks.isEmpty { return downloadedTracks }
-        return env.localLibraryManager.singleTracks
-    }
-
-    private var quickListenTitle: String {
-        if !env.libraryStore.playHistory.isEmpty { return "最近播放" }
-        if !env.libraryStore.favorites.isEmpty { return "最近收藏" }
-        if !downloadedTracks.isEmpty { return "离线曲目" }
-        if !env.localLibraryManager.singleTracks.isEmpty { return "本地音频" }
-        return "快速开始"
+    private func quickListen(downloads: [Track]) -> (title: String, tracks: [Track]) {
+        let history = env.libraryStore.playHistory
+        if !history.isEmpty { return ("最近播放", history) }
+        let favorites = env.libraryStore.favorites
+        if !favorites.isEmpty { return ("最近收藏", favorites) }
+        if !downloads.isEmpty { return ("离线曲目", downloads) }
+        let local = env.localLibraryManager.singleTracks
+        return (local.isEmpty ? "快速开始" : "本地音频", local)
     }
 
     var body: some View {
@@ -159,7 +156,8 @@ struct LibraryView: View {
                                 .glassCard(cornerRadius: 18)
                             }
 
-                            bentoGridSection
+                            let downloads = downloadedTracks
+                            bentoGridSection(downloadedTracks: downloads)
 
                             libraryToolsStripSection
 
@@ -182,7 +180,7 @@ struct LibraryView: View {
                                 remoteLibrariesSection
                             }
 
-                            quickListenSection
+                            quickListenSection(downloads: downloads)
                         }
                         .padding(.horizontal, 18)
                         .padding(.top, 8)
@@ -320,7 +318,7 @@ struct LibraryView: View {
 
     // MARK: - Sections
 
-    private var bentoGridSection: some View {
+    private func bentoGridSection(downloadedTracks: [Track]) -> some View {
         let columns = [
             GridItem(.flexible(), spacing: 14),
             GridItem(.flexible(), spacing: 14)
@@ -626,7 +624,7 @@ struct LibraryView: View {
             )
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 16) {
+                LazyHStack(spacing: 16) {
                     ForEach(env.libraryStore.playlists, id: \.playlistId) { playlist in
                         let tracks = playlist.decodedTracks()
                         NavigationLink {
@@ -817,8 +815,9 @@ struct LibraryView: View {
         }
     }
 
-    private var quickListenSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func quickListenSection(downloads: [Track]) -> some View {
+        let (quickListenTitle, quickListenTracks) = quickListen(downloads: downloads)
+        return VStack(alignment: .leading, spacing: 12) {
             GlassSectionHeader(
                 title: quickListenTitle,
                 subtitle: quickListenTracks.isEmpty ? nil : "共 \(quickListenTracks.count) 首",
@@ -866,9 +865,9 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .glassCard(cornerRadius: 22)
             } else {
-                let previewTracks = Array(quickListenTracks.prefix(8))
+                let previewTracks = quickListenTracks.prefix(8)
                 VStack(spacing: 0) {
-                    ForEach(Array(previewTracks.enumerated()), id: \.offset) { idx, track in
+                    ForEach(previewTracks.enumerated(), id: \.offset) { idx, track in
                         Button {
                             env.playerService.play(tracks: quickListenTracks, startIndex: idx)
                         } label: {
@@ -1073,9 +1072,9 @@ private struct CollectionTracksView: View {
     var body: some View {
         let currentTracks = tracks
         let displayedTracks = sortOption.apply(to: currentTracks, query: filterQuery)
-        let visibleKeys = Set(displayedTracks.map(trackKey))
+        let visibleKeys = isSelecting ? Set(displayedTracks.map(trackKey)) : []
         let allVisibleSelected = !visibleKeys.isEmpty && visibleKeys.isSubset(of: selectedKeys)
-        let selectedTracks = displayedTracks.filter { selectedKeys.contains(trackKey($0)) }
+        let selectedTracks = selectedKeys.isEmpty ? [] : displayedTracks.filter { selectedKeys.contains(trackKey($0)) }
 
         ZStack {
             PastelMeshBackground(artworkURL: currentTracks.first?.artworkURL, artworkOpacity: 0.22)
@@ -1174,7 +1173,7 @@ private struct CollectionTracksView: View {
                         .listRowBackground(Color.clear)
                     } else {
                         Section {
-                            ForEach(Array(displayedTracks.enumerated()), id: \.offset) { idx, track in
+                            ForEach(displayedTracks.enumerated(), id: \.offset) { idx, track in
                                 let key = trackKey(track)
                                 Button {
                                     if isSelecting {
@@ -1385,7 +1384,10 @@ private struct VinylCrateStackView: View {
                 ZStack {
                     Color.clear.contentShape(Rectangle())
 
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    // The 3D stack only draws cards within 4.2 positions of the current drag.
+                    let start = max(0, Int(virtualIndex) - 5)
+                    let visibleItems = items.enumerated().dropFirst(start).prefix(11)
+                    ForEach(visibleItems, id: \.element.id) { idx, item in
                         let delta = CGFloat(idx) - virtualIndex
                         if abs(delta) <= 4.2 {
                             let isFront = abs(delta) < 0.45

@@ -33,9 +33,9 @@ struct PlaylistDetailView: View {
         let rawTracks = playlist?.decodedTracks() ?? []
         let tracks = sortOption.apply(to: rawTracks, query: filterQuery)
         let canDragReorder = sortOption == .defaultOrder && filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSelecting
-        let visibleKeys = Set(tracks.map(trackKey))
+        let visibleKeys = isSelecting ? Set(tracks.map(trackKey)) : []
         let allVisibleSelected = !visibleKeys.isEmpty && visibleKeys.isSubset(of: selectedKeys)
-        let selectedTracks = tracks.filter { selectedKeys.contains(trackKey($0)) }
+        let selectedTracks = selectedKeys.isEmpty ? [] : tracks.filter { selectedKeys.contains(trackKey($0)) }
         let customCoverURL = env.playlistCoverStore.coverURL(for: playlistId)
         let coverURL = customCoverURL ?? rawTracks.first?.artworkURL
 
@@ -172,7 +172,7 @@ struct PlaylistDetailView: View {
                     )
                     .listRowBackground(Color.clear)
                 } else {
-                    ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                    ForEach(tracks.enumerated(), id: \.offset) { idx, track in
                         let key = trackKey(track)
                         Button {
                             if isSelecting {
