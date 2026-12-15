@@ -295,6 +295,36 @@ struct StorageAndPluginManagerTests {
         #expect(!rec.userVariablesSpecJSON.contains("SUPER_SECRET_VALUE"))
     }
 
+    @Test @MainActor func playbackCheckpointsSkipDuplicatesAndRefreshEditedQueues() throws {
+        let container = try makeInMemoryContainer()
+        let store = LibraryStore(modelContext: container.mainContext)
+        let first = Track(id: "1", sourceId: "a", sourceKind: .plugin, title: "Old", artist: "A")
+        let second = Track(id: "1", sourceId: "b", sourceKind: .plugin, title: "Other", artist: "B")
+        let edited = Track(id: "1", sourceId: "a", sourceKind: .plugin, title: "New", artist: "A",
+                           rawPayload: ["token": .string("discard"), "songmid": .string("keep")])
+        func save(_ tracks: [Track], index: Int?, time: Double) {
+            store.savePlaybackSnapshot(PlaybackSnapshot(queue: tracks, currentIndex: index, playMode: .loopAll,
+                                                       positionSeconds: time, preferredQuality: .flac))
+        }
+
+        let queue = [first, second]
+        save(queue, index: 0, time: 0)
+        let record = try #require(container.mainContext.fetch(FetchDescriptor<PlaybackStateRecord>()).first)
+        let firstWrite = record.updatedAt
+        save(queue, index: 0, time: 0)
+        #expect(record.updatedAt == firstWrite)
+        save(queue, index: 1, time: 5.25)
+        #expect(store.loadPlaybackSnapshot()?.currentIndex == 1)
+        #expect(store.loadPlaybackSnapshot()?.positionSeconds == 5.25)
+        save([edited, second], index: 1, time: 5.25)
+        #expect(store.loadPlaybackSnapshot()?.queue == [edited.sanitizedForPersistence(), second])
+        save([second, edited], index: 1, time: 10)
+        let reopened = LibraryStore(modelContext: ModelContext(container))
+        #expect(reopened.loadPlaybackSnapshot()?.queue == [second, edited.sanitizedForPersistence()])
+        save([], index: nil, time: 0)
+        #expect(store.loadPlaybackSnapshot()?.queue.isEmpty == true)
+    }
+
     @Test @MainActor func favoritesAndPlaylistsCRUDAndPlaybackSnapshot() throws {
         let container = try makeInMemoryContainer()
         let store = LibraryStore(modelContext: container.mainContext)

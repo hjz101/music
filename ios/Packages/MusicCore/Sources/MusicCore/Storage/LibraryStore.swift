@@ -162,6 +162,7 @@ public final class LibraryStore {
     private let modelContext: ModelContext
     private var favoriteKeys: Set<String> = []
     private var lastIndexedContentSignature: String?
+    @ObservationIgnored private var lastCheckpoint: (snapshot: PlaybackSnapshot, safeQueue: [Track], data: Data)?
     private let maxHistoryCount = 200
 
     public init(modelContext: ModelContext) {
@@ -631,24 +632,41 @@ public final class LibraryStore {
     }
 
     public func savePlaybackSnapshot(_ snapshot: PlaybackSnapshot) {
+        let descriptor = FetchDescriptor<PlaybackStateRecord>(
+            predicate: #Predicate { $0.key == "default" }
+        )
+        let existing = (try? modelContext.fetch(descriptor))?.first
+        if let lastCheckpoint, lastCheckpoint.snapshot == snapshot, existing?.snapshotJSON == lastCheckpoint.data {
+            return
+        }
+
+        // Progress ticks share the queue's array storage. Compare full values so edits with the same IDs still invalidate it.
+        let safeQueue: [Track]
+        if let lastCheckpoint, lastCheckpoint.snapshot.queue == snapshot.queue {
+            safeQueue = lastCheckpoint.safeQueue
+        } else {
+            safeQueue = snapshot.queue.map { $0.sanitizedForPersistence() }
+        }
         let sanitizedSnapshot = PlaybackSnapshot(
-            queue: snapshot.queue.map { $0.sanitizedForPersistence() },
+            queue: safeQueue,
             currentIndex: snapshot.currentIndex,
             playMode: snapshot.playMode,
             positionSeconds: snapshot.positionSeconds,
             preferredQuality: snapshot.preferredQuality
         )
         guard let data = try? JSONEncoder().encode(sanitizedSnapshot) else { return }
-        let descriptor = FetchDescriptor<PlaybackStateRecord>(
-            predicate: #Predicate { $0.key == "default" }
-        )
-        if let existing = (try? modelContext.fetch(descriptor))?.first {
+        if let existing {
             existing.snapshotJSON = data
             existing.updatedAt = Date()
         } else {
             modelContext.insert(PlaybackStateRecord(key: "default", snapshotJSON: data))
         }
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+            lastCheckpoint = (snapshot, safeQueue, data)
+        } catch {
+            lastCheckpoint = nil
+        }
     }
 
     public func loadPlaybackSnapshot() -> PlaybackSnapshot? {
