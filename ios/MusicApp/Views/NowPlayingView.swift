@@ -6,7 +6,6 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
     @AppStorage("com.hjz101.music.playerVisualStyle") private var visualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @State private var showLyrics = false
     @State private var showQueue = false
@@ -18,7 +17,6 @@ struct NowPlayingView: View {
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
     @State private var isScrubbing = false
-    @State private var scrubValue: TimeInterval = 0
     @State private var dismissDragY: CGFloat = 0
     @State private var stageSwipeOffsetX: CGFloat = 0
     @State private var showHeartBurst = false
@@ -216,10 +214,9 @@ struct NowPlayingView: View {
             LyricsView(
                 track: track,
                 document: player.lyrics,
-                currentTime: player.currentTime,
+                player: player,
                 lyricOffsetSeconds: $lyricOffsetSeconds,
                 hasCustomLyric: track.map { env.lyricOverrideStore.hasCustomLyric(for: $0) } ?? false,
-                onSeek: { player.seek(to: $0) },
                 onTapBackground: {
                     withAnimation(.easeInOut(duration: 0.25)) {
                         showLyrics = false
@@ -487,56 +484,11 @@ struct NowPlayingView: View {
             }
             .padding(.horizontal, isCompact ? 4 : 26)
 
-            VStack(spacing: 4) {
-                let maxDuration = max(player.duration, player.currentTime, 1)
-                GlassScrubber(
-                    value: Binding(
-                        get: { isScrubbing ? scrubValue : player.currentTime },
-                        set: { scrubValue = $0 }
-                    ),
-                    range: 0...maxDuration,
-                    accentColors: env.dynamicArtworkThemeEnabled ? [dynamicAccentPrimary, dynamicAccentSecondary] : nil,
-                    onEditingChanged: { editing in
-                        isScrubbing = editing
-                        if !editing {
-                            player.seek(to: scrubValue)
-                        }
-                    }
-                )
-                HStack {
-                    Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
-                    Spacer()
-                    if track != nil, player.abLoop != nil {
-                        Button {
-                            player.cycleABLoop()
-                        } label: {
-                            Text(abLoopLabel(player.abLoop))
-                                .font(.caption2.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(AppTheme.accentPrimary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(AppTheme.surfacePill, in: Capsule())
-                                .overlay(
-                                    Capsule().strokeBorder(
-                                        AppTheme.accentPrimary.opacity(0.45),
-                                        lineWidth: 0.7
-                                    )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button("清除 A-B 复读", role: .destructive) {
-                                player.clearABLoop()
-                            }
-                        }
-                        .accessibilityLabel("A-B 区间复读")
-                    }
-                    Spacer()
-                    Text(formatTime(player.duration))
-                }
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(AppTheme.textTertiary)
-            }
+            PlaybackProgressControls(
+                player: player,
+                accentColors: env.dynamicArtworkThemeEnabled ? [dynamicAccentPrimary, dynamicAccentSecondary] : nil,
+                isScrubbing: $isScrubbing
+            )
             .padding(.horizontal, isCompact ? 4 : 26)
 
             HStack(spacing: isCompact ? 18 : 26) {
@@ -605,7 +557,7 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
 
             if !showLyrics {
-                inlineLyricsPeek(document: player.lyrics, currentTime: player.currentTime)
+                InlineLyricsPeek(player: player, lyricOffsetSeconds: lyricOffsetSeconds)
                     .padding(.horizontal, isCompact ? 4 : 26)
                     .padding(.bottom, isCompact ? 2 : 12)
                     .onTapGesture {
@@ -936,14 +888,6 @@ struct NowPlayingView: View {
         return full
     }
 
-    private func abLoopLabel(_ loop: ABLoopRange?) -> String {
-        guard let loop else { return "A-B" }
-        if let end = loop.end {
-            return "A-B \(formatTime(loop.start))-\(formatTime(end))"
-        }
-        return "A \(formatTime(loop.start)) → B"
-    }
-
     private func formatPlaybackRate(_ rate: Float) -> String {
         if abs(rate - Float(Int(rate))) < 0.001 {
             return String(format: "%.1fx", rate)
@@ -963,37 +907,6 @@ struct NowPlayingView: View {
         case .countdown:
             let secs = max(0, Int(ceil(player.sleepTimerRemaining ?? 0)))
             return String(format: "%d:%02d", secs / 60, secs % 60)
-        }
-    }
-
-    @ViewBuilder
-    private func inlineLyricsPeek(document: LyricDocument?, currentTime: TimeInterval) -> some View {
-        if let document, !document.lines.isEmpty {
-            let mode = LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
-            let idx = document.activeLineIndex(at: currentTime, extraOffsetSeconds: lyricOffsetSeconds) ?? 0
-            let currentLine = document.lines[idx]
-            let formatted = mode.formattedLines(for: currentLine)
-            let nextFormatted = document.lines.indices.contains(idx + 1)
-                ? mode.formattedLines(for: document.lines[idx + 1]).primary
-                : nil
-            VStack(spacing: 4) {
-                Text(formatted.primary)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppTheme.textPrimary)
-                    .lineLimit(1)
-                if let second = formatted.secondary ?? nextFormatted, !second.isEmpty {
-                    Text(second)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 40)
-        } else {
-            Text(showLyrics ? "轻点返回封面" : "轻点封面查看歌词")
-                .font(.caption)
-                .foregroundStyle(AppTheme.textTertiary)
-                .frame(maxWidth: .infinity, minHeight: 40)
         }
     }
 
@@ -1037,12 +950,6 @@ struct NowPlayingView: View {
         withAnimation(.easeOut(duration: 0.16)) {
             isFastForwarding2x = false
         }
-    }
-
-    private func formatTime(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
-        let total = Int(seconds)
-        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     @ViewBuilder
@@ -1102,4 +1009,114 @@ struct NowPlayingView: View {
             .accessibilityLabel("离线下载")
         }
     }
+}
+
+private struct PlaybackProgressControls: View {
+    let player: AudioPlayerService
+    let accentColors: [Color]?
+    @Binding var isScrubbing: Bool
+    @State private var scrubValue: TimeInterval = 0
+
+    var body: some View {
+        VStack(spacing: 4) {
+            let maxDuration = max(player.duration, player.currentTime, 1)
+            GlassScrubber(
+                value: Binding(
+                    get: { isScrubbing ? scrubValue : player.currentTime },
+                    set: { scrubValue = $0 }
+                ),
+                range: 0...maxDuration,
+                accentColors: accentColors,
+                onEditingChanged: { editing in
+                    isScrubbing = editing
+                    if !editing {
+                        player.seek(to: scrubValue)
+                    }
+                }
+            )
+            HStack {
+                Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
+                Spacer()
+                if player.currentTrack != nil, player.abLoop != nil {
+                    Button {
+                        player.cycleABLoop()
+                    } label: {
+                        Text(abLoopLabel(player.abLoop))
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(AppTheme.surfacePill, in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    AppTheme.accentPrimary.opacity(0.45),
+                                    lineWidth: 0.7
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("清除 A-B 复读", role: .destructive) {
+                            player.clearABLoop()
+                        }
+                    }
+                    .accessibilityLabel("A-B 区间复读")
+                }
+                Spacer()
+                Text(formatTime(player.duration))
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(AppTheme.textTertiary)
+        }
+    }
+}
+
+private struct InlineLyricsPeek: View {
+    let player: AudioPlayerService
+    let lyricOffsetSeconds: TimeInterval
+    @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
+
+    var body: some View {
+        if let document = player.lyrics, !document.lines.isEmpty {
+            let mode = LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
+            let idx = document.activeLineIndex(at: player.currentTime, extraOffsetSeconds: lyricOffsetSeconds) ?? 0
+            let currentLine = document.lines[idx]
+            let formatted = mode.formattedLines(for: currentLine)
+            let nextFormatted = document.lines.indices.contains(idx + 1)
+                ? mode.formattedLines(for: document.lines[idx + 1]).primary
+                : nil
+            VStack(spacing: 4) {
+                Text(formatted.primary)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+                if let second = formatted.secondary ?? nextFormatted, !second.isEmpty {
+                    Text(second)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+        } else {
+            Text("轻点封面查看歌词")
+                .font(.caption)
+                .foregroundStyle(AppTheme.textTertiary)
+                .frame(maxWidth: .infinity, minHeight: 40)
+        }
+    }
+}
+
+private func abLoopLabel(_ loop: ABLoopRange?) -> String {
+    guard let loop else { return "A-B" }
+    if let end = loop.end {
+        return "A-B \(formatTime(loop.start))-\(formatTime(end))"
+    }
+    return "A \(formatTime(loop.start)) → B"
+}
+
+private func formatTime(_ seconds: TimeInterval) -> String {
+    guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+    let total = Int(seconds)
+    return String(format: "%d:%02d", total / 60, total % 60)
 }

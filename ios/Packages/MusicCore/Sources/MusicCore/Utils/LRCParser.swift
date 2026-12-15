@@ -87,9 +87,7 @@ public struct LyricDocument: Equatable, Sendable {
     public let offsetMilliseconds: Int
     public let isSynced: Bool
 
-    public var hasTranslation: Bool {
-        lines.contains { ($0.translation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) }
-    }
+    public let hasTranslation: Bool
 
     public var hasWordTiming: Bool {
         lines.contains { !$0.segments.isEmpty }
@@ -99,6 +97,7 @@ public struct LyricDocument: Equatable, Sendable {
         self.lines = lines
         self.offsetMilliseconds = offsetMilliseconds
         self.isSynced = isSynced
+        self.hasTranslation = lines.contains { $0.translation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
     }
 
     public func activeLineIndex(at time: TimeInterval, extraOffsetSeconds: TimeInterval = 0) -> Int? {

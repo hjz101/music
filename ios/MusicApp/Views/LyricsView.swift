@@ -4,10 +4,9 @@ import SwiftUI
 struct LyricsView: View {
     let track: Track?
     let document: LyricDocument?
-    let currentTime: TimeInterval
+    let player: AudioPlayerService
     @Binding var lyricOffsetSeconds: Double
     var hasCustomLyric: Bool = false
-    let onSeek: (TimeInterval) -> Void
     let onTapBackground: () -> Void
     var onImportLRC: (() -> Void)? = nil
     var onRemoveCustomLRC: (() -> Void)? = nil
@@ -23,6 +22,7 @@ struct LyricsView: View {
     @State private var searchQuery = ""
     @State private var showShareCard = false
     @State private var showToolsExpanded = false
+    @State private var activeLineID: Int?
     @State private var pronunciationCache: [Int: String] = [:]
 
     private var lyricDisplayMode: LyricDisplayMode {
@@ -31,16 +31,6 @@ struct LyricsView: View {
 
     private var pronunciationMode: LyricPronunciationMode {
         LyricPronunciationMode(rawValue: pronunciationModeRaw) ?? .off
-    }
-
-    private func filteredLines(in document: LyricDocument) -> [(index: Int, line: LyricLine)] {
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let enumerated = Array(document.lines.enumerated()).map { (index: $0.offset, line: $0.element) }
-        guard !trimmed.isEmpty else { return enumerated }
-        return enumerated.filter { entry in
-            entry.line.text.localizedCaseInsensitiveContains(trimmed)
-                || (entry.line.translation?.localizedCaseInsensitiveContains(trimmed) ?? false)
-        }
     }
 
     var body: some View {
@@ -100,9 +90,12 @@ struct LyricsView: View {
                         .background(AppTheme.surfacePill, in: Capsule())
                 }
 
-                let activeIndex = document.activeLineIndex(at: currentTime, extraOffsetSeconds: lyricOffsetSeconds)
-                let visibleLines = filteredLines(in: document)
-                let isFiltering = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isFiltering = !query.isEmpty
+                let visibleLines = isFiltering ? document.lines.filter {
+                    $0.text.localizedCaseInsensitiveContains(query)
+                        || $0.translation?.localizedCaseInsensitiveContains(query) == true
+                } : document.lines
 
                 if visibleLines.isEmpty {
                     VStack(spacing: 8) {
@@ -118,16 +111,16 @@ struct LyricsView: View {
                     ScrollViewReader { proxy in
                         ScrollView(showsIndicators: false) {
                             LazyVStack(spacing: 18) {
-                                ForEach(visibleLines, id: \.line.id) { entry in
+                                ForEach(visibleLines) { line in
                                     lyricRow(
-                                        line: entry.line,
-                                        isActive: isFiltering || !document.isSynced ? true : (entry.index == activeIndex),
+                                        line: line,
+                                        isActive: isFiltering || !document.isSynced || line.id == activeLineID,
                                         isSynced: document.isSynced && !isFiltering
                                     )
-                                    .id(entry.line.id)
+                                    .id(line.id)
                                     .onTapGesture {
                                         if document.isSynced {
-                                            onSeek(max(0, entry.line.time - lyricOffsetSeconds))
+                                            player.seek(to: max(0, line.time - lyricOffsetSeconds))
                                             if isFiltering {
                                                 searchQuery = ""
                                                 showSearchBar = false
@@ -152,22 +145,10 @@ struct LyricsView: View {
                                 endPoint: .bottom
                             )
                         )
-                        .onAppear {
-                            guard !isFiltering, document.isSynced, let activeIndex, document.lines.indices.contains(activeIndex) else { return }
-                            proxy.scrollTo(document.lines[activeIndex].id, anchor: .center)
-                        }
-                        .onChange(of: activeIndex) { _, newIndex in
-                            guard !isFiltering, document.isSynced, let newIndex, document.lines.indices.contains(newIndex) else { return }
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                                proxy.scrollTo(document.lines[newIndex].id, anchor: .center)
-                            }
-                        }
-                        .onChange(of: isFiltering) { _, filteringNow in
-                            guard !filteringNow, document.isSynced, let activeIndex, document.lines.indices.contains(activeIndex) else { return }
-                            DispatchQueue.main.async {
-                                proxy.scrollTo(document.lines[activeIndex].id, anchor: .center)
-                            }
-                        }
+                        .modifier(LyricFollower(
+                            player: player, document: document, offset: lyricOffsetSeconds,
+                            isFiltering: isFiltering, activeLineID: $activeLineID, proxy: proxy
+                        ))
                     }
                 }
 
@@ -189,7 +170,7 @@ struct LyricsView: View {
                             LyricShareCardView(
                                 track: track,
                                 lines: document.lines,
-                                initialActiveIndex: activeIndex
+                                initialActiveIndex: document.activeLineIndex(at: player.currentTime, extraOffsetSeconds: lyricOffsetSeconds)
                             )
                         }
                     }
@@ -232,7 +213,6 @@ struct LyricsView: View {
         let baseMainSize: CGFloat = (isSynced && isActive) ? 21 : 16
         let baseSubSize: CGFloat = (isSynced && isActive) ? 14 : 12
         let formatted = lyricDisplayMode.formattedLines(for: line)
-        let effectiveTime = currentTime + lyricOffsetSeconds
         let showKaraoke = isSynced && isActive && !line.segments.isEmpty && lyricDisplayMode != .translationOnly
         let pronunciation = pronunciationMode != .off ? pronunciationCache[line.id] : nil
 
@@ -245,7 +225,7 @@ struct LyricsView: View {
             }
 
             if showKaraoke {
-                Text(karaokeAttributedText(for: line.segments, at: effectiveTime))
+                KaraokeText(player: player, segments: line.segments, offset: lyricOffsetSeconds)
                     .font(.system(size: baseMainSize * clampedScale, weight: .bold))
                     .multilineTextAlignment(.center)
             } else {
@@ -266,23 +246,6 @@ struct LyricsView: View {
         .padding(.horizontal, 28)
         .scaleEffect((isSynced && isActive) ? 1.03 : 1.0)
         .animation(.easeInOut(duration: 0.22), value: isActive)
-    }
-
-    private func karaokeAttributedText(for segments: [LyricWordSegment], at time: TimeInterval) -> AttributedString {
-        var result = AttributedString()
-        for seg in segments {
-            var piece = AttributedString(seg.text)
-            let p = seg.progress(at: time)
-            if p >= 0.5 {
-                piece.foregroundColor = AppTheme.accentPrimary
-            } else if p > 0 {
-                piece.foregroundColor = AppTheme.textPrimary
-            } else {
-                piece.foregroundColor = AppTheme.textPrimary.opacity(0.42)
-            }
-            result.append(piece)
-        }
-        return result
     }
 
     private func pronunciationTaskId(document: LyricDocument?) -> String {
@@ -530,6 +493,58 @@ struct LyricsView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+}
+
+// Only this modifier and the active karaoke text observe every playback tick.
+private struct LyricFollower: ViewModifier {
+    let player: AudioPlayerService
+    let document: LyricDocument
+    let offset: TimeInterval
+    let isFiltering: Bool
+    @Binding var activeLineID: Int?
+    let proxy: ScrollViewProxy
+
+    func body(content: Content) -> some View {
+        let index = document.isSynced && !isFiltering
+            ? document.activeLineIndex(at: player.currentTime, extraOffsetSeconds: offset) : nil
+        let lineID = index.map { document.lines[$0].id }
+        content.onChange(of: lineID, initial: true) { previous, next in
+            activeLineID = next
+            guard document.isSynced, !isFiltering else { return }
+            guard let next else {
+                if let first = document.lines.first { proxy.scrollTo(first.id, anchor: .center) }
+                return
+            }
+            let animate = previous != nil && previous != next
+            withAnimation(animate ? .spring(response: 0.35, dampingFraction: 0.85) : nil) {
+                proxy.scrollTo(next, anchor: .center)
+            }
+        }
+    }
+}
+
+private struct KaraokeText: View {
+    let player: AudioPlayerService
+    let segments: [LyricWordSegment]
+    let offset: TimeInterval
+
+    var body: some View {
+        let time = player.currentTime + offset
+        var result = AttributedString()
+        for seg in segments {
+            var piece = AttributedString(seg.text)
+            let p = seg.progress(at: time)
+            if p >= 0.5 {
+                piece.foregroundColor = AppTheme.accentPrimary
+            } else if p > 0 {
+                piece.foregroundColor = AppTheme.textPrimary
+            } else {
+                piece.foregroundColor = AppTheme.textPrimary.opacity(0.42)
+            }
+            result.append(piece)
+        }
+        return Text(result)
     }
 }
 

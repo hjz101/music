@@ -4,6 +4,18 @@ import Testing
 
 @Suite("M9.2 Bilingual Lyrics & Enhanced LRC")
 struct M9BilingualLyricsTests {
+    @Test("Empty translations do not enable translation controls and lyric timing follows backward seeks")
+    func translationAndSeekBoundaries() {
+        let first = LyricLine(id: 30, time: 2, text: "First", translation: " \n\t ")
+        let last = LyricLine(id: 40, time: 6, text: "Last", translation: "末行")
+        #expect(!LyricDocument(lines: [first]).hasTranslation)
+        let document = LyricDocument(lines: [first, last])
+        #expect(document.hasTranslation)
+        #expect(document.activeLineIndex(at: 6) == 1)
+        #expect(document.activeLineIndex(at: 5.9) == 0)
+        #expect(document.activeLineIndex(at: 2, extraOffsetSeconds: -0.5) == nil)
+    }
+
     @Test("Single-file dual-timestamp bilingual LRC merges pairs while keeping 3+ header credit lines separate")
     func inlineDualTimestampBilingualMerge() {
         let lrc = """
