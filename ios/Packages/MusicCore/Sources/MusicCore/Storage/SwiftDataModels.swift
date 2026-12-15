@@ -177,6 +177,7 @@ public final class UserPlaylistRecord {
     @Attribute(.unique) public var playlistId: String
     public var name: String
     public var tracksJSON: Data
+    @Transient private var decoded: (data: Data, tracks: [Track])?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -195,7 +196,12 @@ public final class UserPlaylistRecord {
     }
 
     public func decodedTracks() -> [Track] {
-        (try? JSONDecoder().decode([Track].self, from: tracksJSON)) ?? []
+        // Key by the payload itself so edits and SwiftData rollbacks both invalidate the cached value.
+        let data = tracksJSON
+        if let decoded, decoded.data == data { return decoded.tracks }
+        let tracks = (try? JSONDecoder().decode([Track].self, from: data)) ?? []
+        decoded = (data, tracks)
+        return tracks
     }
 }
 
@@ -216,6 +222,7 @@ public final class PlaybackStateRecord {
 public final class DownloadedTrackRecord {
     @Attribute(.unique) public var trackKey: String
     public var trackJSON: Data
+    @Transient private var decoded: (data: Data, track: Track?)?
     public var fileName: String
     public var qualityRaw: String
     public var byteSize: Int64
@@ -242,7 +249,11 @@ public final class DownloadedTrackRecord {
     }
 
     public func decodedTrack() -> Track? {
-        try? JSONDecoder().decode(Track.self, from: trackJSON)
+        let data = trackJSON
+        if let decoded, decoded.data == data { return decoded.track }
+        let track = try? JSONDecoder().decode(Track.self, from: data)
+        decoded = (data, track)
+        return track
     }
 }
 

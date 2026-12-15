@@ -295,6 +295,37 @@ struct StorageAndPluginManagerTests {
         #expect(!rec.userVariablesSpecJSON.contains("SUPER_SECRET_VALUE"))
     }
 
+    @Test @MainActor func decodedTracksFollowPayloadChangesAndRollbackWithoutDirtyingRecords() throws {
+        let container = try ModelContainer(for: UserPlaylistRecord.self, DownloadedTrackRecord.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let a = Track(id: "1", sourceId: "test", sourceKind: .plugin, title: "A", artist: "Singer")
+        let b = Track(id: "1", sourceId: "test", sourceKind: .plugin, title: "B", artist: "Singer")
+        let encoder = JSONEncoder()
+        let playlist = UserPlaylistRecord(name: "List", tracksJSON: try encoder.encode([a]))
+        let download = DownloadedTrackRecord(trackKey: "test::1", trackJSON: try encoder.encode(a),
+                                             fileName: "1.mp3", quality: .q320k, byteSize: 1)
+        context.insert(playlist)
+        context.insert(download)
+        try context.save()
+        for _ in 0..<2 {
+            #expect(playlist.decodedTracks() == [a])
+            #expect(download.decodedTrack() == a)
+        }
+        #expect(!context.hasChanges)
+        playlist.tracksJSON = try encoder.encode([b])
+        download.trackJSON = try encoder.encode(b)
+        #expect(playlist.decodedTracks() == [b])
+        #expect(download.decodedTrack() == b)
+        playlist.tracksJSON = Data()
+        download.trackJSON = Data()
+        #expect(playlist.decodedTracks().isEmpty)
+        #expect(download.decodedTrack() == nil)
+        context.rollback()
+        #expect(playlist.decodedTracks() == [a])
+        #expect(download.decodedTrack() == a)
+    }
+
     @Test @MainActor func playbackCheckpointsSkipDuplicatesAndRefreshEditedQueues() throws {
         let container = try makeInMemoryContainer()
         let store = LibraryStore(modelContext: container.mainContext)
