@@ -191,15 +191,7 @@ public final class LibraryStore {
         )
         playlists = (try? modelContext.fetch(playlistDescriptor)) ?? []
 
-        if hasPlayHistoryEntity {
-            let historyDescriptor = FetchDescriptor<PlayHistoryRecord>(
-                sortBy: [SortDescriptor(\.playedAt, order: .reverse)]
-            )
-            let historyRecords = (try? modelContext.fetch(historyDescriptor)) ?? []
-            playHistory = historyRecords.compactMap { $0.decodedTrack() }
-        } else {
-            playHistory = []
-        }
+        reloadPlayHistory()
 
         let contentSignature = favRecords.map(\.trackKey).joined(separator: "|")
             + "##"
@@ -667,6 +659,15 @@ public final class LibraryStore {
         return try? JSONDecoder().decode(PlaybackSnapshot.self, from: record.snapshotJSON)
     }
 
+    private func reloadPlayHistory() {
+        guard hasPlayHistoryEntity else { return }
+        let descriptor = FetchDescriptor<PlayHistoryRecord>(
+            sortBy: [SortDescriptor(\.playedAt, order: .reverse)]
+        )
+        let records = (try? modelContext.fetch(descriptor)) ?? []
+        playHistory = records.compactMap { $0.decodedTrack() }
+    }
+
     public func recordPlay(_ track: Track, at date: Date = Date()) {
         guard hasPlayHistoryEntity else { return }
         let key = Self.trackKey(track)
@@ -687,7 +688,8 @@ public final class LibraryStore {
         let allDescriptor = FetchDescriptor<PlayHistoryRecord>(
             sortBy: [SortDescriptor(\.playedAt, order: .reverse)]
         )
-        if let all = try? modelContext.fetch(allDescriptor), all.count > maxHistoryCount {
+        let all = try? modelContext.fetch(allDescriptor)
+        if let all, all.count > maxHistoryCount {
             for overflow in all.dropFirst(maxHistoryCount) {
                 modelContext.delete(overflow)
             }
@@ -719,7 +721,11 @@ public final class LibraryStore {
 
         try? modelContext.save()
         historyRevision &+= 1
-        reload()
+        if let all {
+            playHistory = all.prefix(maxHistoryCount).compactMap { $0.decodedTrack() }
+        } else {
+            reloadPlayHistory()
+        }
     }
 
     public func removeFromPlayHistory(_ track: Track) {
@@ -747,7 +753,7 @@ public final class LibraryStore {
         if didDelete {
             try? modelContext.save()
             historyRevision &+= 1
-            reload()
+            reloadPlayHistory()
         }
     }
 
@@ -769,7 +775,7 @@ public final class LibraryStore {
         }
         try? modelContext.save()
         historyRevision &+= 1
-        reload()
+        reloadPlayHistory()
     }
 
     public func recordListenDuration(_ seconds: TimeInterval, for track: Track, at date: Date = Date()) {

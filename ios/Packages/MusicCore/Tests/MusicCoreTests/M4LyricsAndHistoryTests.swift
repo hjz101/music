@@ -85,6 +85,8 @@ struct M4LyricsAndHistoryTests {
         )
         let t2 = Track(id: "2", sourceId: "local", sourceKind: .local, title: "Second", artist: "B")
 
+        var favoriteUpdates = 0
+        store.onFavoritesChanged = { favoriteUpdates += 1 }
         let now = Date()
         store.recordPlay(t1, at: now.addingTimeInterval(-60))
         store.recordPlay(t2, at: now.addingTimeInterval(-30))
@@ -100,6 +102,9 @@ struct M4LyricsAndHistoryTests {
 
         store.clearPlayHistory()
         #expect(store.playHistory.isEmpty)
+        #expect(favoriteUpdates == 0)
+        store.toggleFavorite(t2)
+        #expect(favoriteUpdates == 1)
     }
 
     @Test("AudioPlayerService invokes onTrackStarted and localLyricsLookup for local tracks")
