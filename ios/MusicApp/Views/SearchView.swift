@@ -316,7 +316,7 @@ struct SearchView: View {
             .padding(.vertical, 44)
             .glassCard(cornerRadius: 22)
         } else {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(trackResults.enumerated()), id: \.offset) { idx, track in
                     Button {
                         env.playerService.play(tracks: trackResults, startIndex: idx)

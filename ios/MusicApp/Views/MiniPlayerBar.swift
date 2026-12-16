@@ -5,13 +5,6 @@ struct MiniPlayerBar: View {
     @Environment(AppEnvironment.self) private var env
     let onTap: () -> Void
 
-    private var progressRatio: Double {
-        let dur = env.playerService.duration
-        let cur = env.playerService.currentTime
-        guard dur.isFinite, dur > 0, cur.isFinite else { return 0 }
-        return min(1, max(0, cur / dur))
-    }
-
     var body: some View {
         if let track = env.playerService.currentTrack {
             VStack(spacing: 0) {
@@ -77,18 +70,11 @@ struct MiniPlayerBar: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
 
-                // Hairline progress bar
-                GeometryReader { geo in
-                    let barWidth = geo.size.width.isFinite ? max(0, geo.size.width * progressRatio) : 0
-                    ZStack(alignment: .leading) {
-                        AppTheme.surfaceSubtle
-                        AppTheme.accentInk.opacity(0.42)
-                            .frame(width: barWidth)
-                    }
-                }
-                .frame(height: 2)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 1)
+                // Hairline progress bar isolated so currentTime ticks never re-render the capsule or artwork.
+                MiniPlayerProgressBar(player: env.playerService)
+                    .frame(height: 2)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 1)
             }
             .background {
                 Capsule()
@@ -102,6 +88,28 @@ struct MiniPlayerBar: View {
             .shadow(color: AppTheme.softShadow, radius: 18, y: 8)
             .contentShape(Capsule())
             .onTapGesture(perform: onTap)
+        }
+    }
+}
+
+private struct MiniPlayerProgressBar: View {
+    let player: AudioPlayerService
+
+    private var progressRatio: Double {
+        let dur = player.duration
+        let cur = player.currentTime
+        guard dur.isFinite, dur > 0, cur.isFinite else { return 0 }
+        return min(1, max(0, cur / dur))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let barWidth = geo.size.width.isFinite ? max(0, geo.size.width * progressRatio) : 0
+            ZStack(alignment: .leading) {
+                AppTheme.surfaceSubtle
+                AppTheme.accentInk.opacity(0.42)
+                    .frame(width: barWidth)
+            }
         }
     }
 }

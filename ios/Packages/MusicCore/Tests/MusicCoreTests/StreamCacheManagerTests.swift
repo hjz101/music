@@ -103,4 +103,18 @@ struct StreamCacheManagerTests {
         #expect(cache.currentUsageBytes() == 0)
         #expect(cache.completeCachedSource(for: t1, quality: .q320k) == nil)
     }
+
+    @Test func payloadSnifferRejectsHTMLErrorAndJSONButAllowsRealAudioMagicBytes() {
+        #expect(CachingResourceLoaderDelegate.isLikelyNonAudioErrorPayload(Data("<!DOCTYPE html><html>403</html>".utf8)))
+        #expect(CachingResourceLoaderDelegate.isLikelyNonAudioErrorPayload(Data("  \n<html>Forbidden</html>".utf8)))
+        #expect(CachingResourceLoaderDelegate.isLikelyNonAudioErrorPayload(Data("<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>".utf8)))
+        #expect(CachingResourceLoaderDelegate.isLikelyNonAudioErrorPayload(Data("{\"code\":403,\"msg\":\"expired\"}".utf8)))
+
+        // Real audio / HLS signatures must never trigger false positives.
+        #expect(!CachingResourceLoaderDelegate.isLikelyNonAudioErrorPayload(Data([0x49, 0x44, 0x33, 0x04, 0x00]))) // ID3 MP3
+        #expect(!CachingResourceLoaderDelegate.isLikelyNonAudioErrorPayload(Data([0xFF, 0xFB, 0x90, 0x64])))       // Raw MP3 sync
+        #expect(!CachingResourceLoaderDelegate.isLikelyNonAudioErrorPayload(Data([0x66, 0x4C, 0x61, 0x43, 0x00]))) // fLaC
+        #expect(!CachingResourceLoaderDelegate.isLikelyNonAudioErrorPayload(Data([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70]))) // M4A ftyp
+        #expect(!CachingResourceLoaderDelegate.isLikelyNonAudioErrorPayload(Data("#EXTM3U\n#EXT-X-VERSION:3\n".utf8)))
+    }
 }

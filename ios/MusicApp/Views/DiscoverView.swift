@@ -1962,15 +1962,12 @@ struct SmartPlaylistsSection: View {
     }
 
     private var refreshFingerprint: String {
-        let folderCount = env.localLibraryManager.folderTracksById.values.reduce(0) { $0 + $1.count }
-        return "\(env.libraryStore.historyRevision)-\(env.libraryStore.favorites.count)-\(env.downloadManager.downloadedRecords.count)-\(env.localLibraryManager.singleTracks.count)-\(folderCount)"
+        "\(env.libraryStore.historyRevision)-\(env.libraryStore.favorites.count)-\(env.downloadManager.downloadedRecords.count)-\(env.localLibraryManager.allTracks.count)"
     }
 
     private func recompute() {
-        let allLocal = env.localLibraryManager.singleTracks
-            + env.localLibraryManager.folderTracksById.values.flatMap { $0 }
         smartPlaylists = env.libraryStore.computeSmartPlaylists(
-            localTracks: allLocal,
+            localTracks: env.localLibraryManager.allTracks,
             downloadedRecords: env.downloadManager.downloadedRecords
         )
     }
@@ -2072,10 +2069,8 @@ struct SmartPlaylistDetailView: View {
         .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.large)
         .task {
-            let allLocal = env.localLibraryManager.singleTracks
-                + env.localLibraryManager.folderTracksById.values.flatMap { $0 }
             let all = env.libraryStore.computeSmartPlaylists(
-                localTracks: allLocal,
+                localTracks: env.localLibraryManager.allTracks,
                 downloadedRecords: env.downloadManager.downloadedRecords
             )
             tracks = all.first(where: { $0.kind == kind })?.tracks ?? []

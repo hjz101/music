@@ -536,6 +536,28 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard let ctx = lock.withLock({ taskContexts[dataTask.taskIdentifier] }) else { return }
         let chunkOffset = ctx.streamCursor
+
+        if chunkOffset == 0, !data.isEmpty, Self.isLikelyNonAudioErrorPayload(data) {
+            bypassCache()
+            let removed = lock.withLock { () -> TaskContext? in
+                let r = taskContexts.removeValue(forKey: dataTask.taskIdentifier)
+                if let req = r?.loadingRequest {
+                    tasksByRequestId.removeValue(forKey: ObjectIdentifier(req))
+                }
+                return r
+            }
+            if let removed, !removed.loadingRequest.isCancelled, !removed.loadingRequest.isFinished {
+                let err = NSError(
+                    domain: "MusicCore.StreamCache",
+                    code: -1016,
+                    userInfo: [NSLocalizedDescriptionKey: "音源返回了非音频错误页（HTML/JSON），请切换音质或音源"]
+                )
+                removed.loadingRequest.finishLoading(with: err)
+            }
+            dataTask.cancel()
+            return
+        }
+
         ctx.streamCursor += Int64(data.count)
 
         var shouldCompleteEarly = false
@@ -689,6 +711,14 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
         }
 
         if let (tmpURL, total, ctype) = readyToPersist {
+            if let headHandle = try? FileHandle(forReadingFrom: tmpURL) {
+                let head = (try? headHandle.read(upToCount: 512)) ?? Data()
+                try? headHandle.close()
+                if Self.isLikelyNonAudioErrorPayload(head) {
+                    try? FileManager.default.removeItem(at: tmpURL)
+                    return
+                }
+            }
             let ext = DownloadManager.inferExtension(url: originalURL, contentType: ctype, quality: quality)
             do {
                 try cacheManager.storeCompleteFile(
@@ -741,6 +771,82 @@ public final class CachingResourceLoaderDelegate: NSObject, AVAssetResourceLoade
             || mime == "text/plain"
             || mime == "application/xml"
             || mime == "text/xml"
+    }
+
+    /// Detects HTML/XML/JSON error pages disguised under `application/octet-stream` or missing Content-Type
+    /// so they never poison the on-disk stream cache or stall AVPlayer.
+    public static func isLikelyNonAudioErrorPayload(_ data: Data) -> Bool {
+        guard !data.isEmpty else { return false }
+        let slice = data.prefix(512)
+        let bytes = Array(slice)
+
+        // Known binary audio / container / HLS signatures are never error payloads.
+        if bytes.count >= 4 {
+            if (bytes[0] == 0x49 && bytes[1] == 0x44 && bytes[2] == 0x33) // ID3
+                || (bytes[0] == 0x66 && bytes[1] == 0x4C && bytes[2] == 0x61 && bytes[3] == 0x43) // fLaC
+                || (bytes[0] == 0x4F && bytes[1] == 0x67 && bytes[2] == 0x67 && bytes[3] == 0x53) // OggS
+                || (bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46) // RIFF (WAV)
+                || (bytes[0] == 0x46 && bytes[1] == 0x4F && bytes[2] == 0x52 && bytes[3] == 0x4D) // FORM (AIFF)
+                || (bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3) // EBML (WebM/MKA)
+            {
+                return false
+            }
+        }
+        if bytes.count >= 8,
+           bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70 { // ISO BMFF ftyp (M4A/MP4)
+            return false
+        }
+        if bytes.count >= 2, bytes[0] == 0xFF, (bytes[1] & 0xE0) == 0xE0 { // MP3 / ADTS AAC frame sync
+            return false
+        }
+
+        // Skip optional UTF-8 BOM and leading ASCII whitespace.
+        var start = 0
+        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
+            start = 3
+        }
+        while start < bytes.count {
+            let b = bytes[start]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                start += 1
+            } else {
+                break
+            }
+        }
+        guard start < bytes.count else { return false }
+
+        let trimmedData = Data(bytes[start...])
+        guard let text = String(data: trimmedData, encoding: .utf8) else {
+            return false
+        }
+        let lower = text.lowercased()
+        if lower.hasPrefix("#extm3u") {
+            return false
+        }
+        if lower.hasPrefix("<!doctype html")
+            || lower.hasPrefix("<html")
+            || lower.hasPrefix("<head")
+            || lower.hasPrefix("<body")
+            || lower.hasPrefix("<?xml")
+            || lower.hasPrefix("<error")
+            || lower.hasPrefix("<title")
+            || lower.hasPrefix("<script")
+            || lower.hasPrefix("<svg")
+        {
+            return true
+        }
+        if lower.hasPrefix("{") {
+            if lower.contains("\"code\"")
+                || lower.contains("\"error\"")
+                || lower.contains("\"message\"")
+                || lower.contains("\"msg\"")
+                || lower.contains("\"status\"")
+                || lower.contains("\"err\"")
+            {
+                return true
+            }
+        }
+        return false
     }
 
     public static func utiString(

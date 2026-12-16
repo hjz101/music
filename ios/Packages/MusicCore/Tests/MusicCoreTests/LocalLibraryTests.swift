@@ -167,5 +167,43 @@ struct LocalLibraryTests {
 
         try manager.removeFolder(id: folderRec.folderId)
         #expect(manager.folders.isEmpty)
+        #expect(manager.allTracks.isEmpty)
+    }
+
+    @Test @MainActor func cachedAllTracksStaysSynchronizedAcrossSingleAndFolderMutations() async throws {
+        let container = try makeLocalContainer()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("loc-all-\(UUID().uuidString)")
+        let artDir = root.appendingPathComponent("art")
+        let folder = root.appendingPathComponent("Album")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let singleFile = root.appendingPathComponent("single.mp3")
+        let folderFile = folder.appendingPathComponent("folder-song.flac")
+        try Data("MP3".utf8).write(to: singleFile)
+        try Data("FLAC".utf8).write(to: folderFile)
+
+        let manager = LocalLibraryManager(
+            modelContext: container.mainContext,
+            artworkDirectory: artDir,
+            metadataReader: StubMetadataReader(artworkData: nil),
+            ubiquitousChecker: StubUbiquitousChecker(evictedFilenames: [])
+        )
+        #expect(manager.allTracks.isEmpty)
+
+        let importedSingle = try await manager.importFile(url: singleFile)
+        #expect(manager.allTracks.map(\.id) == [importedSingle.id])
+
+        let importedFolder = try await manager.importFolder(url: folder)
+        #expect(manager.allTracks.count == 2)
+        #expect(manager.allTracks.contains(where: { $0.id == importedSingle.id }))
+        #expect(manager.allTracks.contains(where: { $0.sourceId == "local.folder.\(importedFolder.folderId)" }))
+
+        try manager.removeTrack(id: importedSingle.id)
+        #expect(manager.allTracks.count == 1)
+        #expect(manager.allTracks.first?.sourceId == "local.folder.\(importedFolder.folderId)")
+
+        try manager.removeFolder(id: importedFolder.folderId)
+        #expect(manager.allTracks.isEmpty)
     }
 }

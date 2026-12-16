@@ -178,11 +178,8 @@ public final class LocalLibraryManager {
     public private(set) var singleTracks: [Track] = []
     public private(set) var folders: [LocalFolderRecord] = []
     public private(set) var folderTracksById: [String: [Track]] = [:]
+    public private(set) var allTracks: [Track] = []
     public var onTracksChanged: (@MainActor () -> Void)?
-
-    public var allTracks: [Track] {
-        singleTracks + folders.flatMap { folderTracksById[$0.folderId] ?? [] }
-    }
 
     private let modelContext: ModelContext
     private let artworkDirectory: URL
@@ -222,6 +219,7 @@ public final class LocalLibraryManager {
         for (folderId, baseTracks) in baseFolderTracksById {
             folderTracksById[folderId] = baseTracks.map { applyMetadataOverride($0) }
         }
+        rebuildAllTracks()
         onTracksChanged?()
     }
 
@@ -335,6 +333,7 @@ public final class LocalLibraryManager {
         let scanned = await scanFolderRecursive(folderId: record.folderId, rootURL: accessibleURL)
         baseFolderTracksById[record.folderId] = scanned
         folderTracksById[record.folderId] = scanned.map { applyMetadataOverride($0) }
+        rebuildAllTracks()
         onTracksChanged?()
         return record
     }
@@ -372,6 +371,7 @@ public final class LocalLibraryManager {
             )
         }
         try? modelContext.save()
+        rebuildAllTracks()
         onTracksChanged?()
     }
 
@@ -843,7 +843,21 @@ public final class LocalLibraryManager {
             sortBy: [SortDescriptor(\.name, order: .forward)]
         )
         folders = (try? modelContext.fetch(folderDesc)) ?? []
+        rebuildAllTracks()
         onTracksChanged?()
+    }
+
+    private func rebuildAllTracks() {
+        var combined: [Track] = []
+        let folderCount = folders.reduce(0) { $0 + (folderTracksById[$1.folderId]?.count ?? 0) }
+        combined.reserveCapacity(singleTracks.count + folderCount)
+        combined.append(contentsOf: singleTracks)
+        for folder in folders {
+            if let tracks = folderTracksById[folder.folderId] {
+                combined.append(contentsOf: tracks)
+            }
+        }
+        allTracks = combined
     }
 
     private func applyMetadataOverride(_ track: Track) -> Track {

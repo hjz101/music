@@ -188,6 +188,19 @@ struct PastelMeshBackground: View {
     var artworkOpacity: Double = 0.26
     var isNowPlaying: Bool = false
 
+    @State private var loadedArtwork: UIImage?
+    @State private var loadedArtworkURL: URL?
+
+    private static let backdropMaxPixels = 160
+
+    private var activeArtwork: UIImage? {
+        guard let artworkURL else { return nil }
+        if loadedArtworkURL == artworkURL, let loadedArtwork {
+            return loadedArtwork
+        }
+        return ArtworkImageCache.shared.cachedImage(for: artworkURL, maxPixelSize: Self.backdropMaxPixels)
+    }
+
     var body: some View {
         let isDark = colorScheme == .dark
         GeometryReader { geo in
@@ -230,22 +243,16 @@ struct PastelMeshBackground: View {
                         .offset(x: -geo.size.width * 0.08, y: geo.size.height * 0.22)
                 }
 
-                if let artworkURL {
-                    AsyncImage(url: artworkURL) { phase in
-                        if let image = phase.image {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
-                                .blur(radius: isNowPlaying ? 74 : 64)
-                                .saturation(1.28)
-                                .opacity(isDark ? artworkOpacity * 0.65 : artworkOpacity)
-                        }
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                    .allowsHitTesting(false)
+                if let image = activeArtwork {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .blur(radius: isNowPlaying ? 74 : 64)
+                        .saturation(1.28)
+                        .opacity(isDark ? artworkOpacity * 0.65 : artworkOpacity)
+                        .allowsHitTesting(false)
                 }
 
                 LinearGradient(
@@ -267,6 +274,23 @@ struct PastelMeshBackground: View {
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
+        .task(id: artworkURL) {
+            guard let artworkURL else {
+                loadedArtwork = nil
+                loadedArtworkURL = nil
+                return
+            }
+            if let cached = ArtworkImageCache.shared.cachedImage(for: artworkURL, maxPixelSize: Self.backdropMaxPixels) {
+                loadedArtwork = cached
+                loadedArtworkURL = artworkURL
+                return
+            }
+            let image = await ArtworkImageCache.shared.loadImage(from: artworkURL, maxPixelSize: Self.backdropMaxPixels)
+            if !Task.isCancelled {
+                loadedArtwork = image
+                loadedArtworkURL = artworkURL
+            }
+        }
     }
 }
 
@@ -313,12 +337,32 @@ struct ArtworkView: View {
     var icon: String = "music.note"
     var iconSize: CGFloat = 20
     var ambientShadow: Bool = false
+    var maxPixelSize: Int? = nil
+
+    @State private var loadedImage: UIImage?
+    @State private var loadedURL: URL?
+
+    private var targetPixelSize: Int {
+        if let maxPixelSize {
+            return maxPixelSize
+        }
+        return ambientShadow ? 520 : 220
+    }
+
+    private var activeImage: UIImage? {
+        guard let url else { return nil }
+        if loadedURL == url, let loadedImage {
+            return loadedImage
+        }
+        return ArtworkImageCache.shared.cachedImage(for: url, maxPixelSize: targetPixelSize)
+    }
 
     var body: some View {
+        let image = activeImage
         ZStack {
             if ambientShadow {
                 Color.clear
-                    .overlay { artworkCore }
+                    .overlay { artworkCore(image: image) }
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                     .blur(radius: 18)
                     .opacity(0.42)
@@ -327,29 +371,44 @@ struct ArtworkView: View {
                     .allowsHitTesting(false)
             }
             Color.clear
-                .overlay { artworkCore }
+                .overlay { artworkCore(image: image) }
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(AppTheme.borderHairline.opacity(0.6), lineWidth: 0.6)
                 }
         }
+        .task(id: url) {
+            guard let url else {
+                loadedImage = nil
+                loadedURL = nil
+                return
+            }
+            if let cached = ArtworkImageCache.shared.cachedImage(for: url, maxPixelSize: targetPixelSize) {
+                loadedImage = cached
+                loadedURL = url
+                return
+            }
+            let fetched = await ArtworkImageCache.shared.loadImage(from: url, maxPixelSize: targetPixelSize)
+            if !Task.isCancelled {
+                loadedImage = fetched
+                loadedURL = url
+            }
+        }
     }
 
     @ViewBuilder
-    private var artworkCore: some View {
-        AsyncImage(url: url) { phase in
-            if let image = phase.image {
-                image
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                ZStack {
-                    AppTheme.deterministicGradient(seed: seed)
-                    Image(systemName: icon)
-                        .font(.system(size: iconSize, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.92))
-                }
+    private func artworkCore(image: UIImage?) -> some View {
+        if let image {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+        } else {
+            ZStack {
+                AppTheme.deterministicGradient(seed: seed)
+                Image(systemName: icon)
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.92))
             }
         }
     }
