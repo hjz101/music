@@ -9,6 +9,7 @@ struct NowPlayingView: View {
     @AppStorage("com.hjz101.music.playerVisualStyle") private var visualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @State private var showLyrics = false
     @State private var showQueue = false
+    @State private var showAppearanceSheet = false
     @State private var showMoreTools = false
     @State private var showSleepTimer = false
     @State private var showEqualizer = false
@@ -160,6 +161,17 @@ struct NowPlayingView: View {
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
+        .sheet(isPresented: $showAppearanceSheet) {
+            PlayerAppearanceSheet(
+                accentPrimary: dynamicAccentPrimary,
+                accentSecondary: dynamicAccentSecondary
+            )
+            .environment(env)
+            .presentationDetents([.height(340), .medium])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(.ultraThinMaterial)
+            .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
         .sheet(isPresented: $showMoreTools) {
             moreToolsSheet(player: player, track: track)
                 .presentationDetents([.height(320), .medium])
@@ -263,12 +275,14 @@ struct NowPlayingView: View {
                     PlayerVisualStageView(
                         style: visualStyle,
                         track: track,
+                        player: player,
                         isPlaying: player.status == .playing,
                         isSceneActive: env.isSceneActive,
                         playbackRate: player.effectivePlaybackRate,
                         size: artSize,
                         accentPrimary: dynamicAccentPrimary,
-                        accentSecondary: dynamicAccentSecondary
+                        accentSecondary: dynamicAccentSecondary,
+                        qualityBadge: polaroidQualityBadge(player: player, track: track)
                     )
                     .offset(x: stageSwipeOffsetX)
                     .contentShape(Rectangle())
@@ -372,11 +386,11 @@ struct NowPlayingView: View {
                         player: player,
                         isActive: player.status == .playing && env.isSceneActive && !showLyrics,
                         barCount: 24,
-                        height: isCompact ? 18 : 26,
+                        height: isCompact ? 22 : 38,
                         luminous: false,
                         accentColors: [
-                            dynamicAccentPrimary.opacity(0.90),
-                            dynamicAccentSecondary.opacity(0.84)
+                            dynamicAccentPrimary.opacity(0.92),
+                            dynamicAccentSecondary.opacity(0.86)
                         ]
                     )
                     .frame(maxWidth: artSize)
@@ -573,6 +587,14 @@ struct NowPlayingView: View {
 
     // MARK: - Top Unified Glass Capsules & More Tools Sheet
 
+    private func polaroidQualityBadge(player: AudioPlayerService, track: Track?) -> String {
+        let quality = compactQualityLabel(player.activeQuality ?? player.preferredQuality)
+        if let album = track?.album?.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty {
+            return "\(quality) · \(album)"
+        }
+        return "\(quality) · HI-FI"
+    }
+
     @ViewBuilder
     private func topSourceQualityPill(player: AudioPlayerService, track: Track?) -> some View {
         let displayedQuality = player.activeQuality ?? player.preferredQuality
@@ -671,9 +693,7 @@ struct NowPlayingView: View {
 
         return HStack(spacing: 0) {
             Button {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                    visualStyleRaw = visualStyle.next.rawValue
-                }
+                showAppearanceSheet = true
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             } label: {
                 Image(systemName: visualStyle.systemImage)
@@ -683,7 +703,7 @@ struct NowPlayingView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("切换播放页视觉样式（当前：\(visualStyle.displayName)）")
+            .accessibilityLabel("外观与律动（当前：\(visualStyle.displayName)）")
 
             Rectangle()
                 .fill(AppTheme.borderHairline)

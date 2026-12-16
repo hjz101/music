@@ -5,6 +5,8 @@ enum PlayerVisualStyle: String, CaseIterable, Identifiable {
     case frostedCover
     case vinyl
     case cassette
+    case pulseHalo
+    case polaroidFilm
 
     var id: String { rawValue }
 
@@ -13,6 +15,8 @@ enum PlayerVisualStyle: String, CaseIterable, Identifiable {
         case .frostedCover: return "毛玻璃"
         case .vinyl: return "黑胶"
         case .cassette: return "磁带"
+        case .pulseHalo: return "脉冲声环"
+        case .polaroidFilm: return "拍立得"
         }
     }
 
@@ -21,27 +25,29 @@ enum PlayerVisualStyle: String, CaseIterable, Identifiable {
         case .frostedCover: return "square.stack.3d.up.fill"
         case .vinyl: return "opticaldisc.fill"
         case .cassette: return "recordingtape"
+        case .pulseHalo: return "circle.dotted.and.circle"
+        case .polaroidFilm: return "photo.artframe"
         }
     }
 
     var next: PlayerVisualStyle {
-        switch self {
-        case .frostedCover: return .vinyl
-        case .vinyl: return .cassette
-        case .cassette: return .frostedCover
-        }
+        let all = Self.allCases
+        guard let idx = all.firstIndex(of: self) else { return .frostedCover }
+        return all[(idx + 1) % all.count]
     }
 }
 
 struct PlayerVisualStageView: View {
     let style: PlayerVisualStyle
     let track: Track?
+    let player: AudioPlayerService
     let isPlaying: Bool
     let isSceneActive: Bool
     let playbackRate: Float
     let size: CGFloat
     let accentPrimary: Color
     let accentSecondary: Color
+    var qualityBadge: String? = nil
 
     var body: some View {
         switch style {
@@ -63,6 +69,24 @@ struct PlayerVisualStageView: View {
                 width: min(size * 1.14, 336),
                 accentPrimary: accentPrimary,
                 accentSecondary: accentSecondary
+            )
+        case .pulseHalo:
+            PulseHaloStageView(
+                track: track,
+                player: player,
+                isAnimating: isPlaying && isSceneActive,
+                size: size,
+                accentPrimary: accentPrimary,
+                accentSecondary: accentSecondary
+            )
+        case .polaroidFilm:
+            PolaroidFilmStageView(
+                track: track,
+                isPlaying: isPlaying,
+                size: size,
+                accentPrimary: accentPrimary,
+                accentSecondary: accentSecondary,
+                qualityBadge: qualityBadge
             )
         }
     }
@@ -419,5 +443,289 @@ private struct RetroCassetteStageView: View {
         let left = (leftAccumulatedAngle + dt * 95.0 * Double(playbackRate)).truncatingRemainder(dividingBy: 360.0)
         let right = (rightAccumulatedAngle + dt * 109.25 * Double(playbackRate)).truncatingRemainder(dividingBy: 360.0)
         return (left, right)
+    }
+}
+
+private struct PulseHaloStageView: View {
+    let track: Track?
+    let player: AudioPlayerService
+    let isAnimating: Bool
+    let size: CGFloat
+    let accentPrimary: Color
+    let accentSecondary: Color
+
+    var body: some View {
+        let discSize = size * 0.56
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isAnimating)) { timeline in
+            let snapshot = isAnimating ? player.currentVisualizerSnapshot() : .silent(bandCount: 24)
+            let bass = Self.bassEnergy(from: snapshot)
+            let phase = timeline.date.timeIntervalSinceReferenceDate
+
+            ZStack {
+                Canvas { context, canvasSize in
+                    let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+                    let baseRadius = discSize * 0.5
+
+                    // Ambient dual breathing halos
+                    let outerGlowRadius = baseRadius + 24 + CGFloat(bass) * 28
+                    let outerGlowRect = CGRect(
+                        x: center.x - outerGlowRadius,
+                        y: center.y - outerGlowRadius,
+                        width: outerGlowRadius * 2,
+                        height: outerGlowRadius * 2
+                    )
+                    context.fill(
+                        Path(ellipseIn: outerGlowRect),
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                accentPrimary.opacity(0.28 + Double(bass) * 0.24),
+                                accentSecondary.opacity(0.14 + Double(bass) * 0.14),
+                                .clear
+                            ]),
+                            center: center,
+                            startRadius: baseRadius * 0.85,
+                            endRadius: outerGlowRadius
+                        )
+                    )
+
+                    // Expanding subtle resonance ring
+                    let pulsePhase = CGFloat((phase * 0.55).truncatingRemainder(dividingBy: 1.0))
+                    let pulseRadius = baseRadius + 10 + pulsePhase * (size * 0.20)
+                    let pulseOpacity = Double(1.0 - pulsePhase) * (0.14 + Double(bass) * 0.26)
+                    if isAnimating && pulseOpacity > 0.01 {
+                        let pulseRect = CGRect(
+                            x: center.x - pulseRadius,
+                            y: center.y - pulseRadius,
+                            width: pulseRadius * 2,
+                            height: pulseRadius * 2
+                        )
+                        context.stroke(
+                            Path(ellipseIn: pulseRect),
+                            with: .color(accentSecondary.opacity(pulseOpacity)),
+                            lineWidth: 1.2
+                        )
+                    }
+
+                    // Inner glass halo ring
+                    let ringRadius = baseRadius + 9
+                    let ringRect = CGRect(
+                        x: center.x - ringRadius,
+                        y: center.y - ringRadius,
+                        width: ringRadius * 2,
+                        height: ringRadius * 2
+                    )
+                    context.stroke(
+                        Path(ellipseIn: ringRect),
+                        with: .conicGradient(
+                            Gradient(colors: [
+                                accentPrimary.opacity(0.72),
+                                accentSecondary.opacity(0.68),
+                                Color.white.opacity(0.45),
+                                accentPrimary.opacity(0.72)
+                            ]),
+                            center: center
+                        ),
+                        lineWidth: 1.4
+                    )
+
+                    // 48-ray 360-degree radial spectrum bars around the cover
+                    let rayCount = 48
+                    let maxBarLen = max(14, size * 0.145)
+                    let bands = snapshot.bands
+                    let barStart = ringRadius + 4
+                    let rayShading = GraphicsContext.Shading.conicGradient(
+                        Gradient(colors: [
+                            accentPrimary,
+                            accentSecondary,
+                            Color.white.opacity(0.88),
+                            accentPrimary
+                        ]),
+                        center: center
+                    )
+
+                    for i in 0..<rayCount {
+                        let angle = (Double(i) / Double(rayCount)) * Double.pi * 2.0 - Double.pi * 0.5
+                        // Mirror 24 bands symmetrically around the circle for balanced visual flow
+                        let bandIndex: Int
+                        if bands.isEmpty {
+                            bandIndex = 0
+                        } else {
+                            let mirrored = i < (rayCount / 2) ? i : (rayCount - 1 - i)
+                            bandIndex = min(bands.count - 1, mirrored * bands.count / max(1, rayCount / 2))
+                        }
+                        let rawLevel = bands.isEmpty ? Float(0) : max(0, min(1, bands[bandIndex]))
+                        let barLen = max(3.0, CGFloat(rawLevel) * maxBarLen)
+
+                        let cosA = CGFloat(cos(angle))
+                        let sinA = CGFloat(sin(angle))
+                        let p0 = CGPoint(x: center.x + cosA * barStart, y: center.y + sinA * barStart)
+                        let p1 = CGPoint(x: center.x + cosA * (barStart + barLen), y: center.y + sinA * (barStart + barLen))
+                        var seg = Path()
+                        seg.move(to: p0)
+                        seg.addLine(to: p1)
+                        context.stroke(
+                            seg,
+                            with: rayShading,
+                            style: StrokeStyle(lineWidth: 2.3, lineCap: .round)
+                        )
+                    }
+                }
+                .frame(width: size, height: size)
+
+                // Suspended circular artwork disc breathing with bass energy
+                ZStack {
+                    ArtworkView(
+                        url: track?.artworkURL,
+                        seed: "\(track?.title ?? "halo")-\(track?.artist ?? "")",
+                        cornerRadius: discSize * 0.5,
+                        icon: "music.note",
+                        iconSize: discSize * 0.30,
+                        maxPixelSize: 520
+                    )
+                    .frame(width: discSize, height: discSize)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.62), accentPrimary.opacity(0.45), accentSecondary.opacity(0.35)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1.6
+                            )
+                    )
+                    .shadow(color: accentPrimary.opacity(0.36), radius: 22, y: 8)
+
+                    // Subtle translucent spindle eyelet matching the Pulse Halo ring motif
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 22, height: 22)
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 1.2))
+                        .overlay(Circle().fill(Color.black.opacity(0.58)).frame(width: 10, height: 10))
+                }
+                .scaleEffect(isAnimating ? (1.0 + CGFloat(bass) * 0.04) : 0.94)
+                .animation(.easeOut(duration: 0.14), value: isAnimating)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    private static func bassEnergy(from snapshot: AudioVisualizerSnapshot) -> Float {
+        let lowCount = min(5, snapshot.bands.count)
+        let bandAvg: Float
+        if lowCount > 0 {
+            bandAvg = snapshot.bands[0..<lowCount].reduce(0, +) / Float(lowCount)
+        } else {
+            bandAvg = 0
+        }
+        let rms = (snapshot.leftLevel + snapshot.rightLevel) * 0.5
+        return min(1, max(0, bandAvg * 0.65 + rms * 0.35))
+    }
+}
+
+private struct PolaroidFilmStageView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let track: Track?
+    let isPlaying: Bool
+    let size: CGFloat
+    let accentPrimary: Color
+    let accentSecondary: Color
+    let qualityBadge: String?
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let cardWidth = min(size * 0.86, 266)
+        let border = max(10, cardWidth * 0.048)
+        let bottomChin = max(38, cardWidth * 0.185)
+        let photoSide = cardWidth - border * 2
+
+        VStack(spacing: 0) {
+            ZStack {
+                ArtworkView(
+                    url: track?.artworkURL,
+                    seed: "\(track?.title ?? "polaroid")-\(track?.artist ?? "")",
+                    cornerRadius: 6,
+                    icon: "music.note",
+                    iconSize: photoSide * 0.24,
+                    maxPixelSize: 520
+                )
+                .frame(width: photoSide, height: photoSide)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.14), .clear, Color.black.opacity(0.10)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .allowsHitTesting(false)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.black.opacity(isDark ? 0.35 : 0.10), lineWidth: 0.8)
+                )
+            }
+            .padding(.top, border)
+            .padding(.horizontal, border)
+
+            VStack(spacing: 2) {
+                Text(watermarkText)
+                    .font(.system(size: max(10.5, cardWidth * 0.046), weight: .semibold, design: .monospaced))
+                    .tracking(1.2)
+                    .foregroundStyle(isDark ? Color.white.opacity(0.76) : Color.black.opacity(0.68))
+                    .lineLimit(1)
+                if let artist = track?.artist, !artist.isEmpty, size >= 220 {
+                    Text(artist)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(isDark ? Color.white.opacity(0.45) : Color.black.opacity(0.42))
+                        .lineLimit(1)
+                }
+            }
+            .frame(height: bottomChin)
+            .padding(.horizontal, border)
+        }
+        .frame(width: cardWidth)
+        .background {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: isDark
+                                    ? [Color.white.opacity(0.16), Color.white.opacity(0.08)]
+                                    : [Color.white.opacity(0.94), Color(red: 0.96, green: 0.95, blue: 0.93).opacity(0.92)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                )
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(isDark ? 0.34 : 0.85), accentPrimary.opacity(0.28), Color.white.opacity(0.10)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.0
+                )
+        )
+        .shadow(color: accentPrimary.opacity(0.22), radius: 24, y: 14)
+        .shadow(color: Color.black.opacity(isDark ? 0.42 : 0.16), radius: 14, y: 8)
+        .rotationEffect(.degrees(isPlaying ? -2.2 : -4.0))
+        .scaleEffect(isPlaying ? 1.0 : 0.94)
+        .animation(.spring(response: 0.48, dampingFraction: 0.78), value: isPlaying)
+        .frame(width: size, height: size)
+    }
+
+    private var watermarkText: String {
+        if let badge = qualityBadge?.trimmingCharacters(in: .whitespacesAndNewlines), !badge.isEmpty {
+            return badge.uppercased()
+        }
+        return "HI-FI · STEREO"
     }
 }
