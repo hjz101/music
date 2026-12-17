@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +79,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.hjz101.music.lyrics.LyricOverrideStore
 import com.hjz101.music.lyrics.LyricPronunciationEngine
 import com.hjz101.music.model.EqPreset
+import com.hjz101.music.model.LyricAlignment
 import com.hjz101.music.model.PlayMode
 import com.hjz101.music.model.Track
 import com.hjz101.music.playback.PlaybackUiState
@@ -171,6 +174,12 @@ fun NowPlayingSheet(
             decorFitsSystemWindows = false
         )
     ) {
+        val dialogView = LocalView.current
+        DisposableEffect(dialogView, lyricsExpanded, showDrivingMode) {
+            val keepAwake = lyricsExpanded || showDrivingMode
+            dialogView.keepScreenOn = keepAwake
+            onDispose { dialogView.keepScreenOn = false }
+        }
         CompositionLocalProvider(LocalHazeState provides playerHazeState) {
             Box(Modifier.fillMaxSize()) {
                 PastelMeshBackground(
@@ -213,6 +222,15 @@ fun NowPlayingSheet(
                         }
                         Spacer(Modifier.weight(1f))
                         state.activeQuality?.let { quality ->
+                            val qualityLabel = buildString {
+                                append(quality.displayName)
+                                if (!state.qualityDetail.isNullOrBlank()) {
+                                    append(" · ")
+                                    append(state.qualityDetail)
+                                } else if (state.qualityVerified) {
+                                    append(" ✓")
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
@@ -220,7 +238,7 @@ fun NowPlayingSheet(
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = quality.displayName,
+                                    text = qualityLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = dynamicAccent
@@ -416,8 +434,18 @@ fun NowPlayingSheet(
                                 val romaji = remember(line.text, showPronunciation) {
                                     if (showPronunciation) LyricPronunciationEngine.romanize(line.text) else null
                                 }
+                                val itemAlignment = when (line.alignment) {
+                                    LyricAlignment.START -> Alignment.Start
+                                    LyricAlignment.END -> Alignment.End
+                                    LyricAlignment.CENTER -> Alignment.CenterHorizontally
+                                }
+                                val itemTextAlign = when (line.alignment) {
+                                    LyricAlignment.START -> TextAlign.Start
+                                    LyricAlignment.END -> TextAlign.End
+                                    LyricAlignment.CENTER -> TextAlign.Center
+                                }
                                 Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    horizontalAlignment = itemAlignment,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
@@ -434,12 +462,12 @@ fun NowPlayingSheet(
                                             activeColor = dynamicAccent,
                                             inactiveColor = colors.textSecondary.copy(alpha = 0.55f),
                                             style = MaterialTheme.typography.titleMedium,
-                                            textAlign = TextAlign.Center
+                                            textAlign = itemTextAlign
                                         )
                                     } else {
                                         Text(
                                             text = line.text,
-                                            textAlign = TextAlign.Center,
+                                            textAlign = itemTextAlign,
                                             style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                                             color = if (isActive) dynamicAccent else colors.textSecondary
@@ -448,7 +476,7 @@ fun NowPlayingSheet(
                                     if (!romaji.isNullOrBlank()) {
                                         Text(
                                             text = romaji,
-                                            textAlign = TextAlign.Center,
+                                            textAlign = itemTextAlign,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = dynamicAccent.copy(alpha = if (isActive) 0.85f else 0.5f)
                                         )
@@ -456,7 +484,7 @@ fun NowPlayingSheet(
                                     if (!line.translation.isNullOrBlank()) {
                                         Text(
                                             text = line.translation,
-                                            textAlign = TextAlign.Center,
+                                            textAlign = itemTextAlign,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textTertiary
                                         )

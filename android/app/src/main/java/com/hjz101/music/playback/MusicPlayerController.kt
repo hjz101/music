@@ -60,6 +60,8 @@ data class PlaybackUiState(
     val playMode: PlayMode = PlayMode.SEQUENTIAL,
     val preferredQuality: AudioQuality = AudioQuality.FLAC,
     val activeQuality: AudioQuality? = null,
+    val qualityVerified: Boolean = false,
+    val qualityDetail: String? = null,
     val lyrics: LyricDocument? = null,
     val errorMessage: String? = null,
     val eqEnabled: Boolean = false,
@@ -447,6 +449,8 @@ class MusicPlayerController(
                 isLoading = true,
                 positionMs = 0L,
                 durationMs = ((track.durationSec ?: 0.0) * 1000).toLong(),
+                qualityVerified = false,
+                qualityDetail = null,
                 lyrics = null,
                 errorMessage = null
             )
@@ -472,6 +476,8 @@ class MusicPlayerController(
             }
 
             val resolvedQuality: AudioQuality
+            var resolvedQualityVerified = false
+            var resolvedQualityDetail: String? = null
             val targetUri: Uri
             var explicitMimeType: String? = null
             if (directUri != null) {
@@ -485,7 +491,7 @@ class MusicPlayerController(
             } else {
                 val tried = failedResolvers.toMutableSet()
                 var chosen: ResolvedMediaSource? = null
-                var chosenKind = AudioStreamKind.PROGRESSIVE
+                var chosenProbe: AudioProbeResult? = null
                 var lastProbeFailure: String? = null
                 var attempts = 0
                 while (attempts < MAX_RESOLVER_FAILOVER_ATTEMPTS && chosen == null) {
@@ -503,7 +509,7 @@ class MusicPlayerController(
                     val probe = probePlayableAudio(candidate)
                     if (probe.kind != AudioStreamKind.INVALID) {
                         chosen = candidate
-                        chosenKind = probe.kind
+                        chosenProbe = probe
                     } else {
                         lastProbeFailure = probe.errorReason
                         tried.add(candidate.resolverId)
@@ -523,12 +529,15 @@ class MusicPlayerController(
                 }
                 activeResolverId = resolved.resolverId
                 activeFailedResolvers = tried
+                val chosenKind = chosenProbe?.kind ?: AudioStreamKind.PROGRESSIVE
                 if (chosenKind == AudioStreamKind.HLS) {
                     explicitMimeType = MimeTypes.APPLICATION_M3U8
                 }
                 applyStreamHeaders(resolved.headers)
                 targetUri = Uri.parse(resolved.url)
-                resolvedQuality = resolved.quality
+                resolvedQuality = chosenProbe?.verifiedQuality ?: resolved.quality
+                resolvedQualityVerified = chosenProbe?.verifiedQuality != null
+                resolvedQualityDetail = chosenProbe?.qualityDetail
                 // Defer disk caching until ExoPlayer reaches STATE_READY
                 if (chosenKind == AudioStreamKind.PROGRESSIVE) {
                     pendingCacheCandidate = track to resolved
@@ -552,7 +561,14 @@ class MusicPlayerController(
             exoPlayer.setMediaItem(item)
             exoPlayer.prepare()
             exoPlayer.play()
-            _state.update { it.copy(activeQuality = resolvedQuality, isLoading = false) }
+            _state.update {
+                it.copy(
+                    activeQuality = resolvedQuality,
+                    qualityVerified = resolvedQualityVerified,
+                    qualityDetail = resolvedQualityDetail,
+                    isLoading = false
+                )
+            }
             XinranWidgetProvider.updateAllWidgets(
                 appContext,
                 titleOverride = track.title,
@@ -575,7 +591,9 @@ class MusicPlayerController(
 
     private data class AudioProbeResult(
         val kind: AudioStreamKind,
-        val errorReason: String? = null
+        val errorReason: String? = null,
+        val verifiedQuality: AudioQuality? = null,
+        val qualityDetail: String? = null
     )
 
     private suspend fun probePlayableAudio(source: ResolvedMediaSource): AudioProbeResult = withContext(Dispatchers.IO) {
@@ -611,7 +629,24 @@ class MusicPlayerController(
                 }
                 val sniffed = AudioStreamSniffer.sniff(bytes)
                 if (sniffed != AudioStreamKind.INVALID) {
-                    return@withContext AudioProbeResult(sniffed)
+                    val qualityProbe = AudioQualityProbe.inspectHeader(bytes, ct, source.quality)
+                    val detail = qualityProbe?.let { qp ->
+                        if (qp.sampleRateHz != null && qp.bitDepth != null) {
+                            val khz = if (qp.sampleRateHz % 1000 == 0) {
+                                "${qp.sampleRateHz / 1000}kHz"
+                            } else {
+                                String.format(java.util.Locale.US, "%.1fkHz", qp.sampleRateHz / 1000.0)
+                            }
+                            "$khz/${qp.bitDepth}bit"
+                        } else {
+                            null
+                        }
+                    }
+                    return@withContext AudioProbeResult(
+                        kind = sniffed,
+                        verifiedQuality = qualityProbe?.detectedQuality,
+                        qualityDetail = detail
+                    )
                 }
                 if (ct.startsWith("text/html") || ct.startsWith("application/json") || ct.startsWith("text/plain")) {
                     return@withContext AudioProbeResult(AudioStreamKind.INVALID, "返回非音频内容($ct)")

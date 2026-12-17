@@ -132,4 +132,99 @@ class PluginFormatAndLrcTest {
 
         assertEquals(listOf(AudioQuality.FLAC, AudioQuality.Q320K, AudioQuality.Q128K), AudioQuality.FLAC.fallbackChain())
     }
+
+    @Test
+    fun stripsNonSungCreditLinesAndDetectsDuetAlignment() {
+        val raw = """
+            [00:00.00]作词：方文山
+            [00:01.00]作曲：周杰伦
+            [00:02.00]编曲：林迈可
+            [00:03.00]版权声明：未经许可不得翻唱
+            [00:10.00]男：故事的小黄花
+            [00:14.00]女：从出生那年就飘着
+            [00:18.00]合：童年的荡秋千
+        """.trimIndent()
+        val doc = LrcParser.parse(raw)
+        assertEquals(3, doc.lines.size)
+        assertEquals(com.hjz101.music.model.LyricAlignment.START, doc.lines[0].alignment)
+        assertEquals(com.hjz101.music.model.LyricAlignment.END, doc.lines[1].alignment)
+        assertEquals(com.hjz101.music.model.LyricAlignment.CENTER, doc.lines[2].alignment)
+    }
+
+    @Test
+    fun lyricMatcherNormalizesTraditionalChineseAndPenalizesWrongArtist() {
+        val target = com.hjz101.music.model.Track(
+            id = "1",
+            sourceId = "p1",
+            title = "晴天",
+            artist = "周杰伦",
+            durationSec = 269.0
+        )
+        val traditional = target.copy(id = "2", sourceId = "p2", title = "晴天", artist = "周杰倫", durationSec = 269.5)
+        val wrongArtist = target.copy(id = "3", sourceId = "p2", title = "晴天", artist = "完全不同的歌手", durationSec = 269.0)
+
+        val tradScore = com.hjz101.music.lyrics.LyricMatcher.scoreCandidateTrack(target, traditional)
+        val wrongScore = com.hjz101.music.lyrics.LyricMatcher.scoreCandidateTrack(target, wrongArtist)
+        assertTrue("Traditional Chinese artist match ($tradScore) should strongly outscore wrong artist ($wrongScore)", tradScore > wrongScore + 40.0)
+    }
+
+    @Test
+    fun longToneCurveRisesFastThenDriftsSmoothly() {
+        val early = com.hjz101.music.ui.components.computeSyllableRevealProgress(
+            positionSec = 0.28,
+            startSec = 0.0,
+            endSec = 2.0
+        )
+        val mid = com.hjz101.music.ui.components.computeSyllableRevealProgress(
+            positionSec = 1.0,
+            startSec = 0.0,
+            endSec = 2.0
+        )
+        val end = com.hjz101.music.ui.components.computeSyllableRevealProgress(
+            positionSec = 2.0,
+            startSec = 0.0,
+            endSec = 2.0
+        )
+        assertTrue("Long-tone attack should reach ~0.78-0.82 by 0.28s, got $early", early in 0.75..0.85)
+        assertTrue("Midpoint should drift smoothly above attack ($early < $mid < 1.0)", mid > early && mid < 1.0)
+        assertEquals(1.0, end, 0.001)
+    }
+
+    @Test
+    fun audioQualityProbeDetectsFlac24Flac16AndHonestLossyMp3() {
+        fun makeFlacHeader(sampleRate: Int, bitDepth: Int): ByteArray {
+            val h = ByteArray(42)
+            h[0] = 'f'.code.toByte(); h[1] = 'L'.code.toByte(); h[2] = 'a'.code.toByte(); h[3] = 'C'.code.toByte()
+            h[4] = 0; h[5] = 0; h[6] = 0; h[7] = 34
+            val info = (sampleRate.toLong() shl 44) or (((bitDepth - 1).toLong() and 0x1FL) shl 36)
+            for (i in 0 until 8) {
+                h[18 + i] = ((info ushr (56 - i * 8)) and 0xFFL).toByte()
+            }
+            return h
+        }
+
+        val hiRes = com.hjz101.music.playback.AudioQualityProbe.inspectHeader(
+            makeFlacHeader(96_000, 24),
+            claimedQuality = AudioQuality.FLAC
+        )
+        assertEquals(AudioQuality.FLAC24, hiRes?.detectedQuality)
+        assertEquals(96_000, hiRes?.sampleRateHz)
+        assertEquals(24, hiRes?.bitDepth)
+
+        val cdFlac = com.hjz101.music.playback.AudioQualityProbe.inspectHeader(
+            makeFlacHeader(44_100, 16),
+            claimedQuality = AudioQuality.FLAC24
+        )
+        assertEquals(AudioQuality.FLAC, cdFlac?.detectedQuality)
+        assertEquals(44_100, cdFlac?.sampleRateHz)
+        assertEquals(16, cdFlac?.bitDepth)
+
+        val fakeFlacMp3 = byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte(), 3, 0, 0)
+        val mp3Probe = com.hjz101.music.playback.AudioQualityProbe.inspectHeader(
+            fakeFlacMp3,
+            contentType = "audio/mpeg",
+            claimedQuality = AudioQuality.FLAC
+        )
+        assertEquals(AudioQuality.Q320K, mp3Probe?.detectedQuality)
+    }
 }

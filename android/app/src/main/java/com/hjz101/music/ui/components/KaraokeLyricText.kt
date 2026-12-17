@@ -22,6 +22,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import com.hjz101.music.lyrics.LrcParser
 import com.hjz101.music.model.LyricLine
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
  * Produces a smooth 60 FPS playback position in seconds, anchored to [positionMs]
@@ -41,8 +43,8 @@ fun rememberSmoothPositionSec(positionMs: Long, isPlaying: Boolean): Double {
             withFrameNanos { frameNanos ->
                 if (startFrameNanos < 0L) startFrameNanos = frameNanos
                 val elapsedSec = (frameNanos - startFrameNanos) / 1_000_000_000.0
-                // Cap drift at 0.35s so a stalled buffer never runs far ahead of ExoPlayer
-                smoothSec = anchorSec + elapsedSec.coerceIn(0.0, 0.35)
+                // Cap drift at 0.30s so a stalled buffer never runs far ahead of ExoPlayer
+                smoothSec = anchorSec + elapsedSec.coerceIn(0.0, 0.30)
             }
         }
     }
@@ -51,8 +53,42 @@ fun rememberSmoothPositionSec(positionMs: Long, isPlaying: Boolean): Double {
 }
 
 /**
- * Renders an active lyric line with smooth word-by-word / character-by-character karaoke fill.
- * Uses exact YRC/QRC/Enhanced-LRC timestamps when available, or natural estimated syllable timing.
+ * Computes eased reveal progress for a single karaoke syllable/word:
+ * - Regular syllables use C2 smoothstep easing.
+ * - Long-held syllables (> 0.75s) use a 3-phase curve (fast attack ~0.28s,
+ *   gentle sustain drift, smooth release ~0.16s) so held notes never look frozen halfway.
+ */
+internal fun computeSyllableRevealProgress(
+    positionSec: Double,
+    startSec: Double,
+    endSec: Double
+): Double {
+    val dur = (endSec - startSec).coerceAtLeast(0.04)
+    val raw = ((positionSec - startSec) / dur).coerceIn(0.0, 1.0)
+    if (raw <= 0.0) return 0.0
+    if (raw >= 1.0) return 1.0
+
+    val attackSec = 0.28
+    val releaseSec = 0.16
+    if (dur <= 0.75 || dur <= attackSec + releaseSec) {
+        return smootherStep(raw)
+    }
+
+    val elapsed = (positionSec - startSec).coerceAtLeast(0.0)
+    val attack = smootherStep((elapsed / attackSec).coerceIn(0.0, 1.0))
+    val releaseStart = endSec - releaseSec
+    val release = smootherStep(((positionSec - releaseStart) / releaseSec).coerceIn(0.0, 1.0))
+    return (0.78 * attack + 0.12 * raw + 0.10 * release).coerceIn(0.0, 1.0)
+}
+
+private fun smootherStep(t: Double): Double {
+    val x = t.coerceIn(0.0, 1.0)
+    return x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}
+
+/**
+ * Renders an active lyric line with smooth word-by-word / character-by-character karaoke fill,
+ * long-tone non-linear reveal, and subtle peak glow emphasis.
  */
 @Composable
 fun KaraokeLyricText(
@@ -85,18 +121,35 @@ fun KaraokeLyricText(
         return
     }
 
-    val glowShadow = remember(activeColor) {
+    val baseGlow = remember(activeColor) {
         Shadow(
-            color = activeColor.copy(alpha = 0.35f),
+            color = activeColor.copy(alpha = 0.34f),
             offset = Offset(0f, 0f),
             blurRadius = 10f
+        )
+    }
+    val longToneGlow = remember(activeColor) {
+        Shadow(
+            color = activeColor.copy(alpha = 0.62f),
+            offset = Offset(0f, 0f),
+            blurRadius = 18f
         )
     }
 
     val annotated = buildAnnotatedString {
         for (word in words) {
             val dur = (word.endSec - word.startSec).coerceAtLeast(0.04)
-            val wordProgress = ((positionSec - word.startSec) / dur).coerceIn(0.0, 1.0)
+            val isLongTone = dur > 0.75
+            val raw = ((positionSec - word.startSec) / dur).coerceIn(0.0, 1.0)
+            val wordProgress = computeSyllableRevealProgress(positionSec, word.startSec, word.endSec)
+
+            // Bell-shaped glow boost while sustaining a long syllable
+            val peakBoost = if (isLongTone && raw in 0.05..0.95) {
+                sin(raw * PI).toFloat().coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val activeShadow = if (peakBoost > 0.35f) longToneGlow else baseGlow
 
             when {
                 wordProgress >= 1.0 -> {
@@ -104,7 +157,7 @@ fun KaraokeLyricText(
                         SpanStyle(
                             color = activeColor,
                             fontWeight = FontWeight.Bold,
-                            shadow = glowShadow
+                            shadow = activeShadow
                         )
                     ) {
                         append(word.text)
@@ -121,7 +174,6 @@ fun KaraokeLyricText(
                     }
                 }
                 else -> {
-                    // Sub-character smooth sweep across multi-character words
                     val chars = word.text
                     val count = chars.length
                     if (count <= 1) {
@@ -130,7 +182,7 @@ fun KaraokeLyricText(
                             SpanStyle(
                                 color = color,
                                 fontWeight = FontWeight.Bold,
-                                shadow = if (wordProgress > 0.35) glowShadow else null
+                                shadow = if (wordProgress > 0.30) activeShadow else null
                             )
                         ) {
                             append(chars)
@@ -145,7 +197,7 @@ fun KaraokeLyricText(
                                 SpanStyle(
                                     color = color,
                                     fontWeight = if (charProg > 0.25) FontWeight.Bold else FontWeight.SemiBold,
-                                    shadow = if (charProg > 0.45) glowShadow else null
+                                    shadow = if (charProg > 0.40) activeShadow else null
                                 )
                             ) {
                                 append(chars[i])

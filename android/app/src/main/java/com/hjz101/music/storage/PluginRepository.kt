@@ -20,6 +20,8 @@ import com.hjz101.music.plugin.QuickJsPluginRuntime
 import com.hjz101.music.plugin.ShimSources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -316,7 +319,9 @@ class PluginRepository(
         excludeResolverIds: Set<String> = emptySet()
     ): ResolvedMediaSource? {
         val platform = PlatformCode.normalize(track.platformCode) ?: "tx"
-        // 1. Prioritize LX & QT direct resolvers over CR3 / MusicFree (matching iOS PlaybackResolver priority)
+        // Build ordered resolver tasks preserving strict priority: LX/QT -> CR3 -> origin MusicFree
+        val tasks = mutableListOf<suspend () -> ResolvedMediaSource?>()
+
         val primaryResolvers = _plugins.value.filter {
             it.isEnabled &&
                 it.id !in excludeResolverIds &&
@@ -325,21 +330,15 @@ class PluginRepository(
         }
         for (plugin in primaryResolvers) {
             val rt = runtimes[plugin.id] ?: continue
-            val resolved = try {
+            tasks.add {
                 when (plugin.protocol) {
                     PluginProtocolKind.LX -> rt.resolveLxMedia(track, platform, quality)
                     PluginProtocolKind.QT -> rt.resolveQtMedia(track, platform, quality)
                     else -> null
                 }
-            } catch (c: CancellationException) {
-                throw c
-            } catch (_: Throwable) {
-                null
             }
-            if (resolved != null) return resolved
         }
 
-        // 2. Fallback to CR3 resolvers
         val cr3Resolvers = _plugins.value.filter {
             it.isEnabled &&
                 it.id !in excludeResolverIds &&
@@ -348,29 +347,57 @@ class PluginRepository(
         }
         for (plugin in cr3Resolvers) {
             val rt = runtimes[plugin.id] ?: continue
-            val resolved = try {
-                rt.resolveCr3Media(track, platform, quality)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (_: Throwable) {
-                null
-            }
-            if (resolved != null) return resolved
+            tasks.add { rt.resolveCr3Media(track, platform, quality) }
         }
 
-        // 3. Fallback to origin MusicFree plugin
         val originRt = runtimes[track.sourceId]
         if (originRt != null && originRt.protocol == PluginProtocolKind.MUSICFREE && originRt.pluginId !in excludeResolverIds) {
-            val resolved = try {
-                originRt.resolveMusicFreeMedia(track, quality)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (_: Throwable) {
-                null
-            }
-            if (resolved != null) return resolved
+            tasks.add { originRt.resolveMusicFreeMedia(track, quality) }
         }
-        return null
+
+        if (tasks.isEmpty()) return null
+        if (tasks.size == 1) {
+            return withTimeoutOrNull(PER_SOURCE_RESOLVE_TIMEOUT_MS) {
+                try {
+                    tasks[0]()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }
+
+        // Race all eligible resolvers concurrently while honoring deterministic priority order
+        return withTimeoutOrNull(TOTAL_RESOLVE_TIMEOUT_MS) {
+            coroutineScope {
+                val deferreds = tasks.map { task ->
+                    async {
+                        withTimeoutOrNull(PER_SOURCE_RESOLVE_TIMEOUT_MS) {
+                            try {
+                                task()
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                    }
+                }
+                var winner: ResolvedMediaSource? = null
+                for (i in deferreds.indices) {
+                    val result = deferreds[i].await()
+                    if (result != null) {
+                        winner = result
+                        for (j in (i + 1) until deferreds.size) {
+                            deferreds[j].cancel()
+                        }
+                        break
+                    }
+                }
+                winner
+            }
+        }
     }
 
     suspend fun fetchLyrics(track: Track, preferBestMatch: Boolean = false): LyricDocument? {
@@ -513,6 +540,8 @@ class PluginRepository(
 
     companion object {
         const val MAX_SCRIPT_BYTES = 5 * 1024 * 1024
+        private const val PER_SOURCE_RESOLVE_TIMEOUT_MS = 8_000L
+        private const val TOTAL_RESOLVE_TIMEOUT_MS = 15_000L
 
         fun loadShimsFromAssets(context: Context): ShimSources {
             fun readAsset(name: String): String =

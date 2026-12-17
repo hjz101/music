@@ -1,5 +1,6 @@
 package com.hjz101.music.lyrics
 
+import com.hjz101.music.model.LyricAlignment
 import com.hjz101.music.model.LyricDocument
 import com.hjz101.music.model.LyricLine
 import com.hjz101.music.model.LyricWord
@@ -16,10 +17,23 @@ object LrcParser {
     private val offsetRegex = Regex("""^\[offset:\s*([+-]?\d+)\s*]$""", RegexOption.IGNORE_CASE)
     private val metadataTagRegex = Regex("""^\[(ti|ar|al|by|re|ve|length|sign|qq|total|hash|id):.*]$""", RegexOption.IGNORE_CASE)
 
+    // Non-sung credit / copyright lines commonly injected at intro/outro of synced lyrics
+    private val creditLineRegex = Regex(
+        """^(?:(?:作词|作曲|编曲|词曲|词|曲|填词|谱曲|制作人|制作|混音|混音师|母带|母带工程|录音|录音师|录音室|和声|和声编写|配唱制作人|监制|出品|出品人|策划|统筹|宣发|宣传|企划|吉他|贝斯|鼓|钢琴|弦乐|笛子|二胡|琵琶|古筝|缩混|人声编辑|封面设计|视觉设计|版权声明|版权|版权所有|著作权|OP|SP|Lyrics?\s*by|Composed\s*by|Arranged\s*by|Produced\s*by|Written\s*by|Mixed\s*by|Mastered\s*by|Vocal|Guitar|Bass|Drums|Piano|Arranger|Producer|Composer|Lyricist)\s*[:：/]|(?:未经(?:著作权人|书面)?许可|版权归|本歌曲|QQ音乐|网易云音乐|酷狗音乐|酷我音乐|汽水音乐|词曲版权|腾讯音乐人))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val creditSongHeaderRegex = Regex("""^.{1,30}\s*-\s*.{1,25}$""")
+
+    // Inline duet role markers such as "男：...", "女：...", "合：...", "周杰伦：..."
+    private val duetRoleRegex = Regex("""^([\u4e00-\u9fa5A-Za-z0-9·]{1,8})\s*[:：]\s*(.+)$""")
+    private val chorusRoleNames = setOf("合", "合唱", "齐", "齐唱", "众", "all", "both", "chorus", "together")
+
     fun parse(lyric: String, translation: String? = null): LyricDocument {
         val (rawMainLines, mainOffset, mainSynced) = parseSingle(lyric, inheritedOffsetSec = 0.0)
         val mergedInline = if (mainSynced) mergeSameTimestampBilingual(rawMainLines) else rawMainLines
-        val withEndTimes = if (mainSynced) finalizeEndTimes(mergedInline) else mergedInline
+        val cleanedCredits = stripNonSungCreditLines(mergedInline)
+        val withDuet = applyDuetAlignment(cleanedCredits)
+        val withEndTimes = if (mainSynced) finalizeEndTimes(withDuet) else withDuet
 
         if (!translation.isNullOrBlank() && mainSynced && withEndTimes.isNotEmpty()) {
             val (transLines, _, transSynced) = parseSingle(translation, inheritedOffsetSec = mainOffset)
@@ -51,6 +65,61 @@ object LrcParser {
             }
         }
         return LyricDocument(lines = withEndTimes, isSynced = mainSynced)
+    }
+
+    /**
+     * Removes non-sung credit & copyright notices (作词/作曲/编曲/版权声明) from
+     * intro/outro sections while safeguarding short or all-credit documents.
+     */
+    private fun stripNonSungCreditLines(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.size < 4) return lines
+        val filtered = lines.filterIndexed { idx, line ->
+            val trimmed = line.text.trim()
+            val isExplicitCredit = creditLineRegex.containsMatchIn(trimmed)
+            val isIntroTitleBanner = idx == 0 && line.timeSec <= 2.5 && creditSongHeaderRegex.matches(trimmed)
+            !(isExplicitCredit || isIntroTitleBanner)
+        }
+        return if (filtered.size >= 2) filtered else lines
+    }
+
+    /**
+     * Detects multi-vocalist duet role markers ("男：", "女：", "合：", or named vocalists).
+     * Only activates when at least 2 distinct solo roles appear across the song.
+     */
+    private fun applyDuetAlignment(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.size < 2) return lines
+        val roleOrder = mutableListOf<String>()
+        val parsedRoles = lines.map { line ->
+            val m = duetRoleRegex.matchEntire(line.text.trim())
+            if (m != null) {
+                val role = m.groupValues[1].trim()
+                val lower = role.lowercase()
+                if (lower !in chorusRoleNames && role !in roleOrder) {
+                    roleOrder.add(role)
+                }
+                role
+            } else {
+                null
+            }
+        }
+        // Only activate duet alignment when 2..3 distinct solo vocalists are detected
+        if (roleOrder.size !in 2..3) return lines
+        val primaryRole = roleOrder[0]
+        val secondaryRole = roleOrder[1]
+
+        var currentAlignment = LyricAlignment.CENTER
+        return lines.mapIndexed { idx, line ->
+            val role = parsedRoles[idx]
+            if (role != null) {
+                currentAlignment = when {
+                    role.lowercase() in chorusRoleNames -> LyricAlignment.CENTER
+                    role == primaryRole -> LyricAlignment.START
+                    role == secondaryRole -> LyricAlignment.END
+                    else -> LyricAlignment.CENTER
+                }
+            }
+            line.copy(alignment = currentAlignment)
+        }
     }
 
     /**
@@ -106,7 +175,6 @@ object LrcParser {
                 }
                 i++
             } else {
-                // CJK / Kana / Hangul character as individual syllable token
                 var token = ch.toString()
                 i++
                 while (i < text.length && isTrailingPunct(text[i])) {
@@ -163,7 +231,7 @@ object LrcParser {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) continue
             if (offsetRegex.matches(trimmed) || metadataTagRegex.matches(trimmed)) continue
-            if (trimmed.startsWith("{") && trimmed.endsWith("}")) continue // skip NetEase JSON metadata lines
+            if (trimmed.startsWith("{") && trimmed.endsWith("}")) continue
 
             // 1. NetEase YRC / QQ QRC line: [startMs,durationMs]...
             val yrcMatch = yrcLineRegex.matchEntire(trimmed)
@@ -305,9 +373,6 @@ object LrcParser {
         return max(0.0, mins * 60.0 + secs + frac - offsetSec)
     }
 
-    /**
-     * Merges bilingual lines that share the exact same timestamp (within 80ms) in a single LRC blob.
-     */
     private fun mergeSameTimestampBilingual(lines: List<LyricLine>): List<LyricLine> {
         if (lines.size < 2) return lines
         val result = mutableListOf<LyricLine>()

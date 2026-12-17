@@ -89,6 +89,12 @@ data class ResolvedMediaSource(
     val resolverId: String
 )
 
+enum class LyricAlignment {
+    CENTER,
+    START,
+    END
+}
+
 data class LyricWord(
     val text: String,
     val startSec: Double,
@@ -100,7 +106,8 @@ data class LyricLine(
     val text: String,
     val translation: String? = null,
     val endTimeSec: Double? = null,
-    val words: List<LyricWord> = emptyList()
+    val words: List<LyricWord> = emptyList(),
+    val alignment: LyricAlignment = LyricAlignment.CENTER
 )
 
 data class LyricDocument(
