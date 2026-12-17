@@ -663,4 +663,106 @@ public enum LRCParser {
         }
         return bestText
     }
+
+    /// Generates proportional fallback word-by-word karaoke segments for standard line-level LRC lines
+    /// that lack explicit YRC/QRC/enhanced word timestamps.
+    public static func buildKaraokeSegments(
+        for line: LyricLine,
+        nextLineTime: TimeInterval?
+    ) -> [LyricWordSegment] {
+        if !line.segments.isEmpty {
+            return line.segments
+        }
+        let text = line.text
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return []
+        }
+
+        let tokens = tokenizeForKaraoke(text)
+        guard !tokens.isEmpty else { return [] }
+
+        let totalWeight = tokens.reduce(0.0) { $0 + $1.weight }
+        guard totalWeight > 0 else { return [] }
+
+        let estimatedVocalDuration = min(8.0, max(1.2, totalWeight))
+        let totalDuration: TimeInterval
+        if let nextLineTime, nextLineTime > line.time {
+            let available = max(0.35, nextLineTime - line.time)
+            totalDuration = min(available, estimatedVocalDuration)
+        } else {
+            totalDuration = estimatedVocalDuration
+        }
+
+        var segments: [LyricWordSegment] = []
+        segments.reserveCapacity(tokens.count)
+        var cursor = line.time
+        for (idx, token) in tokens.enumerated() {
+            let isLast = idx == tokens.count - 1
+            let span = totalDuration * (token.weight / totalWeight)
+            let endTime = isLast ? (line.time + totalDuration) : (cursor + span)
+            segments.append(LyricWordSegment(startTime: cursor, endTime: max(cursor, endTime), text: token.text))
+            cursor = endTime
+        }
+        return segments
+    }
+
+    private struct KaraokeToken {
+        let text: String
+        let weight: Double
+    }
+
+    private static func tokenizeForKaraoke(_ text: String) -> [KaraokeToken] {
+        var tokens: [KaraokeToken] = []
+        var latinBuffer = ""
+
+        func flushLatinBuffer() {
+            guard !latinBuffer.isEmpty else { return }
+            let charCount = latinBuffer.trimmingCharacters(in: .whitespaces).count
+            let weight = min(0.55, max(0.20, 0.16 + Double(charCount) * 0.045))
+            tokens.append(KaraokeToken(text: latinBuffer, weight: weight))
+            latinBuffer = ""
+        }
+
+        for ch in text {
+            if isCJKOrKanaOrHangul(ch) {
+                flushLatinBuffer()
+                tokens.append(KaraokeToken(text: String(ch), weight: 0.28))
+            } else if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "'" || ch == "-") {
+                latinBuffer.append(ch)
+            } else if ch.isWhitespace {
+                if !latinBuffer.isEmpty {
+                    latinBuffer.append(ch)
+                    flushLatinBuffer()
+                } else if !tokens.isEmpty {
+                    let last = tokens.removeLast()
+                    tokens.append(KaraokeToken(text: last.text + String(ch), weight: last.weight))
+                } else {
+                    tokens.append(KaraokeToken(text: String(ch), weight: 0.08))
+                }
+            } else {
+                // Attach punctuation directly to the preceding token so it doesn't stall the highlight.
+                if !latinBuffer.isEmpty {
+                    latinBuffer.append(ch)
+                    flushLatinBuffer()
+                } else if !tokens.isEmpty {
+                    let last = tokens.removeLast()
+                    tokens.append(KaraokeToken(text: last.text + String(ch), weight: last.weight + 0.04))
+                } else {
+                    tokens.append(KaraokeToken(text: String(ch), weight: 0.12))
+                }
+            }
+        }
+        flushLatinBuffer()
+        return tokens
+    }
+
+    private static func isCJKOrKanaOrHangul(_ ch: Character) -> Bool {
+        ch.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (0x4E00...0x9FFF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0x3040...0x30FF).contains(v)
+                || (0xAC00...0xD7AF).contains(v)
+        }
+    }
 }

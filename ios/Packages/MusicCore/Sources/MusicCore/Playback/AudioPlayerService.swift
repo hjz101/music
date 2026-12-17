@@ -209,6 +209,7 @@ public final class AudioPlayerService {
     }
     public var lyricCacheStore: LyricCacheStore?
     public var longAudioBookmarkStore: LongAudioBookmarkStore?
+    public var crossSourceLyricLookup: (@MainActor (Track, Int) async -> LyricDocument?)?
 
     public func refreshCurrentTrackPlaybackRate() {
         applyEffectivePlaybackRate()
@@ -1080,10 +1081,14 @@ public final class AudioPlayerService {
         }
         let cacheStore = self.lyricCacheStore
         let localLookup = self.localLyricsLookup
+        let crossSourceLookup = self.crossSourceLyricLookup
         activeLyricTask = Task { [weak self] in
+            var bestScore = 0
+
             if let cachedDoc = await Task.detached(priority: .utility, operation: {
                 cacheStore?.loadDocument(for: track)
             }).value, !cachedDoc.lines.isEmpty, !Task.isCancelled {
+                bestScore = LyricMatcher.scoreLyricDocument(cachedDoc)
                 await MainActor.run { [weak self] in
                     guard let self, self.playbackGeneration == generation, self.lyrics == nil else { return }
                     self.lyrics = cachedDoc
@@ -1094,22 +1099,40 @@ public final class AudioPlayerService {
                 if let payload = try? await origin.fetchLyric(track: track),
                    !Task.isCancelled {
                     let doc = LRCParser.parse(lyric: payload.rawLyric, translation: payload.translation)
-                    if !doc.lines.isEmpty {
+                    let docScore = LyricMatcher.scoreLyricDocument(doc)
+                    if docScore > bestScore {
+                        bestScore = docScore
                         cacheStore?.save(payload: payload, for: track)
                         await MainActor.run { [weak self] in
                             guard let self, self.playbackGeneration == generation else { return }
                             self.lyrics = doc
                         }
-                        return
                     }
                 }
             }
 
-            if let fallback = await localLookup?(track, localFileURL),
+            if bestScore < 80,
+               let fallback = await localLookup?(track, localFileURL),
                !Task.isCancelled {
-                await MainActor.run { [weak self] in
-                    guard let self, self.playbackGeneration == generation, self.lyrics == nil else { return }
-                    self.lyrics = fallback
+                let fallbackScore = LyricMatcher.scoreLyricDocument(fallback)
+                if fallbackScore > bestScore {
+                    bestScore = fallbackScore
+                    await MainActor.run { [weak self] in
+                        guard let self, self.playbackGeneration == generation else { return }
+                        self.lyrics = fallback
+                    }
+                }
+            }
+
+            if bestScore < 80,
+               let rescued = await crossSourceLookup?(track, bestScore),
+               !Task.isCancelled {
+                let rescuedScore = LyricMatcher.scoreLyricDocument(rescued)
+                if rescuedScore > bestScore {
+                    await MainActor.run { [weak self] in
+                        guard let self, self.playbackGeneration == generation else { return }
+                        self.lyrics = rescued
+                    }
                 }
             }
         }

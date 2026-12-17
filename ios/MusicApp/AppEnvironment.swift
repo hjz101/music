@@ -396,6 +396,19 @@ final class AppEnvironment {
         }
         self.playerService.lyricCacheStore = lrcCache
         self.playerService.longAudioBookmarkStore = longAudioStore
+        self.playerService.crossSourceLyricLookup = { [weak self] track, currentBestScore in
+            guard let self else { return nil }
+            let providers = self.pluginManager.enabledCatalogProviders()
+            guard let hit = await LyricMatcher.findBestCrossSourceLyric(
+                for: track,
+                providers: providers,
+                currentBestScore: currentBestScore
+            ) else {
+                return nil
+            }
+            self.lyricCacheStore.save(payload: hit.payload, for: track)
+            return hit.document
+        }
         self.pomodoroManager.onShouldPauseMusic = { [weak self] in
             if self?.playerService.status == .playing {
                 self?.playerService.pause()

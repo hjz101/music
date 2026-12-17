@@ -111,9 +111,13 @@ struct LyricsView: View {
                     ScrollViewReader { proxy in
                         ScrollView(showsIndicators: false) {
                             LazyVStack(spacing: 18) {
-                                ForEach(visibleLines) { line in
+                                ForEach(Array(visibleLines.enumerated()), id: \.element.id) { idx, line in
+                                    let nextLineTime: TimeInterval? = (idx + 1 < visibleLines.count)
+                                        ? visibleLines[idx + 1].time
+                                        : nil
                                     lyricRow(
                                         line: line,
+                                        nextLineTime: nextLineTime,
                                         isActive: isFiltering || !document.isSynced || line.id == activeLineID,
                                         isSynced: document.isSynced && !isFiltering
                                     )
@@ -208,12 +212,15 @@ struct LyricsView: View {
         }
     }
 
-    private func lyricRow(line: LyricLine, isActive: Bool, isSynced: Bool) -> some View {
+    private func lyricRow(line: LyricLine, nextLineTime: TimeInterval?, isActive: Bool, isSynced: Bool) -> some View {
         let clampedScale = min(1.35, max(0.8, fontScale))
         let baseMainSize: CGFloat = (isSynced && isActive) ? 21 : 16
         let baseSubSize: CGFloat = (isSynced && isActive) ? 14 : 12
         let formatted = lyricDisplayMode.formattedLines(for: line)
-        let showKaraoke = isSynced && isActive && !line.segments.isEmpty && lyricDisplayMode != .translationOnly
+        let karaokeSegments = (isSynced && isActive && lyricDisplayMode != .translationOnly)
+            ? (line.segments.isEmpty ? LRCParser.buildKaraokeSegments(for: line, nextLineTime: nextLineTime) : line.segments)
+            : []
+        let showKaraoke = isSynced && isActive && !karaokeSegments.isEmpty && lyricDisplayMode != .translationOnly
         let pronunciation = pronunciationMode != .off ? pronunciationCache[line.id] : nil
         let hAlign: HorizontalAlignment = switch line.alignment {
         case .leading: .leading
@@ -240,7 +247,7 @@ struct LyricsView: View {
             }
 
             if showKaraoke {
-                KaraokeText(player: player, segments: line.segments, offset: lyricOffsetSeconds)
+                KaraokeText(player: player, segments: karaokeSegments, offset: lyricOffsetSeconds)
                     .font(.system(size: baseMainSize * clampedScale, weight: .bold))
                     .multilineTextAlignment(textAlign)
             } else {
