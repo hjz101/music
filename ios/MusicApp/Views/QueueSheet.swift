@@ -114,10 +114,18 @@ struct QueueSheet: View {
                             }
                             if player.queue.count > 1 {
                                 Button {
-                                    let removed = player.deduplicateQueue()
-                                    noticeMessage = removed > 0 ? "已去重，移除 \(removed) 首重复歌曲" : "队列中没有重复歌曲"
+                                    let shuffled = player.shuffleRemainingQueue()
+                                    noticeMessage = shuffled > 0 ? "已打乱后续 \(shuffled) 首待播歌曲" : "当前已是最后一首，无需打乱"
                                 } label: {
-                                    Label("一键去重", systemImage: "sparkles")
+                                    Label("打乱剩余队列", systemImage: "shuffle")
+                                }
+                                Button {
+                                    let removed = player.deduplicateQueue { track in
+                                        env.downloadManager.isDownloaded(track) ? 30 : 0
+                                    }
+                                    noticeMessage = removed > 0 ? "已智能去重，移除 \(removed) 首重复歌曲" : "队列中没有重复歌曲"
+                                } label: {
+                                    Label("智能去重（择优保留）", systemImage: "sparkles")
                                 }
                             }
                             Button("清空队列", role: .destructive) {

@@ -210,6 +210,7 @@ public final class AudioPlayerService {
     public var lyricCacheStore: LyricCacheStore?
     public var longAudioBookmarkStore: LongAudioBookmarkStore?
     public var crossSourceLyricLookup: (@MainActor (Track, Int) async -> LyricDocument?)?
+    public var crossSourceTrackLookup: (@MainActor (Track) async -> Track?)?
 
     public func refreshCurrentTrackPlaybackRate() {
         applyEffectivePlaybackRate()
@@ -404,6 +405,11 @@ public final class AudioPlayerService {
     private var crossfadeVolumeFactor: Float = 1.0
     private var sleepTimerVolumeFactor: Float = 1.0
     private var lastLoadedTrackKey: String?
+    private var lastResolvedAt: Date?
+    private var pausedAt: Date?
+    private var didAttemptFailoverForCurrentGeneration = false
+    private var didAttemptURLRenewalForCurrentGeneration = false
+    private var lastNotifiedLyricLineId: Int?
     private var attemptedFallbackQualities: Set<AudioQuality> = []
     private var didApplyAutoResumeForCurrentGeneration = false
     private var pendingInitialSeekTarget: TimeInterval?
@@ -483,45 +489,93 @@ public final class AudioPlayerService {
         persistSnapshot()
     }
 
-    /// Removes duplicate tracks from the playback queue while preserving the currently active track slot.
+    /// Removes duplicate tracks (both exact ID and cross-source same-song duplicates) from the playback queue,
+    /// preferring higher-scoring copies (local/downloaded/artwork/metadata) while always preserving the active track.
     @discardableResult
-    public func deduplicateQueue() -> Int {
+    public func deduplicateQueue(qualityScoreProvider: (@MainActor (Track) -> Int)? = nil) -> Int {
         guard queue.count > 1 else { return 0 }
         if queueEntryIds.count != queue.count {
             queueEntryIds = queue.map { _ in UUID() }
         }
         let activeIdx = currentIndex
-        let activeKey: String? = activeIdx.flatMap { queue.indices.contains($0) ? "\(queue[$0].sourceId)::\(queue[$0].id)" : nil }
 
-        var newQueue: [Track] = []
-        var newIds: [UUID] = []
-        var seenKeys: Set<String> = []
-        var nextActiveIndex: Int?
+        func dedupeKey(for track: Track) -> String {
+            let normTitle = LyricMatcher.normalizeTitle(track.title)
+            let normArtist = LyricMatcher.primaryArtists(track.artist).first ?? ""
+            if !normTitle.isEmpty && !normArtist.isEmpty {
+                let versionTags = LyricMatcher.detectVersionTags("\(track.title) \(track.album ?? "")").sorted().joined(separator: ",")
+                return "song::\(normTitle)::\(normArtist)::\(versionTags)"
+            }
+            return "id::\(track.sourceId)::\(track.id)"
+        }
 
+        func intrinsicScore(for track: Track) -> Int {
+            var score = 0
+            if track.sourceKind == .local { score += 40 }
+            if track.artworkURL != nil { score += 15 }
+            if let album = track.album, !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { score += 8 }
+            if let dur = track.duration, dur > 10 { score += 5 }
+            if let extra = qualityScoreProvider?(track) { score += extra }
+            return score
+        }
+
+        var bestIndexByKey: [String: (index: Int, score: Int)] = [:]
         for idx in queue.indices {
-            let track = queue[idx]
-            let key = "\(track.sourceId)::\(track.id)"
-            if let activeIdx, let activeKey, key == activeKey {
-                // Keep the currently playing instance rather than an earlier duplicate.
-                guard idx == activeIdx else { continue }
-                nextActiveIndex = newQueue.count
-                newQueue.append(track)
-                newIds.append(queueEntryIds[idx])
-                seenKeys.insert(key)
-            } else if seenKeys.insert(key).inserted {
-                newQueue.append(track)
-                newIds.append(queueEntryIds[idx])
+            let key = dedupeKey(for: queue[idx])
+            let isActive = (idx == activeIdx)
+            let score = isActive ? Int.max / 2 : intrinsicScore(for: queue[idx])
+            if let existing = bestIndexByKey[key] {
+                if score > existing.score {
+                    bestIndexByKey[key] = (idx, score)
+                }
+            } else {
+                bestIndexByKey[key] = (idx, score)
             }
         }
 
-        let removed = queue.count - newQueue.count
+        let keptIndices = Set(bestIndexByKey.values.map(\.index))
+        let removed = queue.count - keptIndices.count
         guard removed > 0 else { return 0 }
+
+        var newQueue: [Track] = []
+        var newIds: [UUID] = []
+        var nextActiveIndex: Int?
+        newQueue.reserveCapacity(keptIndices.count)
+        newIds.reserveCapacity(keptIndices.count)
+
+        for idx in queue.indices where keptIndices.contains(idx) {
+            if idx == activeIdx {
+                nextActiveIndex = newQueue.count
+            }
+            newQueue.append(queue[idx])
+            newIds.append(queueEntryIds[idx])
+        }
+
         queue = newQueue
         queueEntryIds = newIds
         currentIndex = nextActiveIndex ?? (newQueue.isEmpty ? nil : min(activeIdx ?? 0, newQueue.count - 1))
         invalidatePreload()
         persistSnapshot()
         return removed
+    }
+
+    /// Shuffles only the upcoming tracks after `currentIndex` without interrupting the active track.
+    @discardableResult
+    public func shuffleRemainingQueue() -> Int {
+        let start = (currentIndex ?? -1) + 1
+        guard start < queue.count - 1 else { return 0 }
+        if queueEntryIds.count != queue.count {
+            queueEntryIds = queue.map { _ in UUID() }
+        }
+        var tail = (start..<queue.count).map { (queue[$0], queueEntryIds[$0]) }
+        tail.shuffle()
+        for (offset, pair) in tail.enumerated() {
+            queue[start + offset] = pair.0
+            queueEntryIds[start + offset] = pair.1
+        }
+        invalidatePreload()
+        persistSnapshot()
+        return tail.count
     }
 
     public func removeFromQueue(at index: Int) {
@@ -613,7 +667,14 @@ public final class AudioPlayerService {
             pause()
         case .paused:
             pausedByHeadphoneDisconnect = false
-            if let track = currentTrack, lastLoadedTrackKey != trackKey(track) {
+            let wasLongPause = pausedAt.map { Date().timeIntervalSince($0) >= 300.0 } ?? false
+            let isLikelyExpiredURL: Bool = {
+                guard let track = currentTrack, track.sourceKind != .local,
+                      let resolvedAt = lastResolvedAt else { return false }
+                return wasLongPause && Date().timeIntervalSince(resolvedAt) >= 720.0
+            }()
+            pausedAt = nil
+            if let track = currentTrack, lastLoadedTrackKey != trackKey(track) || isLikelyExpiredURL {
                 loadAndPlay(index: currentIndex ?? 0, seekTo: currentTime, autoResumeBookmark: false)
             } else {
                 backend.play()
@@ -634,6 +695,7 @@ public final class AudioPlayerService {
 
     public func pause() {
         let wasLoading = status == .loading
+        pausedAt = Date()
         pausedByHeadphoneDisconnect = false
         silenceDetectedSince = nil
         lastSilenceCheckTime = nil
@@ -904,7 +966,10 @@ public final class AudioPlayerService {
 
         if overrideQuality == nil {
             attemptedFallbackQualities = []
+            didAttemptFailoverForCurrentGeneration = false
         }
+        didAttemptURLRenewalForCurrentGeneration = false
+        lastNotifiedLyricLineId = nil
         checkpointLongAudioProgress(forceFlush: true)
         flushPendingListenSeconds()
         cancelFadeAndRestoreVolume(restoreSleepFade: false)
@@ -995,20 +1060,43 @@ public final class AudioPlayerService {
             syncNowPlaying()
             persistSnapshot()
         } else {
+            let failoverLookup = self.crossSourceTrackLookup
+            let providerLookup = self.originProviderLookup
             activeLoadTask = Task { [weak self] in
                 do {
-                    let resolved = try await resolverEngine.resolve(
-                        track: track,
-                        preferredQuality: quality,
-                        resolvers: resolvers,
-                        originProvider: origin
-                    )
+                    let resolved: ResolvedMediaSource
+                    do {
+                        resolved = try await resolverEngine.resolve(
+                            track: track,
+                            preferredQuality: quality,
+                            resolvers: resolvers,
+                            originProvider: origin
+                        )
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch let primaryError {
+                        if track.sourceKind != .local,
+                           let failoverLookup,
+                           let alternate = await failoverLookup(track),
+                           !Task.isCancelled {
+                            let altOrigin = await MainActor.run { providerLookup(alternate.sourceId) }
+                            resolved = try await resolverEngine.resolve(
+                                track: alternate,
+                                preferredQuality: quality,
+                                resolvers: resolvers,
+                                originProvider: altOrigin
+                            )
+                        } else {
+                            throw primaryError
+                        }
+                    }
                     guard !Task.isCancelled else { return }
                     await MainActor.run { [weak self] in
                         guard let self, self.playbackGeneration == generation else { return }
                         self.activeQuality = resolved.quality
                         self.activeResolverId = resolved.resolverId
                         self.lastLoadedTrackKey = self.trackKey(track)
+                        self.lastResolvedAt = Date()
                         let resolvedCacheKey = self.cacheKeyProvider?(track, resolved.quality) ?? cacheKey
                         self.backend.load(source: resolved, cacheKey: resolvedCacheKey)
                         if effectiveStartPosition > 0 {
@@ -1442,8 +1530,16 @@ public final class AudioPlayerService {
                 self.checkpointLongAudioProgress()
                 self.persistSnapshot()
             }
-            if abs(seconds - self.lastPresentationNotifyTime) >= 15.0 {
+            let activeLyricId: Int? = {
+                guard let doc = self.lyrics, doc.isSynced,
+                      let idx = doc.activeLineIndex(at: seconds) else { return nil }
+                return doc.lines[idx].id
+            }()
+            let lyricChanged = activeLyricId != nil && activeLyricId != self.lastNotifiedLyricLineId
+            if abs(seconds - self.lastPresentationNotifyTime) >= 15.0
+                || (lyricChanged && abs(seconds - self.lastPresentationNotifyTime) >= 2.5) {
                 self.lastPresentationNotifyTime = seconds
+                self.lastNotifiedLyricLineId = activeLyricId
                 self.onNowPlayingPresentationChanged?()
             }
             self.evaluateSilenceSkipIfNeeded(currentSeconds: seconds)
@@ -1478,12 +1574,19 @@ public final class AudioPlayerService {
             guard let self, self.status != .loading, self.status != .idle else { return }
             if let idx = self.currentIndex,
                self.queue.indices.contains(idx),
-               self.queue[idx].sourceKind != .local,
-               self.currentTime < 2.0 {
-                let failedQuality = self.activeQuality ?? (self.effectiveQualityProvider?(self.preferredQuality) ?? self.preferredQuality)
-                self.attemptedFallbackQualities.insert(failedQuality)
-                if let nextQuality = failedQuality.fallbackChain().first(where: { !self.attemptedFallbackQualities.contains($0) }) {
-                    self.loadAndPlay(index: idx, seekTo: self.currentTime, autoResumeBookmark: false, overrideQuality: nextQuality)
+               self.queue[idx].sourceKind != .local {
+                if self.currentTime < 2.0 {
+                    let failedQuality = self.activeQuality ?? (self.effectiveQualityProvider?(self.preferredQuality) ?? self.preferredQuality)
+                    self.attemptedFallbackQualities.insert(failedQuality)
+                    if let nextQuality = failedQuality.fallbackChain().first(where: { !self.attemptedFallbackQualities.contains($0) }) {
+                        self.loadAndPlay(index: idx, seekTo: self.currentTime, autoResumeBookmark: false, overrideQuality: nextQuality)
+                        return
+                    }
+                } else if !self.didAttemptURLRenewalForCurrentGeneration {
+                    let resumeAt = self.currentTime
+                    let keepQuality = self.activeQuality ?? (self.effectiveQualityProvider?(self.preferredQuality) ?? self.preferredQuality)
+                    self.loadAndPlay(index: idx, seekTo: resumeAt, autoResumeBookmark: false, overrideQuality: keepQuality)
+                    self.didAttemptURLRenewalForCurrentGeneration = true
                     return
                 }
             }

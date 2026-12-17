@@ -272,6 +272,7 @@ public struct MusicPlaybackActivityAttributes: ActivityAttributes, Sendable {
         public var qualityLabel: String
         public var progress: Double
         public var artworkFileName: String?
+        public var currentLyricLine: String?
 
         public init(
             title: String,
@@ -279,7 +280,8 @@ public struct MusicPlaybackActivityAttributes: ActivityAttributes, Sendable {
             isPlaying: Bool,
             qualityLabel: String,
             progress: Double,
-            artworkFileName: String? = nil
+            artworkFileName: String? = nil,
+            currentLyricLine: String? = nil
         ) {
             self.title = title
             self.artist = artist
@@ -287,6 +289,7 @@ public struct MusicPlaybackActivityAttributes: ActivityAttributes, Sendable {
             self.qualityLabel = qualityLabel
             self.progress = min(1.0, max(0.0, progress.isFinite ? progress : 0))
             self.artworkFileName = artworkFileName
+            self.currentLyricLine = currentLyricLine
         }
     }
 

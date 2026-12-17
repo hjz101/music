@@ -187,6 +187,9 @@ struct PastelMeshBackground: View {
     var artworkURL: URL? = nil
     var artworkOpacity: Double = 0.26
     var isNowPlaying: Bool = false
+    var accentPrimary: Color? = nil
+    var accentSecondary: Color? = nil
+    var animateFluid: Bool = false
 
     @State private var loadedArtwork: UIImage?
     @State private var loadedArtworkURL: URL?
@@ -211,36 +214,10 @@ struct PastelMeshBackground: View {
                     endPoint: .bottom
                 )
 
-                ZStack {
-                    Circle()
-                        .fill(
-                            isDark
-                                ? Color(red: 0.42, green: 0.36, blue: 0.95).opacity(isNowPlaying ? 0.34 : 0.26)
-                                : Color(red: 1.0, green: 0.74, blue: 0.66).opacity(isNowPlaying ? 0.52 : 0.48)
-                        )
-                        .frame(width: geo.size.width * 0.96, height: geo.size.width * 0.96)
-                        .blur(radius: 82)
-                        .offset(x: -geo.size.width * 0.26, y: -geo.size.height * 0.14)
-
-                    Circle()
-                        .fill(
-                            isDark
-                                ? Color(red: 0.14, green: 0.55, blue: 0.92).opacity(isNowPlaying ? 0.32 : 0.24)
-                                : Color(red: 0.62, green: 0.84, blue: 1.0).opacity(isNowPlaying ? 0.56 : 0.52)
-                        )
-                        .frame(width: geo.size.width * 0.92, height: geo.size.width * 0.92)
-                        .blur(radius: 82)
-                        .offset(x: geo.size.width * 0.34, y: -geo.size.height * 0.04)
-
-                    Circle()
-                        .fill(
-                            isDark
-                                ? Color(red: 0.74, green: 0.28, blue: 0.62).opacity(isNowPlaying ? 0.24 : 0.18)
-                                : Color(red: 0.80, green: 0.73, blue: 1.0).opacity(isNowPlaying ? 0.44 : 0.34)
-                        )
-                        .frame(width: geo.size.width * 0.84, height: geo.size.width * 0.84)
-                        .blur(radius: 90)
-                        .offset(x: -geo.size.width * 0.08, y: geo.size.height * 0.22)
+                if isNowPlaying {
+                    fluidAmbientLayer(isDark: isDark, size: geo.size)
+                } else {
+                    staticAmbientOrbs(isDark: isDark, size: geo.size)
                 }
 
                 if let image = activeArtwork {
@@ -290,6 +267,104 @@ struct PastelMeshBackground: View {
                 loadedArtwork = image
                 loadedArtworkURL = artworkURL
             }
+        }
+    }
+
+    @ViewBuilder
+    private func fluidAmbientLayer(isDark: Bool, size: CGSize) -> some View {
+        let primary = accentPrimary ?? (isDark ? Color(red: 0.42, green: 0.36, blue: 0.95) : Color(red: 1.0, green: 0.74, blue: 0.66))
+        let secondary = accentSecondary ?? (isDark ? Color(red: 0.14, green: 0.55, blue: 0.92) : Color(red: 0.62, green: 0.84, blue: 1.0))
+        let tertiary = isDark ? Color(red: 0.74, green: 0.28, blue: 0.62) : Color(red: 0.80, green: 0.73, blue: 1.0)
+
+        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: !animateFluid)) { timeline in
+            let t = animateFluid ? timeline.date.timeIntervalSinceReferenceDate * 0.24 : 0.0
+            let dx = Float(sin(t) * 0.12)
+            let dy = Float(cos(t * 0.8) * 0.10)
+            if #available(iOS 18.0, *) {
+                let baseTop = isDark ? Color(red: 0.06, green: 0.07, blue: 0.13) : Color(red: 0.96, green: 0.97, blue: 0.99)
+                let baseBottom = isDark ? Color(red: 0.04, green: 0.05, blue: 0.09) : Color(red: 0.93, green: 0.95, blue: 0.98)
+                MeshGradient(
+                    width: 3,
+                    height: 3,
+                    points: [
+                        SIMD2(0.0, 0.0), SIMD2(0.5 + dx * 0.5, 0.0), SIMD2(1.0, 0.0),
+                        SIMD2(0.0, 0.5 + dy * 0.6), SIMD2(0.5 - dx, 0.5 + dy), SIMD2(1.0, 0.5 - dy * 0.6),
+                        SIMD2(0.0, 1.0), SIMD2(0.5 - dx * 0.5, 1.0), SIMD2(1.0, 1.0)
+                    ],
+                    colors: [
+                        primary.opacity(isDark ? 0.42 : 0.45),
+                        secondary.opacity(isDark ? 0.34 : 0.40),
+                        baseTop,
+                        tertiary.opacity(isDark ? 0.30 : 0.36),
+                        primary.opacity(isDark ? 0.38 : 0.42),
+                        secondary.opacity(isDark ? 0.36 : 0.44),
+                        baseBottom,
+                        tertiary.opacity(isDark ? 0.26 : 0.34),
+                        baseBottom
+                    ]
+                )
+                .frame(width: size.width, height: size.height)
+            } else {
+                ZStack {
+                    Circle()
+                        .fill(primary.opacity(isDark ? 0.34 : 0.50))
+                        .frame(width: size.width * 0.96, height: size.width * 0.96)
+                        .blur(radius: 82)
+                        .offset(
+                            x: -size.width * 0.24 + CGFloat(dx) * size.width * 0.5,
+                            y: -size.height * 0.14 + CGFloat(dy) * size.height * 0.3
+                        )
+
+                    Circle()
+                        .fill(secondary.opacity(isDark ? 0.32 : 0.52))
+                        .frame(width: size.width * 0.92, height: size.width * 0.92)
+                        .blur(radius: 82)
+                        .offset(
+                            x: size.width * 0.32 - CGFloat(dx) * size.width * 0.45,
+                            y: -size.height * 0.04 - CGFloat(dy) * size.height * 0.3
+                        )
+
+                    Circle()
+                        .fill(tertiary.opacity(isDark ? 0.24 : 0.42))
+                        .frame(width: size.width * 0.84, height: size.width * 0.84)
+                        .blur(radius: 90)
+                        .offset(x: -size.width * 0.08, y: size.height * 0.22)
+                }
+            }
+        }
+    }
+
+    private func staticAmbientOrbs(isDark: Bool, size: CGSize) -> some View {
+        ZStack {
+            Circle()
+                .fill(
+                    isDark
+                        ? Color(red: 0.42, green: 0.36, blue: 0.95).opacity(0.26)
+                        : Color(red: 1.0, green: 0.74, blue: 0.66).opacity(0.48)
+                )
+                .frame(width: size.width * 0.96, height: size.width * 0.96)
+                .blur(radius: 82)
+                .offset(x: -size.width * 0.26, y: -size.height * 0.14)
+
+            Circle()
+                .fill(
+                    isDark
+                        ? Color(red: 0.14, green: 0.55, blue: 0.92).opacity(0.24)
+                        : Color(red: 0.62, green: 0.84, blue: 1.0).opacity(0.52)
+                )
+                .frame(width: size.width * 0.92, height: size.width * 0.92)
+                .blur(radius: 82)
+                .offset(x: size.width * 0.34, y: -size.height * 0.04)
+
+            Circle()
+                .fill(
+                    isDark
+                        ? Color(red: 0.74, green: 0.28, blue: 0.62).opacity(0.18)
+                        : Color(red: 0.80, green: 0.73, blue: 1.0).opacity(0.34)
+                )
+                .frame(width: size.width * 0.84, height: size.width * 0.84)
+                .blur(radius: 90)
+                .offset(x: -size.width * 0.08, y: size.height * 0.22)
         }
     }
 }

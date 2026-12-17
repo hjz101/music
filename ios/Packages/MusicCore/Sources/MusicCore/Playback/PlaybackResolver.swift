@@ -39,9 +39,14 @@ public enum PlaybackResolutionError: Error, LocalizedError, Sendable {
 
 public struct PlaybackResolver: Sendable {
     public var preferExternalResolvers: Bool
+    public var healthTracker: ResolverHealthTracker
 
-    public init(preferExternalResolvers: Bool = true) {
+    public init(
+        preferExternalResolvers: Bool = true,
+        healthTracker: ResolverHealthTracker = .shared
+    ) {
         self.preferExternalResolvers = preferExternalResolvers
+        self.healthTracker = healthTracker
     }
 
     public func resolve(
@@ -53,10 +58,10 @@ public struct PlaybackResolver: Sendable {
         var attempts: [PlaybackResolutionAttempt] = []
 
         let originSourceId = originProvider?.sourceId
-        let filteredExternalResolvers = resolvers.filter { resolver in
+        let filteredExternalResolvers = healthTracker.prioritize(resolvers.filter { resolver in
             guard let originSourceId else { return true }
             return resolver.resolverId != originSourceId && !originSourceId.hasPrefix("\(resolver.resolverId)::")
-        }
+        })
 
         if preferExternalResolvers {
             if let hit = try await tryExternalResolvers(
@@ -182,10 +187,13 @@ public struct PlaybackResolver: Sendable {
         candidates: [AudioQuality]
     ) async throws -> ResolverOutcome {
         var localAttempts: [PlaybackResolutionAttempt] = []
+        let startedAt = Date()
         for quality in candidates {
             try Task.checkCancellation()
             do {
                 let hit = try await resolver.resolveURL(platform: platform, track: track, quality: quality)
+                let latencyMs = Date().timeIntervalSince(startedAt) * 1000.0
+                healthTracker.recordSuccess(resolverId: resolver.resolverId, latencyMs: latencyMs)
                 return ResolverOutcome(priorityIndex: priorityIndex, source: hit, attempts: localAttempts)
             } catch is CancellationError {
                 throw CancellationError()
@@ -199,6 +207,9 @@ public struct PlaybackResolver: Sendable {
                     )
                 )
             }
+        }
+        if !localAttempts.isEmpty {
+            healthTracker.recordFailure(resolverId: resolver.resolverId)
         }
         return ResolverOutcome(priorityIndex: priorityIndex, source: nil, attempts: localAttempts)
     }

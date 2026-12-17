@@ -51,8 +51,11 @@ struct NowPlayingView: View {
         ZStack {
             PastelMeshBackground(
                 artworkURL: track?.artworkURL,
-                artworkOpacity: 0.38,
-                isNowPlaying: true
+                artworkOpacity: 0.34,
+                isNowPlaying: true,
+                accentPrimary: env.dynamicArtworkThemeEnabled ? dynamicAccentPrimary : nil,
+                accentSecondary: env.dynamicArtworkThemeEnabled ? dynamicAccentSecondary : nil,
+                animateFluid: player.status == .playing && env.isSceneActive
             )
 
             VStack(spacing: isCompactHeight ? 8 : 16) {

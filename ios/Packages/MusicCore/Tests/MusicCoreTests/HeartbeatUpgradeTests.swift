@@ -253,4 +253,34 @@ struct HeartbeatUpgradeTests {
             #expect(segments[idx].endTime >= segments[idx].startTime)
         }
     }
+
+    @Test func resolverHealthTrackerDemotesFailingResolversAndRecoversOnSuccess() {
+        struct StubResolver: MediaURLResolver {
+            let resolverId: String
+            let displayName: String
+            let supportedQualitiesByPlatform: [PlatformCode: [AudioQuality]] = [.tx: [.flac]]
+            func resolveURL(platform: PlatformCode, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+                ResolvedMediaSource(url: URL(string: "https://\(resolverId).test/a.flac")!, quality: quality, resolverId: resolverId)
+            }
+        }
+
+        let tracker = ResolverHealthTracker(failureThreshold: 3, cooldownDuration: 180)
+        let r1 = StubResolver(resolverId: "r1", displayName: "R1")
+        let r2 = StubResolver(resolverId: "r2", displayName: "R2")
+        let now = Date()
+
+        tracker.recordFailure(resolverId: "r1", now: now)
+        tracker.recordFailure(resolverId: "r1", now: now)
+        #expect(!tracker.isCoolingDown(resolverId: "r1", now: now))
+
+        tracker.recordFailure(resolverId: "r1", now: now)
+        #expect(tracker.isCoolingDown(resolverId: "r1", now: now))
+
+        let ordered = tracker.prioritize([r1, r2], now: now)
+        #expect(ordered.map(\.resolverId) == ["r2", "r1"])
+
+        tracker.recordSuccess(resolverId: "r1", latencyMs: 120)
+        #expect(!tracker.isCoolingDown(resolverId: "r1", now: now))
+        #expect(tracker.prioritize([r1, r2], now: now).map(\.resolverId) == ["r1", "r2"])
+    }
 }

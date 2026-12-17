@@ -272,6 +272,55 @@ public enum LyricMatcher {
         }
     }
 
+    /// Searches other enabled catalog providers concurrently to find the highest-scoring
+    /// matching alternate track for seamless cross-source playback failover.
+    public static func findBestCrossSourceTrack(
+        for track: Track,
+        providers: [any MusicSourceProvider],
+        maxProviders: Int = 4,
+        minimumTrackScore: Double = 60.0
+    ) async -> Track? {
+        let query = buildSearchQuery(for: track)
+        guard !query.isEmpty else { return nil }
+
+        let candidates = providers.filter { provider in
+            provider.sourceId != track.sourceId
+                && provider.capabilities.contains(.search)
+        }.prefix(maxProviders)
+
+        guard !candidates.isEmpty else { return nil }
+
+        return await withTaskGroup(of: (track: Track, score: Double)?.self, returning: Track?.self) { group in
+            for provider in candidates {
+                group.addTask {
+                    guard !Task.isCancelled else { return nil }
+                    guard let page = try? await provider.search(query: query, page: 1, type: .music),
+                          !page.tracks.isEmpty,
+                          !Task.isCancelled else {
+                        return nil
+                    }
+                    return page.tracks
+                        .map { (track: $0, score: scoreCandidateTrack(target: track, candidate: $0)) }
+                        .filter { $0.score >= minimumTrackScore }
+                        .max { $0.score < $1.score }
+                }
+            }
+
+            var best: (track: Track, score: Double)?
+            for await item in group {
+                guard let item else { continue }
+                if let existing = best {
+                    if item.score > existing.score {
+                        best = item
+                    }
+                } else {
+                    best = item
+                }
+            }
+            return best?.track
+        }
+    }
+
     // MARK: - Private Helpers
 
     private static func stripBracketAndFeat(_ input: String) -> String {

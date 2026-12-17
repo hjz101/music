@@ -24,6 +24,9 @@ struct LyricsView: View {
     @State private var showToolsExpanded = false
     @State private var activeLineID: Int?
     @State private var pronunciationCache: [Int: String] = [:]
+    @State private var isUserDraggingLyrics = false
+    @State private var centerSeekLine: LyricLine?
+    @State private var dragResetTask: Task<Void, Never>?
 
     private var lyricDisplayMode: LyricDisplayMode {
         LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
@@ -108,51 +111,148 @@ struct LyricsView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ScrollViewReader { proxy in
-                        ScrollView(showsIndicators: false) {
-                            LazyVStack(spacing: 18) {
-                                ForEach(Array(visibleLines.enumerated()), id: \.element.id) { idx, line in
-                                    let nextLineTime: TimeInterval? = (idx + 1 < visibleLines.count)
-                                        ? visibleLines[idx + 1].time
-                                        : nil
-                                    lyricRow(
-                                        line: line,
-                                        nextLineTime: nextLineTime,
-                                        isActive: isFiltering || !document.isSynced || line.id == activeLineID,
-                                        isSynced: document.isSynced && !isFiltering
-                                    )
-                                    .id(line.id)
-                                    .onTapGesture {
-                                        if document.isSynced {
-                                            player.seek(to: max(0, line.time - lyricOffsetSeconds))
-                                            if isFiltering {
-                                                searchQuery = ""
-                                                showSearchBar = false
+                    GeometryReader { viewportGeo in
+                        let viewportMidY = viewportGeo.frame(in: .named("lyricScrollArea")).midY
+                        let activeIndex = visibleLines.firstIndex(where: { $0.id == activeLineID })
+                        ZStack {
+                            ScrollViewReader { proxy in
+                                ScrollView(showsIndicators: false) {
+                                    LazyVStack(spacing: 18) {
+                                        if document.isSynced, !isFiltering, let firstLine = visibleLines.first, firstLine.time >= 5.0 {
+                                            InterludeBreathingDots(
+                                                player: player,
+                                                startTime: 0,
+                                                endTime: firstLine.time,
+                                                offset: lyricOffsetSeconds
+                                            )
+                                        }
+                                        ForEach(Array(visibleLines.enumerated()), id: \.element.id) { idx, line in
+                                            let nextLineTime: TimeInterval? = (idx + 1 < visibleLines.count)
+                                                ? visibleLines[idx + 1].time
+                                                : nil
+                                            let isLineActive = isFiltering || !document.isSynced || line.id == activeLineID
+                                            let distance = activeIndex.map { abs(idx - $0) } ?? 0
+                                            lyricRow(
+                                                line: line,
+                                                nextLineTime: nextLineTime,
+                                                isActive: isLineActive,
+                                                isSynced: document.isSynced && !isFiltering,
+                                                distanceFromActive: distance
+                                            )
+                                            .id(line.id)
+                                            .background(
+                                                GeometryReader { rowGeo in
+                                                    Color.clear.preference(
+                                                        key: LyricRowMidYPreferenceKey.self,
+                                                        value: [line.id: rowGeo.frame(in: .named("lyricScrollArea")).midY]
+                                                    )
+                                                }
+                                            )
+                                            .onTapGesture {
+                                                if document.isSynced {
+                                                    isUserDraggingLyrics = false
+                                                    centerSeekLine = nil
+                                                    dragResetTask?.cancel()
+                                                    player.seek(to: max(0, line.time - lyricOffsetSeconds))
+                                                    if isFiltering {
+                                                        searchQuery = ""
+                                                        showSearchBar = false
+                                                    }
+                                                } else {
+                                                    onTapBackground()
+                                                }
                                             }
-                                        } else {
-                                            onTapBackground()
+
+                                            if document.isSynced, !isFiltering, isLineActive,
+                                               let nextLineTime, (nextLineTime - line.time) >= 6.0 {
+                                                let vocalEnd = line.segments.last?.endTime ?? min(nextLineTime - 2.0, line.time + 3.2)
+                                                if (nextLineTime - vocalEnd) >= 4.0 {
+                                                    InterludeBreathingDots(
+                                                        player: player,
+                                                        startTime: vocalEnd,
+                                                        endTime: nextLineTime,
+                                                        offset: lyricOffsetSeconds
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
+                                    .padding(.vertical, isFiltering ? 20 : max(72, viewportGeo.size.height * 0.38))
                                 }
+                                .coordinateSpace(name: "lyricScrollArea")
+                                .simultaneousGesture(
+                                    DragGesture(minimumDistance: 6)
+                                        .onChanged { _ in
+                                            guard document.isSynced, !isFiltering else { return }
+                                            if !isUserDraggingLyrics {
+                                                withAnimation(.easeOut(duration: 0.16)) {
+                                                    isUserDraggingLyrics = true
+                                                }
+                                            }
+                                            dragResetTask?.cancel()
+                                        }
+                                        .onEnded { _ in
+                                            guard document.isSynced, !isFiltering else { return }
+                                            scheduleDragGuideAutoDismiss()
+                                        }
+                                )
+                                .onPreferenceChange(LyricRowMidYPreferenceKey.self) { positions in
+                                    guard isUserDraggingLyrics, document.isSynced, !isFiltering else { return }
+                                    if let nearest = positions.min(by: { abs($0.value - viewportMidY) < abs($1.value - viewportMidY) }),
+                                       let matched = visibleLines.first(where: { $0.id == nearest.key }) {
+                                        centerSeekLine = matched
+                                    }
+                                }
+                                .mask(
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: .clear, location: 0.0),
+                                            .init(color: .black, location: 0.12),
+                                            .init(color: .black, location: 0.88),
+                                            .init(color: .clear, location: 1.0)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                                .modifier(LyricFollower(
+                                    player: player, document: document, offset: lyricOffsetSeconds,
+                                    isFiltering: isFiltering, isUserDragging: isUserDraggingLyrics,
+                                    activeLineID: $activeLineID, proxy: proxy
+                                ))
                             }
-                            .padding(.vertical, isFiltering ? 20 : 72)
+
+                            if isUserDraggingLyrics, document.isSynced, !isFiltering, let target = centerSeekLine {
+                                HStack(spacing: 8) {
+                                    Text(formatLyricTimestamp(target.time))
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(AppTheme.accentPrimary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(AppTheme.surfacePill, in: Capsule())
+                                    Rectangle()
+                                        .fill(AppTheme.accentPrimary.opacity(0.32))
+                                        .frame(height: 0.8)
+                                    Button {
+                                        dragResetTask?.cancel()
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            isUserDraggingLyrics = false
+                                            centerSeekLine = nil
+                                        }
+                                        player.seek(to: max(0, target.time - lyricOffsetSeconds))
+                                    } label: {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 24, height: 24)
+                                            .background(AppTheme.accentPrimary, in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 16)
+                                .transition(.opacity)
+                            }
                         }
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0.0),
-                                    .init(color: .black, location: 0.12),
-                                    .init(color: .black, location: 0.88),
-                                    .init(color: .clear, location: 1.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .modifier(LyricFollower(
-                            player: player, document: document, offset: lyricOffsetSeconds,
-                            isFiltering: isFiltering, activeLineID: $activeLineID, proxy: proxy
-                        ))
                     }
                 }
 
@@ -212,7 +312,13 @@ struct LyricsView: View {
         }
     }
 
-    private func lyricRow(line: LyricLine, nextLineTime: TimeInterval?, isActive: Bool, isSynced: Bool) -> some View {
+    private func lyricRow(
+        line: LyricLine,
+        nextLineTime: TimeInterval?,
+        isActive: Bool,
+        isSynced: Bool,
+        distanceFromActive: Int
+    ) -> some View {
         let clampedScale = min(1.35, max(0.8, fontScale))
         let baseMainSize: CGFloat = (isSynced && isActive) ? 21 : 16
         let baseSubSize: CGFloat = (isSynced && isActive) ? 14 : 12
@@ -237,6 +343,12 @@ struct LyricsView: View {
         case .trailing: .trailing
         case .center: .center
         }
+        let depthBlurRadius: CGFloat = (!isSynced || isActive || isUserDraggingLyrics)
+            ? 0
+            : min(3.0, CGFloat(max(0, distanceFromActive - 1)) * 0.85)
+        let inactiveOpacity: Double = isUserDraggingLyrics
+            ? 0.72
+            : max(0.24, 0.50 - Double(min(distanceFromActive, 4)) * 0.06)
 
         return VStack(alignment: hAlign, spacing: 4) {
             if let pronunciation, !pronunciation.isEmpty, lyricDisplayMode != .translationOnly {
@@ -253,7 +365,7 @@ struct LyricsView: View {
             } else {
                 Text(formatted.primary)
                     .font(.system(size: baseMainSize * clampedScale, weight: (isSynced && isActive) ? .bold : .medium))
-                    .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary.opacity(0.32))
+                    .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary.opacity(inactiveOpacity))
                     .multilineTextAlignment(textAlign)
             }
 
@@ -266,8 +378,28 @@ struct LyricsView: View {
         }
         .frame(maxWidth: .infinity, alignment: frameAlign)
         .padding(.horizontal, 28)
+        .blur(radius: depthBlurRadius)
         .scaleEffect((isSynced && isActive) ? 1.03 : 1.0)
         .animation(.easeInOut(duration: 0.22), value: isActive)
+        .animation(.easeOut(duration: 0.2), value: isUserDraggingLyrics)
+    }
+
+    private func scheduleDragGuideAutoDismiss() {
+        dragResetTask?.cancel()
+        dragResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                isUserDraggingLyrics = false
+                centerSeekLine = nil
+            }
+        }
+    }
+
+    private func formatLyricTimestamp(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "00:00" }
+        let total = Int(seconds)
+        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 
     private func pronunciationTaskId(document: LyricDocument?) -> String {
@@ -518,12 +650,53 @@ struct LyricsView: View {
     }
 }
 
+private struct LyricRowMidYPreferenceKey: PreferenceKey {
+    static let defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+/// Animated 3-dot breathing indicator shown during >=5s intros or instrumental interludes.
+private struct InterludeBreathingDots: View {
+    let player: AudioPlayerService
+    let startTime: TimeInterval
+    let endTime: TimeInterval
+    let offset: TimeInterval
+
+    var body: some View {
+        let current = player.currentTime + offset
+        let span = max(0.5, endTime - startTime)
+        let visible = current >= startTime && current < endTime - 0.15
+        let progress = max(0, min(1, (current - startTime) / span))
+
+        if visible {
+            HStack(spacing: 8) {
+                ForEach(0..<3, id: \.self) { idx in
+                    let dotStart = Double(idx) / 3.0
+                    let dotEnd = Double(idx + 1) / 3.0
+                    let local = max(0, min(1, (progress - dotStart) / max(0.01, dotEnd - dotStart)))
+                    let scale = 0.72 + 0.48 * sin(local * .pi)
+                    let opacity = 0.25 + 0.75 * local
+                    Circle()
+                        .fill(AppTheme.accentPrimary.opacity(opacity))
+                        .frame(width: 8, height: 8)
+                        .scaleEffect(scale)
+                }
+            }
+            .padding(.vertical, 6)
+            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+        }
+    }
+}
+
 // Only this modifier and the active karaoke text observe every playback tick.
 private struct LyricFollower: ViewModifier {
     let player: AudioPlayerService
     let document: LyricDocument
     let offset: TimeInterval
     let isFiltering: Bool
+    let isUserDragging: Bool
     @Binding var activeLineID: Int?
     let proxy: ScrollViewProxy
 
@@ -533,7 +706,7 @@ private struct LyricFollower: ViewModifier {
         let lineID = index.map { document.lines[$0].id }
         content.onChange(of: lineID, initial: true) { previous, next in
             activeLineID = next
-            guard document.isSynced, !isFiltering else { return }
+            guard document.isSynced, !isFiltering, !isUserDragging else { return }
             guard let next else {
                 if let first = document.lines.first { proxy.scrollTo(first.id, anchor: .center) }
                 return
@@ -546,6 +719,7 @@ private struct LyricFollower: ViewModifier {
     }
 }
 
+/// Smooth character-level sweep karaoke text supporting multi-line wrapping and long-tone peak glow.
 private struct KaraokeText: View {
     let player: AudioPlayerService
     let segments: [LyricWordSegment]
@@ -556,20 +730,37 @@ private struct KaraokeText: View {
         var result = AttributedString()
         var maxGlow: Double = 0
         for seg in segments {
-            var piece = AttributedString(seg.text)
-            let p = seg.revealProgress(at: time)
+            let segProgress = seg.revealProgress(at: time)
             maxGlow = max(maxGlow, seg.peakGlowIntensity(at: time))
-            if p >= 0.65 {
-                piece.foregroundColor = AppTheme.accentPrimary
-            } else if p > 0.05 {
-                piece.foregroundColor = AppTheme.accentPrimary.opacity(0.55 + p * 0.45)
+            let chars = Array(seg.text)
+            if chars.count <= 1 {
+                var piece = AttributedString(seg.text)
+                piece.foregroundColor = colorForProgress(segProgress)
+                result.append(piece)
             } else {
-                piece.foregroundColor = AppTheme.textPrimary.opacity(0.42)
+                let totalChars = Double(chars.count)
+                for (idx, ch) in chars.enumerated() {
+                    let charStart = Double(idx) / totalChars
+                    let charEnd = Double(idx + 1) / totalChars
+                    let localP = max(0, min(1, (segProgress - charStart) / max(0.001, charEnd - charStart)))
+                    var piece = AttributedString(String(ch))
+                    piece.foregroundColor = colorForProgress(localP)
+                    result.append(piece)
+                }
             }
-            result.append(piece)
         }
         return Text(result)
             .shadow(color: AppTheme.accentPrimary.opacity(maxGlow * 0.45), radius: maxGlow > 0 ? 8 : 0)
+    }
+
+    private func colorForProgress(_ p: Double) -> Color {
+        if p >= 0.92 {
+            return AppTheme.accentPrimary
+        } else if p > 0.02 {
+            return AppTheme.accentPrimary.opacity(0.45 + p * 0.55)
+        } else {
+            return AppTheme.textPrimary.opacity(0.40)
+        }
     }
 }
 

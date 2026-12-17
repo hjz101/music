@@ -16,6 +16,7 @@ final class LiveActivityCoordinator {
 
     private var lastWidgetFingerprint: String?
     private var lastActivityFingerprint: String?
+    private var lastActivityLyricLine: String?
     private var lastActivityProgressUpdateAt: Date = .distantPast
     private var syncTask: Task<Void, Never>?
     private var activeActivityId: String?
@@ -75,6 +76,13 @@ final class LiveActivityCoordinator {
 
         SharedWidgetStore.save(snapshot)
 
+        let currentLyricLine: String? = {
+            guard let doc = player.lyrics, doc.isSynced,
+                  let idx = doc.activeLineIndex(at: player.currentTime) else { return nil }
+            let text = doc.lines[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }()
+
         let widgetFingerprint = "\(trackKey)|\(snapshot.isPlaying)|\(snapshot.qualityLabel)|\(artworkName ?? "")"
         if widgetFingerprint != lastWidgetFingerprint || force {
             lastWidgetFingerprint = widgetFingerprint
@@ -82,7 +90,12 @@ final class LiveActivityCoordinator {
             ControlCenter.shared.reloadControls(ofKind: Self.playPauseControlKind)
         }
 
-        updateLiveActivity(snapshot: snapshot, structuralFingerprint: widgetFingerprint, force: force)
+        updateLiveActivity(
+            snapshot: snapshot,
+            currentLyricLine: currentLyricLine,
+            structuralFingerprint: widgetFingerprint,
+            force: force
+        )
     }
 
     private func fetchArtworkThumbnail(for track: Track, trackKey: String, player: AudioPlayerService) {
@@ -198,6 +211,7 @@ final class LiveActivityCoordinator {
 
     private func updateLiveActivity(
         snapshot: SharedNowPlayingSnapshot,
+        currentLyricLine: String?,
         structuralFingerprint: String,
         force: Bool
     ) {
@@ -208,10 +222,12 @@ final class LiveActivityCoordinator {
 
         let now = Date()
         let isStructuralChange = structuralFingerprint != lastActivityFingerprint
+        let isLyricChange = currentLyricLine != lastActivityLyricLine && currentLyricLine != nil
+        let minInterval: TimeInterval = isLyricChange ? 2.5 : 15.0
         if activeActivityId != nil,
            !force,
            !isStructuralChange,
-           now.timeIntervalSince(lastActivityProgressUpdateAt) < 15.0 {
+           now.timeIntervalSince(lastActivityProgressUpdateAt) < minInterval {
             return
         }
 
@@ -221,7 +237,8 @@ final class LiveActivityCoordinator {
             isPlaying: snapshot.isPlaying,
             qualityLabel: snapshot.qualityLabel,
             progress: snapshot.progress,
-            artworkFileName: snapshot.artworkFileName
+            artworkFileName: snapshot.artworkFileName,
+            currentLyricLine: currentLyricLine
         )
         let content = ActivityContent(state: state, staleDate: nil)
         let preferredId = activeActivityId
@@ -238,6 +255,7 @@ final class LiveActivityCoordinator {
                 self.activeActivityId = outcomeId
                 if outcomeId != nil {
                     self.lastActivityFingerprint = structuralFingerprint
+                    self.lastActivityLyricLine = currentLyricLine
                     self.lastActivityProgressUpdateAt = now
                 }
             }

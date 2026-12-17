@@ -419,6 +419,14 @@ struct MusicLiveActivityWidget: Widget {
                         .background(Color(red: 0.42, green: 0.40, blue: 0.96).opacity(0.14), in: Capsule())
                 }
 
+                if let lyric = state.currentLyricLine, !lyric.isEmpty {
+                    Text(lyric)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color(red: 0.42, green: 0.40, blue: 0.96))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
                 ProgressView(value: state.progress)
                     .tint(Color(red: 0.42, green: 0.40, blue: 0.96))
 
@@ -478,7 +486,14 @@ struct MusicLiveActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 6) {
+                        if let lyric = state.currentLyricLine, !lyric.isEmpty {
+                            Text(lyric)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Color(red: 0.72, green: 0.72, blue: 1.0))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                        }
                         ProgressView(value: state.progress)
                             .tint(Color(red: 0.56, green: 0.54, blue: 1.0))
                         HStack(spacing: 28) {
