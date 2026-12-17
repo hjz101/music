@@ -146,10 +146,12 @@ struct LyricSourcePickerSheet: View {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
-        let providers = env.pluginManager.enabledCatalogProviders()
+        var providers = env.pluginManager.enabledCatalogProviders()
+        providers.append(LRCLIBProvider())
         candidates = await LyricMatcher.searchCrossSourceLyricCandidates(
             for: track,
-            providers: providers
+            providers: providers,
+            maxProviders: 7
         )
     }
 

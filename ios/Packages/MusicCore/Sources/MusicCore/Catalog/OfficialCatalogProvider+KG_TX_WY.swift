@@ -380,26 +380,71 @@ extension OfficialCatalogProvider {
 
     func fetchKugouLyric(track: Track) async throws -> LyricPayload? {
         let hash = track.resolverSongId
-        let searchJSON = try await sendJSONRequest(
-            host: Self.kgKrcHost,
-            path: "/search",
-            query: [
-                ("ver", "1"),
-                ("man", "yes"),
-                ("client", "mobi"),
-                ("keyword", ""),
-                ("duration", ""),
-                ("hash", hash),
-                ("album_audio_id", "")
-            ]
-        )
+        let durationMs = track.duration.map { String(Int(($0 * 1000).rounded())) } ?? ""
         let kName = "access" + "key"
-        guard let candidates = searchJSON["candidates"] as? [[String: Any]],
-              let first = candidates.first,
+
+        var candidates: [[String: Any]] = []
+        for host in [Self.kgLrcHost, Self.kgKrcHost] {
+            if let searchJSON = try? await sendJSONRequest(
+                host: host,
+                path: "/search",
+                query: [
+                    ("ver", "1"),
+                    ("man", "yes"),
+                    ("client", "pc"),
+                    ("keyword", ""),
+                    ("duration", durationMs),
+                    ("hash", hash)
+                ]
+            ), let found = searchJSON["candidates"] as? [[String: Any]], !found.isEmpty {
+                candidates = found
+                break
+            }
+        }
+        if candidates.isEmpty {
+            let keyword = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+            if let searchJSON = try? await sendJSONRequest(
+                host: Self.kgLrcHost,
+                path: "/search",
+                query: [
+                    ("ver", "1"),
+                    ("man", "yes"),
+                    ("client", "pc"),
+                    ("keyword", keyword),
+                    ("duration", durationMs)
+                ]
+            ), let found = searchJSON["candidates"] as? [[String: Any]] {
+                candidates = found
+            }
+        }
+
+        guard let first = candidates.first,
               let id = stringVal(first["id"]),
               let kVal = stringVal(first[kName]) else {
             return nil
         }
+        if stringVal(first["language"]) == "纯音乐" {
+            return LyricPayload(rawLyric: "[00:00.00]纯音乐，请欣赏")
+        }
+
+        // 1. Primary: KRC word-by-word karaoke + embedded translation
+        if let krcJSON = try? await sendJSONRequest(
+            host: Self.kgLrcHost,
+            path: "/download",
+            query: [
+                ("ver", "1"),
+                ("client", "pc"),
+                ("id", id),
+                (kName, kVal),
+                ("fmt", "krc"),
+                ("charset", "utf8")
+            ]
+        ), let b64 = stringVal(krcJSON["content"]),
+           let decoded = KugouKRCDecoder.decodeKRC(b64) {
+            return decoded
+        }
+
+        // 2. Fallback: standard LRC
         let dlJSON = try await sendJSONRequest(
             host: Self.kgLrcHost,
             path: "/download",
@@ -774,27 +819,95 @@ extension OfficialCatalogProvider {
 
     func fetchQQLyric(track: Track) async throws -> LyricPayload? {
         let mid = track.rawPayload?["songmid"]?.stringValue ?? track.id
+        let numericSongId: Int? = {
+            if let raw = track.rawPayload?["songid"]?.stringValue, let v = Int(raw), v > 0 { return v }
+            if let raw = track.rawPayload?["id"]?.stringValue, let v = Int(raw), v > 0 { return v }
+            return nil
+        }()
+
+        // 1. Primary: QQ PlayLyricInfo with QRC word-by-word karaoke + translation
+        if let songId = numericSongId {
+            for requestsQRC in [true, false] {
+                let body: [String: Any] = [
+                    "comm": ["ct": 11, "cv": "1003006", "uin": 0, "tmeAppID": "qqmusiclight"],
+                    "req_0": [
+                        "module": "music.musichallSong.PlayLyricInfo",
+                        "method": "GetPlayLyricInfo",
+                        "param": [
+                            "songID": songId,
+                            "songMID": mid,
+                            "crypt": 1,
+                            "ct": 19,
+                            "cv": 2111,
+                            "trans": 1,
+                            "roma": 0,
+                            "qrc": requestsQRC ? 1 : 0,
+                            "qrc_t": 0,
+                            "lrc_t": 0,
+                            "trans_t": 0,
+                            "type": 0
+                        ]
+                    ]
+                ]
+                if let dataBytes = try? JSONSerialization.data(withJSONObject: body),
+                   let dataStr = String(data: dataBytes, encoding: .utf8),
+                   let json = try? await sendJSONRequest(
+                    host: Self.qqUHost,
+                    path: "/cgi-bin/musicu.fcg",
+                    query: [("data", dataStr)],
+                    refererHost: Self.qqRefHost
+                   ),
+                   let req0 = json["req_0"] as? [String: Any],
+                   let lrcDict = req0["data"] as? [String: Any],
+                   let payload = parseQQLyricResponse(lrcDict, base64Encoded: true) {
+                    return payload
+                }
+            }
+        }
+
+        // 2. Fallback: legacy fcg_query_lyric_new.fcg
         let json = try await sendJSONRequest(
             host: Self.qqCHost,
             path: "/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
             query: [
                 ("songmid", mid),
                 ("format", "json"),
-                ("nobase64", "0")
+                ("nobase64", "0"),
+                ("g_tk", "5381"),
+                ("platform", "yqq")
             ],
             refererHost: Self.qqRefHost
         )
-        guard let b64 = stringVal(json["lyric"]),
-              let lrcData = Data(base64Encoded: b64),
-              let lrc = String(data: lrcData, encoding: .utf8), !lrc.isEmpty else {
-            return nil
+        return parseQQLyricResponse(json, base64Encoded: true)
+    }
+
+    private func parseQQLyricResponse(_ json: [String: Any], base64Encoded: Bool) -> LyricPayload? {
+        guard let rawOriginal = stringVal(json["lyric"]) else { return nil }
+        func decodeField(_ text: String) -> String? {
+            if !base64Encoded { return QQQRCDecoder.decodeEntities(text) }
+            if let qrc = QQQRCDecoder.decode(text) { return qrc }
+            guard let data = Data(base64Encoded: text),
+                  let str = String(data: data, encoding: .utf8), !str.isEmpty else {
+                return nil
+            }
+            return QQQRCDecoder.decodeEntities(str)
         }
-        let trans: String? = stringVal(json["trans"]).flatMap { tb64 in
-            guard let tData = Data(base64Encoded: tb64),
-                  let text = String(data: tData, encoding: .utf8), !text.isEmpty else { return nil }
-            return text
+        guard let decodedLrc = decodeField(rawOriginal), !decodedLrc.isEmpty else { return nil }
+        if QQQRCDecoder.isInstrumental(decodedLrc) {
+            return LyricPayload(rawLyric: "[00:00.00]纯音乐，请欣赏")
         }
-        return LyricPayload(rawLyric: lrc, translation: trans)
+        let cleanedTrans: String? = stringVal(json["trans"]).flatMap(decodeField).map { text in
+            text.components(separatedBy: .newlines).filter { line in
+                line.replacingOccurrences(of: #"\[[^\]]*\]"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines) != "//"
+            }.joined(separator: "\n")
+        }
+        let validTrans = (cleanedTrans?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? cleanedTrans : nil
+        let normalizedYRC = QQQRCDecoder.normalizeQRCToYRC(decodedLrc)
+        if !normalizedYRC.isEmpty {
+            return LyricPayload(rawLyric: normalizedYRC, translation: validTrans)
+        }
+        return LyricPayload(rawLyric: decodedLrc, translation: validTrans)
     }
 
     private func parseQQSongInfo(_ item: [String: Any]) -> Track? {
@@ -1105,6 +1218,56 @@ extension OfficialCatalogProvider {
 
     func fetchNeteaseLyric(track: Track) async throws -> LyricPayload? {
         let id = track.resolverSongId
+        // 1. Primary: NetEase EAPI /eapi/song/lyric/v1 for YRC word-by-word karaoke + translation
+        if let numericId = Int(id), numericId > 0 {
+            let header: [String: String] = [
+                "os": "ios",
+                "appver": "9.0.90",
+                "osver": "18.0",
+                "buildver": String(Int(Date().timeIntervalSince1970)),
+                "channel": "distribution",
+                "requestId": "\(Int(Date().timeIntervalSince1970 * 1000))_0000"
+            ]
+            let payload: [String: Any] = [
+                "id": numericId,
+                "cp": false,
+                "tv": -1,
+                "lv": -1,
+                "rv": -1,
+                "kv": -1,
+                "yv": -1,
+                "ytv": -1,
+                "yrv": -1,
+                "e_r": false,
+                "header": header
+            ]
+            if let jsonBody = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+                let form = NeteaseEAPICrypto.eapi(apiPath: "/api/song/lyric/v1", payload: jsonBody)
+                var formComp = URLComponents()
+                formComp.queryItems = form.map { URLQueryItem(name: $0.key, value: $0.value) }
+                if let eapiJSON = try? await sendJSONRequest(
+                    host: "interface.music.163.com",
+                    path: "/eapi/song/lyric/v1",
+                    method: "POST",
+                    refererHost: Self.wyHost,
+                    extraHeaders: ["Content-Type": "application/x-www-form-urlencoded"],
+                    body: (formComp.percentEncodedQuery ?? "").data(using: .utf8)
+                ) {
+                    let yrc = (eapiJSON["yrc"] as? [String: Any]).flatMap { stringVal($0["lyric"]) }
+                    let lrc = (eapiJSON["lrc"] as? [String: Any]).flatMap { stringVal($0["lyric"]) }
+                    let ytlrc = (eapiJSON["ytlrc"] as? [String: Any]).flatMap { stringVal($0["lyric"]) }
+                    let tlyric = (eapiJSON["tlyric"] as? [String: Any]).flatMap { stringVal($0["lyric"]) }
+                    if let yrc, !yrc.isEmpty {
+                        return LyricPayload(rawLyric: yrc, translation: ytlrc ?? tlyric)
+                    }
+                    if let lrc, !lrc.isEmpty {
+                        return LyricPayload(rawLyric: lrc, translation: tlyric ?? ytlrc)
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback: public /api/song/lyric
         let json = try await sendJSONRequest(
             host: Self.wyHost,
             path: "/api/song/lyric",

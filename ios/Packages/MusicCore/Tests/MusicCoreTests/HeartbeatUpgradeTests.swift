@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import zlib
 @testable import MusicCore
 
 @Suite("HeartbeatUpgrades")
@@ -435,5 +436,131 @@ struct HeartbeatUpgradeTests {
         #expect(!mix.tracks.contains(where: { $0.id == "excluded-1" }))
         let uniqueKeys = Set(mix.tracks.map { "\($0.sourceId)::\($0.id)" })
         #expect(uniqueKeys.count == mix.tracks.count)
+    }
+
+    @Test func neteaseEAPICryptoProducesDeterministicUppercaseHexParams() {
+        let payload = Data("{\"id\":186016,\"yv\":\"1\"}".utf8)
+        let a = NeteaseEAPICrypto.eapi(apiPath: "/api/song/lyric/v1", payload: payload)
+        let b = NeteaseEAPICrypto.eapi(apiPath: "/api/song/lyric/v1", payload: payload)
+        let params = a["params"] ?? ""
+        #expect(!params.isEmpty)
+        #expect(params == b["params"])
+        #expect(params.count.isMultiple(of: 32))
+        #expect(params.allSatisfy { "0123456789ABCDEF".contains($0) })
+    }
+
+    @Test func kugouKRCDecoderParsesWordTimingAndLanguageTranslationsRoundTrip() throws {
+        let langJSON = """
+        {"content":[{"type":1,"lyricContent":[["Little yellow flower of the story"],["Floating since the year I was born"]]}]}
+        """
+        let langB64 = Data(langJSON.utf8).base64EncodedString()
+        let krcText = """
+        [language:\(langB64)]
+        [10000,3000]<0,500,0>故<500,500,0>事<1000,1000,0>的<2000,1000,0>花
+        [14000,2000]<0,1000,0>飘<1000,1000,0>着
+        """
+
+        let plainBytes = Array(krcText.utf8)
+        var destLen = zlib.compressBound(uLong(plainBytes.count))
+        var compressed = [UInt8](repeating: 0, count: Int(destLen))
+        let status = zlib.compress2(&compressed, &destLen, plainBytes, uLong(plainBytes.count), Z_DEFAULT_COMPRESSION)
+        #expect(status == Z_OK)
+
+        let xorKey: [UInt8] = [
+            0x40, 0x47, 0x61, 0x77, 0x5e, 0x32, 0x74, 0x47,
+            0x51, 0x36, 0x31, 0x2d, 0xce, 0xd2, 0x6e, 0x69
+        ]
+        var krcBinary: [UInt8] = [0x6b, 0x72, 0x63, 0x31]
+        for i in 0..<Int(destLen) {
+            krcBinary.append(compressed[i] ^ xorKey[i % xorKey.count])
+        }
+        let decoded = KugouKRCDecoder.decodeKRC(Data(krcBinary).base64EncodedString())
+        #expect(decoded != nil)
+        let doc = LRCParser.parse(lyric: decoded?.rawLyric ?? "", translation: decoded?.translation)
+        #expect(doc.hasWordTiming)
+        #expect(doc.hasTranslation)
+        #expect(doc.lines.count == 2)
+        #expect(doc.lines[0].text == "故事的花")
+        #expect(doc.lines[0].translation == "Little yellow flower of the story")
+        #expect(doc.lines[0].segments.count == 4)
+    }
+
+    @Test func qqQRCDecoderNormalizesToYRCAndDetectsInstrumental() {
+        let qrc = """
+        [10000,3000]故(10000,500)事(10500,500)的(11000,1000)花(12000,1000)
+        [14000,2000]飘(14000,1000)着(15000,1000)
+        """
+        let yrc = QQQRCDecoder.normalizeQRCToYRC(qrc)
+        let doc = LRCParser.parse(lyric: yrc)
+        #expect(doc.hasWordTiming)
+        #expect(doc.lines.count == 2)
+        #expect(doc.lines[0].text == "故事的花")
+        #expect(doc.lines[0].segments.count == 4)
+        #expect(QQQRCDecoder.isInstrumental("[00:00.00]此歌曲为没有填词的纯音乐，请您欣赏"))
+        #expect(!QQQRCDecoder.isInstrumental(yrc))
+    }
+
+    @Test func bodianLRCXDecoderAndSignerWorkCorrectly() {
+        // factors = octal 0o25 = decimal 21 -> startFactor = 2, durationFactor = 1
+        // start = 1000, dur = 500 -> a = 2*1000 + 1*500 = 2500, b = 2*1000 - 1*500 = 1500
+        let timing = BodianLRCXDecoder.decodeWordTiming(2500, 1500, factors: 21)
+        #expect(timing?.start == 1000)
+        #expect(timing?.duration == 500)
+
+        let lrcx = """
+        [kuwo:25]
+        [00:10.00]<500,-500>故<1500,500>事
+        [00:10.00]Story
+        """
+        let decoded = BodianLRCXDecoder.decodeLRCX(lrcx)
+        #expect(decoded != nil)
+        let doc = LRCParser.parse(lyric: decoded?.rawLyric ?? "", translation: decoded?.translation)
+        #expect(doc.hasWordTiming)
+        #expect(doc.hasTranslation)
+        #expect(doc.lines.first?.text == "故事")
+        #expect(doc.lines.first?.translation == "Story")
+
+        let sig = BodianRequestSigner.sign(path: "/api/service/lyric", query: "b=2&a=1")
+        #expect(sig.count == 32)
+        #expect(BodianRequestSigner.formEncode([("q", "hello world")]) == "q=hello+world")
+    }
+
+    @Test func lrclibProviderParsesSyncedAndInstrumentalTracks() async throws {
+        struct StubHTTP: HTTPBridgeClient {
+            let json: String
+            func send(_ request: HTTPBridgeRequest) async throws -> HTTPBridgeResponse {
+                HTTPBridgeResponse(statusCode: 200, headers: [:], bodyData: Data(json.utf8))
+            }
+        }
+
+        let sampleJSON = """
+        [
+          {
+            "id": 101,
+            "trackName": "Lemon",
+            "artistName": "Kenshi Yonezu",
+            "albumName": "STRAY SHEEP",
+            "duration": 255,
+            "instrumental": false,
+            "syncedLyrics": "[00:05.00]夢ならばどれほどよかったでしょう\n[00:10.00]未だにあなたのことを夢にみる"
+          },
+          {
+            "id": 102,
+            "trackName": "Interlude",
+            "artistName": "Artist",
+            "duration": 60,
+            "instrumental": true
+          }
+        ]
+        """
+        let provider = LRCLIBProvider(httpClient: StubHTTP(json: sampleJSON))
+        let page = try await provider.search(query: "Lemon Kenshi Yonezu", page: 1, type: .music)
+        #expect(page.tracks.count == 2)
+        let lyric1 = try await provider.fetchLyric(track: page.tracks[0])
+        let doc1 = LRCParser.parse(lyric: lyric1?.rawLyric ?? "")
+        #expect(doc1.isSynced)
+        #expect(doc1.lines.count == 2)
+        let lyric2 = try await provider.fetchLyric(track: page.tracks[1])
+        #expect(lyric2?.rawLyric.contains("纯音乐") == true)
     }
 }
