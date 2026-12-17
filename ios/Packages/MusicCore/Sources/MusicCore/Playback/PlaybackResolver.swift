@@ -97,6 +97,12 @@ public struct PlaybackResolver: Sendable {
         throw PlaybackResolutionError.allSourcesFailed(attempts)
     }
 
+    private struct ResolverOutcome: Sendable {
+        let priorityIndex: Int
+        let source: ResolvedMediaSource?
+        let attempts: [PlaybackResolutionAttempt]
+    }
+
     private func tryExternalResolvers(
         track: Track,
         preferredQuality: AudioQuality,
@@ -106,8 +112,8 @@ public struct PlaybackResolver: Sendable {
         guard let platform = track.platformCode else { return nil }
         let chain = preferredQuality.fallbackChain()
 
+        var eligible: [(index: Int, resolver: any MediaURLResolver, candidates: [AudioQuality])] = []
         for resolver in resolvers {
-            try Task.checkCancellation()
             guard let supported = resolver.supportedQualitiesByPlatform[platform], !supported.isEmpty else {
                 continue
             }
@@ -116,26 +122,85 @@ public struct PlaybackResolver: Sendable {
             if candidates.isEmpty, let highest = supported.max() {
                 candidates = [highest]
             }
+            eligible.append((eligible.count, resolver, candidates))
+        }
 
-            for quality in candidates {
-                try Task.checkCancellation()
-                do {
-                    return try await resolver.resolveURL(platform: platform, track: track, quality: quality)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    attempts.append(
-                        PlaybackResolutionAttempt(
-                            resolverId: resolver.resolverId,
-                            resolverDisplayName: resolver.displayName,
-                            quality: quality,
-                            errorDescription: LogRedactor.redact(error.localizedDescription)
-                        )
+        guard !eligible.isEmpty else { return nil }
+
+        // Single resolver fast path
+        if eligible.count == 1 {
+            let entry = eligible[0]
+            let outcome = try await runSingleExternalResolver(
+                priorityIndex: 0,
+                resolver: entry.resolver,
+                platform: platform,
+                track: track,
+                candidates: entry.candidates
+            )
+            attempts.append(contentsOf: outcome.attempts)
+            return outcome.source
+        }
+
+        // Race all eligible external resolvers concurrently while preserving strict priority order:
+        // lower priorityIndex always wins if it succeeds, and lower-priority tasks are cancelled once a winner is certain.
+        return try await withThrowingTaskGroup(of: ResolverOutcome.self) { group in
+            for entry in eligible {
+                group.addTask {
+                    try await self.runSingleExternalResolver(
+                        priorityIndex: entry.index,
+                        resolver: entry.resolver,
+                        platform: platform,
+                        track: track,
+                        candidates: entry.candidates
                     )
                 }
             }
+
+            var completed: [Int: ResolverOutcome] = [:]
+            var nextPriority = 0
+
+            while let outcome = try await group.next() {
+                completed[outcome.priorityIndex] = outcome
+                while let ready = completed[nextPriority] {
+                    attempts.append(contentsOf: ready.attempts)
+                    if let hit = ready.source {
+                        group.cancelAll()
+                        return hit
+                    }
+                    nextPriority += 1
+                }
+            }
+            return nil
         }
-        return nil
+    }
+
+    private func runSingleExternalResolver(
+        priorityIndex: Int,
+        resolver: any MediaURLResolver,
+        platform: PlatformCode,
+        track: Track,
+        candidates: [AudioQuality]
+    ) async throws -> ResolverOutcome {
+        var localAttempts: [PlaybackResolutionAttempt] = []
+        for quality in candidates {
+            try Task.checkCancellation()
+            do {
+                let hit = try await resolver.resolveURL(platform: platform, track: track, quality: quality)
+                return ResolverOutcome(priorityIndex: priorityIndex, source: hit, attempts: localAttempts)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                localAttempts.append(
+                    PlaybackResolutionAttempt(
+                        resolverId: resolver.resolverId,
+                        resolverDisplayName: resolver.displayName,
+                        quality: quality,
+                        errorDescription: LogRedactor.redact(error.localizedDescription)
+                    )
+                )
+            }
+        }
+        return ResolverOutcome(priorityIndex: priorityIndex, source: nil, attempts: localAttempts)
     }
 
     private func tryOriginProvider(

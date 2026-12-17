@@ -601,12 +601,18 @@ struct NowPlayingView: View {
         let _ = env.longAudioBookmarkStore.revision
         let activeRate = player.effectivePlaybackRate
         let qualityShort = compactQualityLabel(displayedQuality)
+        let qualityText: String = {
+            if let detail = player.qualityDetail, !detail.isEmpty {
+                return "\(qualityShort) · \(detail)"
+            }
+            return player.qualityVerified ? "\(qualityShort) ✓" : qualityShort
+        }()
         let pillTitle: String = {
             var parts: [String] = []
             if let resolverId = player.activeResolverId {
                 parts.append(shortSourceLabel(for: resolverId))
             }
-            parts.append(qualityShort)
+            parts.append(qualityText)
             if abs(activeRate - 1.0) > 0.01 {
                 parts.append(formatPlaybackRate(activeRate))
             }

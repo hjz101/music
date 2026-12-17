@@ -172,6 +172,8 @@ public final class AudioPlayerService {
         }
     }
     public private(set) var activeQuality: AudioQuality?
+    public private(set) var qualityVerified: Bool = false
+    public private(set) var qualityDetail: String?
     public private(set) var activeResolverId: String?
     public private(set) var lyrics: LyricDocument?
     public private(set) var sleepTimerMode: SleepTimerMode = .off
@@ -388,6 +390,7 @@ public final class AudioPlayerService {
     private var activeLoadTask: Task<Void, Never>?
     private var activeLyricTask: Task<Void, Never>?
     private var activeReplayGainTask: Task<Void, Never>?
+    private var activeQualityProbeTask: Task<Void, Never>?
     private var silenceDetectedSince: Date?
     private var lastSilenceCheckTime: TimeInterval?
     private var preloadTask: Task<Void, Never>?
@@ -577,6 +580,9 @@ public final class AudioPlayerService {
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
         activeReplayGainTask?.cancel()
+        activeQualityProbeTask?.cancel()
+        qualityVerified = false
+        qualityDetail = nil
         backend.setTrackReplayGainDB(0)
         silenceDetectedSince = nil
         lastSilenceCheckTime = nil
@@ -904,6 +910,9 @@ public final class AudioPlayerService {
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
         activeReplayGainTask?.cancel()
+        activeQualityProbeTask?.cancel()
+        qualityVerified = false
+        qualityDetail = nil
         backend.setTrackReplayGainDB(0)
         silenceDetectedSince = nil
         lastSilenceCheckTime = nil
@@ -1011,6 +1020,7 @@ public final class AudioPlayerService {
                         self.onTrackStarted?(track)
                         self.syncNowPlaying()
                         self.persistSnapshot()
+                        self.startQualityHeaderProbe(for: resolved, generation: generation)
                     }
                 } catch is CancellationError {
                     return
@@ -1035,6 +1045,25 @@ public final class AudioPlayerService {
                     guard let self, self.trackLoadGeneration == trackGen else { return }
                     self.backend.setTrackReplayGainDB(gainDB)
                 }
+            }
+        }
+    }
+
+    private func startQualityHeaderProbe(for source: ResolvedMediaSource, generation: UInt64) {
+        activeQualityProbeTask?.cancel()
+        guard !source.isLocalFile else { return }
+        activeQualityProbeTask = Task { [weak self] in
+            let probe = await AudioQualityProbe.probeRemoteURL(
+                source.url,
+                headers: source.headers,
+                claimedQuality: source.quality
+            )
+            guard !Task.isCancelled, let probe else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.playbackGeneration == generation else { return }
+                self.activeQuality = probe.detectedQuality
+                self.qualityVerified = true
+                self.qualityDetail = probe.formattedDetail
             }
         }
     }

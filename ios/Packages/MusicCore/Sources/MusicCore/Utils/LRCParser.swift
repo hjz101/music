@@ -11,13 +11,60 @@ public struct LyricWordSegment: Equatable, Hashable, Sendable {
         self.text = text
     }
 
-    /// Returns 0...1 karaoke fill progress at `time`.
+    /// Returns 0...1 linear karaoke fill progress at `time`.
     public func progress(at time: TimeInterval) -> Double {
         if time <= startTime { return 0 }
         let span = endTime - startTime
         if span <= 0.001 || time >= endTime { return 1 }
         return max(0, min(1, (time - startTime) / span))
     }
+
+    /// Non-linear reveal curve: C2 smoothstep for short syllables, and a 3-phase curve
+    /// (fast 0.28s attack -> continuous sustain drift -> 0.16s release) for long tones (> 0.75s).
+    public func revealProgress(at time: TimeInterval) -> Double {
+        let elapsed = time - startTime
+        let duration = endTime - startTime
+        if elapsed <= 0 { return 0 }
+        if duration <= 0.001 || elapsed >= duration { return 1 }
+
+        if duration <= 0.75 {
+            let t = max(0, min(1, elapsed / duration))
+            return t * t * t * (t * (t * 6 - 15) + 10)
+        }
+
+        let attackDur = min(0.28, duration * 0.35)
+        let releaseDur = min(0.16, duration * 0.20)
+        let sustainDur = max(0.001, duration - attackDur - releaseDur)
+
+        if elapsed < attackDur {
+            let t = elapsed / attackDur
+            let eased = 1 - pow(1 - t, 3)
+            return eased * 0.70
+        } else if elapsed < attackDur + sustainDur {
+            let t = (elapsed - attackDur) / sustainDur
+            return 0.70 + t * 0.24
+        } else {
+            let t = min(1, (elapsed - attackDur - sustainDur) / max(0.001, releaseDur))
+            let eased = t * t * (3 - 2 * t)
+            return 0.94 + eased * 0.06
+        }
+    }
+
+    /// Bell-shaped glow intensity (0...1) emphasizing sustained long-tone peaks.
+    public func peakGlowIntensity(at time: TimeInterval) -> Double {
+        let duration = endTime - startTime
+        guard duration > 0.75 else { return 0 }
+        let elapsed = time - startTime
+        guard elapsed > 0 && elapsed < duration else { return 0 }
+        let norm = elapsed / duration
+        return sin(norm * .pi)
+    }
+}
+
+public enum LyricAlignment: String, Equatable, Hashable, Codable, Sendable {
+    case center
+    case leading
+    case trailing
 }
 
 public struct LyricLine: Equatable, Hashable, Identifiable, Sendable {
@@ -26,19 +73,22 @@ public struct LyricLine: Equatable, Hashable, Identifiable, Sendable {
     public let text: String
     public let translation: String?
     public let segments: [LyricWordSegment]
+    public let alignment: LyricAlignment
 
     public init(
         id: Int,
         time: TimeInterval,
         text: String,
         translation: String? = nil,
-        segments: [LyricWordSegment] = []
+        segments: [LyricWordSegment] = [],
+        alignment: LyricAlignment = .center
     ) {
         self.id = id
         self.time = time
         self.text = text
         self.translation = translation
         self.segments = segments
+        self.alignment = alignment
     }
 }
 
@@ -238,13 +288,98 @@ public enum LRCParser {
         }
 
         if resultLines.isEmpty {
-            let plainLines = parsePlainTextLines(lyric)
+            let plainLines = applyDuetAlignment(stripNonSungCreditLines(parsePlainTextLines(lyric)))
             if !plainLines.isEmpty {
                 return LyricDocument(lines: plainLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: false)
             }
         }
 
-        return LyricDocument(lines: resultLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: true)
+        let cleanedLines = applyDuetAlignment(stripNonSungCreditLines(resultLines))
+        return LyricDocument(lines: cleanedLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: true)
+    }
+
+    private static let creditLineRegex = try! NSRegularExpression(
+        pattern: #"^(?:作词|作詞|作曲|编曲|編曲|制作人|製作人|监制|監製|出品|发行|發行|混音|母带|母帶|录音|錄音|吉他|贝斯|貝斯|鼓|弦乐|弦樂|和声|和聲|和音|合音|企划|企劃|统筹|統籌|版权声明|版權聲明|词|詞|曲|OP|SP|Lyricist|Composer|Arranger|Producer|Mixing|Mastering)\s*[:：]"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let duetRoleRegex = try! NSRegularExpression(
+        pattern: #"^([\p{Han}A-Za-z0-9]{1,6})\s*[:：]\s*(.+)$"#,
+        options: []
+    )
+
+    private static let chorusRoles: Set<String> = ["合", "合唱", "齐", "齊", "齐唱", "齊唱", "all", "both", "chorus"]
+
+    private static func stripNonSungCreditLines(_ lines: [LyricLine]) -> [LyricLine] {
+        guard lines.count > 1 else { return lines }
+        var filtered: [LyricLine] = []
+        filtered.reserveCapacity(lines.count)
+        for line in lines {
+            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ns = trimmed as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            if creditLineRegex.firstMatch(in: trimmed, options: [], range: range) != nil {
+                continue
+            }
+            filtered.append(line)
+        }
+        guard !filtered.isEmpty else { return lines }
+        return filtered.enumerated().map { idx, line in
+            LyricLine(
+                id: idx,
+                time: line.time,
+                text: line.text,
+                translation: line.translation,
+                segments: line.segments,
+                alignment: line.alignment
+            )
+        }
+    }
+
+    private static func applyDuetAlignment(_ lines: [LyricLine]) -> [LyricLine] {
+        var soloRoleOrder: [String] = []
+        var lineRoles: [Int: String] = [:]
+
+        for (idx, line) in lines.enumerated() {
+            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ns = trimmed as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            guard let match = duetRoleRegex.firstMatch(in: trimmed, options: [], range: range),
+                  match.numberOfRanges >= 3 else {
+                continue
+            }
+            let role = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = role.lowercased()
+            lineRoles[idx] = normalized
+            if !chorusRoles.contains(normalized) && !soloRoleOrder.contains(normalized) {
+                soloRoleOrder.append(normalized)
+            }
+        }
+
+        // Only enable duet split alignment when 2-3 distinct solo roles are detected
+        guard soloRoleOrder.count >= 2 && soloRoleOrder.count <= 3 else { return lines }
+        let primaryRole = soloRoleOrder[0]
+        var activeAlignment: LyricAlignment = .center
+
+        return lines.enumerated().map { idx, line in
+            if let role = lineRoles[idx] {
+                if chorusRoles.contains(role) {
+                    activeAlignment = .center
+                } else if role == primaryRole {
+                    activeAlignment = .leading
+                } else {
+                    activeAlignment = .trailing
+                }
+            }
+            return LyricLine(
+                id: idx,
+                time: line.time,
+                text: line.text,
+                translation: line.translation,
+                segments: line.segments,
+                alignment: activeAlignment
+            )
+        }
     }
 
     private static func hasInlineBilingualEvidence(in sortedMain: [RawEntry]) -> Bool {

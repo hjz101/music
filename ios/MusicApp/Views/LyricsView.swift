@@ -215,34 +215,49 @@ struct LyricsView: View {
         let formatted = lyricDisplayMode.formattedLines(for: line)
         let showKaraoke = isSynced && isActive && !line.segments.isEmpty && lyricDisplayMode != .translationOnly
         let pronunciation = pronunciationMode != .off ? pronunciationCache[line.id] : nil
+        let hAlign: HorizontalAlignment = switch line.alignment {
+        case .leading: .leading
+        case .trailing: .trailing
+        case .center: .center
+        }
+        let frameAlign: Alignment = switch line.alignment {
+        case .leading: .leading
+        case .trailing: .trailing
+        case .center: .center
+        }
+        let textAlign: TextAlignment = switch line.alignment {
+        case .leading: .leading
+        case .trailing: .trailing
+        case .center: .center
+        }
 
-        return VStack(spacing: 4) {
+        return VStack(alignment: hAlign, spacing: 4) {
             if let pronunciation, !pronunciation.isEmpty, lyricDisplayMode != .translationOnly {
                 Text(pronunciation)
                     .font(.system(size: max(10, (isActive ? 12 : 10.5) * clampedScale), weight: .medium))
                     .foregroundStyle(isActive ? AppTheme.accentPrimary.opacity(0.88) : AppTheme.textTertiary.opacity(0.6))
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(textAlign)
             }
 
             if showKaraoke {
                 KaraokeText(player: player, segments: line.segments, offset: lyricOffsetSeconds)
                     .font(.system(size: baseMainSize * clampedScale, weight: .bold))
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(textAlign)
             } else {
                 Text(formatted.primary)
                     .font(.system(size: baseMainSize * clampedScale, weight: (isSynced && isActive) ? .bold : .medium))
                     .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary.opacity(0.32))
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(textAlign)
             }
 
             if let trans = formatted.secondary, !trans.isEmpty {
                 Text(trans)
                     .font(.system(size: baseSubSize * clampedScale, weight: isActive ? .medium : .regular))
                     .foregroundStyle(isActive ? AppTheme.textSecondary : AppTheme.textTertiary.opacity(0.65))
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(textAlign)
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: frameAlign)
         .padding(.horizontal, 28)
         .scaleEffect((isSynced && isActive) ? 1.03 : 1.0)
         .animation(.easeInOut(duration: 0.22), value: isActive)
@@ -532,19 +547,22 @@ private struct KaraokeText: View {
     var body: some View {
         let time = player.currentTime + offset
         var result = AttributedString()
+        var maxGlow: Double = 0
         for seg in segments {
             var piece = AttributedString(seg.text)
-            let p = seg.progress(at: time)
-            if p >= 0.5 {
+            let p = seg.revealProgress(at: time)
+            maxGlow = max(maxGlow, seg.peakGlowIntensity(at: time))
+            if p >= 0.65 {
                 piece.foregroundColor = AppTheme.accentPrimary
-            } else if p > 0 {
-                piece.foregroundColor = AppTheme.textPrimary
+            } else if p > 0.05 {
+                piece.foregroundColor = AppTheme.accentPrimary.opacity(0.55 + p * 0.45)
             } else {
                 piece.foregroundColor = AppTheme.textPrimary.opacity(0.42)
             }
             result.append(piece)
         }
         return Text(result)
+            .shadow(color: AppTheme.accentPrimary.opacity(maxGlow * 0.45), radius: maxGlow > 0 ? 8 : 0)
     }
 }
 
