@@ -104,7 +104,10 @@ public struct ListeningStats: Equatable, Sendable {
 public enum SmartPlaylistKind: String, CaseIterable, Identifiable, Sendable {
     case frequentNotFavorited
     case recentSevenDays
+    case recentThirtyDays
+    case favoritedNeverPlayed
     case localLossless
+    case longAudio
     case topPlayed
 
     public var id: String { rawValue }
@@ -113,7 +116,10 @@ public enum SmartPlaylistKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .frequentNotFavorited: return "常听未收藏"
         case .recentSevenDays: return "近 7 天新听"
+        case .recentThirtyDays: return "近 30 天常听"
+        case .favoritedNeverPlayed: return "收藏未听过"
         case .localLossless: return "本地无损"
+        case .longAudio: return "长音频精选"
         case .topPlayed: return "最常循环"
         }
     }
@@ -122,7 +128,10 @@ public enum SmartPlaylistKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .frequentNotFavorited: return "播放 2 次以上但尚未红心"
         case .recentSevenDays: return "过去一周播放过的曲目"
+        case .recentThirtyDays: return "近一月高频循环的歌曲"
+        case .favoritedNeverPlayed: return "红心收藏但尚未播放的宝藏"
         case .localLossless: return "FLAC / ALAC / WAV / Hi-Res"
+        case .longAudio: return "时长超过 10 分钟的组曲与播客"
         case .topPlayed: return "按历史播放次数排行"
         }
     }
@@ -131,7 +140,10 @@ public enum SmartPlaylistKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .frequentNotFavorited: return "sparkles"
         case .recentSevenDays: return "clock.badge.checkmark"
+        case .recentThirtyDays: return "calendar.badge.clock"
+        case .favoritedNeverPlayed: return "heart.text.square.fill"
         case .localLossless: return "hifispeaker.fill"
+        case .longAudio: return "waveform.badge.magnifyingglass"
         case .topPlayed: return "flame.fill"
         }
     }
@@ -1073,6 +1085,22 @@ public final class LibraryStore {
             .prefix(50)
             .compactMap { $0.decodedTrack() }
 
+        let thirtyDaysAgo = now.addingTimeInterval(-30 * 86_400)
+        let recentThirtyDays: [Track] = historyRecords
+            .filter { $0.playedAt >= thirtyDaysAgo }
+            .sorted { lhs, rhs in
+                if lhs.playCount != rhs.playCount { return lhs.playCount > rhs.playCount }
+                return lhs.playedAt > rhs.playedAt
+            }
+            .prefix(40)
+            .compactMap { $0.decodedTrack() }
+
+        let playedKeys = Set(historyRecords.map(\.trackKey))
+        let favoritedNeverPlayed: [Track] = favorites
+            .filter { !playedKeys.contains(Self.trackKey($0)) }
+            .prefix(50)
+            .map { $0 }
+
         let topPlayed: [Track] = historyRecords
             .prefix(30)
             .compactMap { $0.decodedTrack() }
@@ -1101,10 +1129,24 @@ public final class LibraryStore {
             }
         }
 
+        var seenLongAudio: Set<String> = []
+        var longAudioTracks: [Track] = []
+        let longAudioPool = localTracks + favorites + downloadedRecords.compactMap { $0.decodedTrack() } + playHistory
+        for track in longAudioPool {
+            guard let dur = track.duration, dur >= 600 else { continue }
+            if seenLongAudio.insert(Self.trackKey(track)).inserted {
+                longAudioTracks.append(track)
+            }
+        }
+        longAudioTracks.sort { ($0.duration ?? 0) > ($1.duration ?? 0) }
+
         return [
             SmartPlaylist(kind: .frequentNotFavorited, tracks: frequentNotFav),
             SmartPlaylist(kind: .recentSevenDays, tracks: recentSevenDays),
+            SmartPlaylist(kind: .recentThirtyDays, tracks: recentThirtyDays),
+            SmartPlaylist(kind: .favoritedNeverPlayed, tracks: favoritedNeverPlayed),
             SmartPlaylist(kind: .localLossless, tracks: losslessTracks),
+            SmartPlaylist(kind: .longAudio, tracks: Array(longAudioTracks.prefix(50))),
             SmartPlaylist(kind: .topPlayed, tracks: topPlayed)
         ]
     }

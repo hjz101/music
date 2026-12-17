@@ -1976,6 +1976,9 @@ struct SmartPlaylistsSection: View {
         switch kind {
         case .frequentNotFavorited: return AppTheme.accentPrimary
         case .recentSevenDays: return AppTheme.accentMint
+        case .recentThirtyDays: return AppTheme.accentSecondary
+        case .favoritedNeverPlayed: return AppTheme.accentRose
+        case .longAudio: return AppTheme.accentLavender
         case .localLossless: return AppTheme.accentLavender
         case .topPlayed: return AppTheme.accentRose
         }

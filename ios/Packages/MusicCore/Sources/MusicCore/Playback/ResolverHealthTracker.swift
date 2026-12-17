@@ -135,6 +135,12 @@ public final class ResolverHealthTracker: @unchecked Sendable {
         return healthy + demoted
     }
 
+    public func reset(resolverId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        statsById.removeValue(forKey: resolverId)
+    }
+
     public func reset() {
         lock.lock()
         defer { lock.unlock() }

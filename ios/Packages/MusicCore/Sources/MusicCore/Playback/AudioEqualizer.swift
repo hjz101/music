@@ -122,6 +122,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     public var balance: Double
     public var stereoWidth: Double
     public var vocalRemovalEnabled: Bool
+    public var crossfeedEnabled: Bool
     public var loudnessNormalizationEnabled: Bool
     public var replayGainEnabled: Bool
     public var silenceSkipEnabled: Bool
@@ -138,6 +139,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         headphoneProfile: HeadphoneEQProfile = .none,
         stereoWidth: Double = 1.0,
         vocalRemovalEnabled: Bool = false,
+        crossfeedEnabled: Bool = false,
         replayGainEnabled: Bool = false,
         silenceSkipEnabled: Bool = false
     ) {
@@ -151,6 +153,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.balance = Self.normalizedBalance(balance)
         self.stereoWidth = Self.normalizedStereoWidth(stereoWidth)
         self.vocalRemovalEnabled = vocalRemovalEnabled
+        self.crossfeedEnabled = crossfeedEnabled
         self.loudnessNormalizationEnabled = loudnessNormalizationEnabled
         self.replayGainEnabled = replayGainEnabled
         self.silenceSkipEnabled = silenceSkipEnabled
@@ -173,6 +176,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         let rawWidth = try container.decodeIfPresent(Double.self, forKey: .stereoWidth) ?? 1.0
         self.stereoWidth = Self.normalizedStereoWidth(rawWidth)
         self.vocalRemovalEnabled = try container.decodeIfPresent(Bool.self, forKey: .vocalRemovalEnabled) ?? false
+        self.crossfeedEnabled = try container.decodeIfPresent(Bool.self, forKey: .crossfeedEnabled) ?? false
         self.loudnessNormalizationEnabled = try container.decodeIfPresent(Bool.self, forKey: .loudnessNormalizationEnabled) ?? false
         self.replayGainEnabled = try container.decodeIfPresent(Bool.self, forKey: .replayGainEnabled) ?? false
         self.silenceSkipEnabled = try container.decodeIfPresent(Bool.self, forKey: .silenceSkipEnabled) ?? false
@@ -191,6 +195,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
             || abs(balance) >= 0.01
             || abs(stereoWidth - 1.0) >= 0.01
             || vocalRemovalEnabled
+            || crossfeedEnabled
             || loudnessNormalizationEnabled
             || replayGainEnabled
             || hasNonFlatBands
@@ -207,6 +212,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         headphoneProfile: HeadphoneEQProfile = .none,
         stereoWidth: Double = 1.0,
         vocalRemovalEnabled: Bool = false,
+        crossfeedEnabled: Bool = false,
         replayGainEnabled: Bool = false,
         silenceSkipEnabled: Bool = false
     ) -> EqualizerSettings {
@@ -216,6 +222,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
             || abs(balance) >= 0.01
             || abs(stereoWidth - 1.0) >= 0.01
             || vocalRemovalEnabled
+            || crossfeedEnabled
             || headphoneProfile != .none
             || loudnessNormalizationEnabled
             || replayGainEnabled
@@ -233,6 +240,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
             headphoneProfile: headphoneProfile,
             stereoWidth: stereoWidth,
             vocalRemovalEnabled: vocalRemovalEnabled,
+            crossfeedEnabled: crossfeedEnabled,
             replayGainEnabled: replayGainEnabled,
             silenceSkipEnabled: silenceSkipEnabled
         )
@@ -300,6 +308,7 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
     let rightGain: Float
     let stereoWidth: Float
     let vocalRemovalEnabled: Bool
+    let crossfeedEnabled: Bool
     let loudnessNormalizationEnabled: Bool
     let isBypass: Bool
 
@@ -316,6 +325,7 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
         self.rightGain = clampedBalance < -0.01 ? Float(1.0 + clampedBalance) : 1.0
         self.stereoWidth = Float(EqualizerSettings.normalizedStereoWidth(settings.stereoWidth))
         self.vocalRemovalEnabled = settings.isEnabled && settings.vocalRemovalEnabled
+        self.crossfeedEnabled = settings.isEnabled && settings.crossfeedEnabled
         self.loudnessNormalizationEnabled = settings.isEnabled && settings.loudnessNormalizationEnabled
 
         let active = settings.isEffectivelyActive || (settings.isEnabled && abs(rgOffset) >= 0.05)
@@ -379,6 +389,7 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
             || abs(self.rightGain - 1.0) >= 0.001
             || abs(self.stereoWidth - 1.0) >= 0.01
             || self.vocalRemovalEnabled
+            || self.crossfeedEnabled
             || self.loudnessNormalizationEnabled
         self.isBypass = (self.setup == nil && !hasGainOrStereoStage)
     }
@@ -401,6 +412,9 @@ public final class EqualizerDSP: @unchecked Sendable {
     private var channelScratch: [[Float]]
     private let vocalBassAlpha: Float
     private var vocalBassLPState: Float = 0
+    private let crossfeedAlpha: Float
+    private var crossfeedLPStateL: Float = 0
+    private var crossfeedLPStateR: Float = 0
 
     // Real-time slow-RMS loudness normalizer state (linked across all active channels).
     private static let targetRMS: Float = 0.1585      // ~ -16 dBFS
@@ -427,6 +441,7 @@ public final class EqualizerDSP: @unchecked Sendable {
         self.channelDelays = (0..<safeChannels).map { _ in Array(repeating: 0, count: delayLen) }
         self.channelScratch = (0..<safeChannels).map { _ in Array(repeating: 0, count: safeFrames) }
         self.vocalBassAlpha = Float(1.0 - exp(-2.0 * Double.pi * 180.0 / self.sampleRate))
+        self.crossfeedAlpha = Float(1.0 - exp(-2.0 * Double.pi * 700.0 / self.sampleRate))
     }
 
     public func configure(settings: EqualizerSettings, trackReplayGainDB: Double = 0) {
@@ -448,6 +463,10 @@ public final class EqualizerDSP: @unchecked Sendable {
         }
         if !nextPlan.vocalRemovalEnabled || !previous.vocalRemovalEnabled {
             vocalBassLPState = 0
+        }
+        if !nextPlan.crossfeedEnabled || !previous.crossfeedEnabled {
+            crossfeedLPStateL = 0
+            crossfeedLPStateR = 0
         }
         if !nextPlan.loudnessNormalizationEnabled || previous.isBypass {
             smoothedRMS = Self.targetRMS
@@ -484,6 +503,21 @@ public final class EqualizerDSP: @unchecked Sendable {
                 left[i] = mid + side
                 right[i] = mid - side
             }
+        }
+        if plan.crossfeedEnabled {
+            let alpha = crossfeedAlpha
+            var lpL = crossfeedLPStateL
+            var lpR = crossfeedLPStateR
+            for i in 0..<count {
+                let l = left[i]
+                let r = right[i]
+                lpL += alpha * (l - lpL)
+                lpR += alpha * (r - lpR)
+                left[i] = l * 0.85 + lpR * 0.24
+                right[i] = r * 0.85 + lpL * 0.24
+            }
+            crossfeedLPStateL = lpL.isFinite ? lpL : 0
+            crossfeedLPStateR = lpR.isFinite ? lpR : 0
         }
     }
 
@@ -708,6 +742,21 @@ public final class EqualizerDSP: @unchecked Sendable {
                         channelScratch[0][f] = mid + side
                         channelScratch[1][f] = mid - side
                     }
+                }
+                if plan.crossfeedEnabled {
+                    let alpha = crossfeedAlpha
+                    var lpL = crossfeedLPStateL
+                    var lpR = crossfeedLPStateR
+                    for f in 0..<chunkFrames {
+                        let l = channelScratch[0][f]
+                        let r = channelScratch[1][f]
+                        lpL += alpha * (l - lpL)
+                        lpR += alpha * (r - lpR)
+                        channelScratch[0][f] = l * 0.85 + lpR * 0.24
+                        channelScratch[1][f] = r * 0.85 + lpL * 0.24
+                    }
+                    crossfeedLPStateL = lpL.isFinite ? lpL : 0
+                    crossfeedLPStateR = lpR.isFinite ? lpR : 0
                 }
             }
 

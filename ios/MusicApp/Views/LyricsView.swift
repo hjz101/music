@@ -10,6 +10,7 @@ struct LyricsView: View {
     let onTapBackground: () -> Void
     var onImportLRC: (() -> Void)? = nil
     var onRemoveCustomLRC: (() -> Void)? = nil
+    var onPickLyricSource: (() -> Void)? = nil
     var isPiPSupported: Bool = false
     var isPiPActive: Bool = false
     var pipErrorMessage: String? = nil
@@ -286,21 +287,36 @@ struct LyricsView: View {
                     Text("暂无歌词")
                         .font(.headline)
                         .foregroundStyle(AppTheme.textSecondary)
-                    if let onImportLRC {
-                        Button {
-                            onImportLRC()
-                        } label: {
-                            Label("导入本地 .lrc 歌词", systemImage: "doc.badge.plus")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.accentPrimary)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(AppTheme.surfacePill, in: Capsule())
-                                .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                    HStack(spacing: 10) {
+                        if let onPickLyricSource {
+                            Button {
+                                onPickLyricSource()
+                            } label: {
+                                Label("换词源搜索", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.accentInkForeground)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(AppTheme.accentInk, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.top, 4)
+                        if let onImportLRC {
+                            Button {
+                                onImportLRC()
+                            } label: {
+                                Label("导入本地 .lrc", systemImage: "doc.badge.plus")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.accentPrimary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(AppTheme.surfacePill, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
+                    .padding(.top, 4)
                     Text("轻点屏幕返回封面")
                         .font(.caption)
                         .foregroundStyle(AppTheme.textTertiary)
@@ -480,6 +496,16 @@ struct LyricsView: View {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 showSearchBar.toggle()
                                 if !showSearchBar { searchQuery = "" }
+                            }
+                        }
+
+                        if let onPickLyricSource {
+                            lyricToolChip(
+                                title: "换词源",
+                                systemImage: "arrow.triangle.2.circlepath",
+                                isActive: false
+                            ) {
+                                onPickLyricSource()
                             }
                         }
 

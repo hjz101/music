@@ -251,6 +251,30 @@ struct EqualizerSheet: View {
                                 }
                             }
                             .tint(AppTheme.accentPrimary)
+
+                            Divider().opacity(0.35)
+
+                            Toggle(
+                                isOn: Binding(
+                                    get: { env.equalizerSettings.crossfeedEnabled },
+                                    set: { enabled in
+                                        var next = env.equalizerSettings
+                                        next.crossfeedEnabled = enabled
+                                        if enabled { next.isEnabled = true }
+                                        env.equalizerSettings = next
+                                    }
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("耳机交叉馈送（Crossfeed）")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("700Hz 低通模拟自然音箱声场，缓解长时间戴耳机的听觉疲劳")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .tint(AppTheme.accentPrimary)
                         }
                         .padding(16)
                         .glassCard(cornerRadius: 22)
@@ -411,6 +435,8 @@ struct EqualizerSheet: View {
                         .padding(16)
                         .glassCard(cornerRadius: 22)
 
+                        deviceAutoEQCard
+
                         Text("提示：调节实时生效；AirPlay 隔空播放直传模式下，系统可能会绕过本地音频处理。")
                             .font(.caption2)
                             .foregroundStyle(AppTheme.textTertiary)
@@ -435,6 +461,91 @@ struct EqualizerSheet: View {
         .presentationDetents([.medium, .large])
     }
 
+    private var deviceAutoEQCard: some View {
+        let _ = env.deviceEQProfilesRevision
+        let activeDevice = env.currentAudioOutputName.isEmpty ? "本机扬声器" : env.currentAudioOutputName
+        let savedDevices = env.deviceEQProfileStore.savedDeviceNames
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "headphones")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.accentPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("分设备自动切换 EQ")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("当前输出：\(activeDevice)")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.deviceEQAutoSwitchEnabled },
+                    set: { env.deviceEQAutoSwitchEnabled = $0 }
+                )
+            ) {
+                Text("切换蓝牙 / 耳机 / 扬声器时自动应用专属曲线")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Button {
+                env.saveCurrentEQForActiveDevice()
+            } label: {
+                Label("将当前 EQ 保存到「\(activeDevice)」", systemImage: "square.and.arrow.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.accentInkForeground)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(AppTheme.accentInk, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            if !savedDevices.isEmpty {
+                Divider().opacity(0.35)
+                VStack(spacing: 8) {
+                    ForEach(savedDevices, id: \.self) { deviceName in
+                        HStack(spacing: 8) {
+                            Button {
+                                env.applySavedEQ(forDevice: deviceName)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(deviceName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .lineLimit(1)
+                                    if deviceName == activeDevice {
+                                        GlassBadge(text: "当前", tint: AppTheme.accentMint)
+                                    }
+                                    Spacer()
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            Button(role: .destructive) {
+                                env.removeSavedEQ(forDevice: deviceName)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.accentRose)
+                                    .padding(6)
+                                    .background(AppTheme.accentRose.opacity(0.10), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .glassCard(cornerRadius: 22)
+    }
+
     private func activeStatusSummary(_ settings: EqualizerSettings) -> String {
         var parts = [settings.use10BandMode ? "10段 · \(settings.preset.displayName)" : "预设：\(settings.preset.displayName)"]
         if settings.headphoneProfile != .none {
@@ -444,6 +555,9 @@ struct EqualizerSheet: View {
             parts.append("伴奏模式")
         } else if abs(settings.stereoWidth - 1.0) >= 0.01 {
             parts.append("声场 \(Int((settings.stereoWidth * 100).rounded()))%")
+        }
+        if settings.crossfeedEnabled {
+            parts.append("交叉馈送")
         }
         if abs(settings.preampGainDB) >= 0.05 {
             parts.append(String(format: "前级 %+.1f dB", settings.preampGainDB))

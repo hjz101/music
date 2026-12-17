@@ -25,7 +25,25 @@ struct LibraryView: View {
     private var vinylCrateItems: [VinylCrateItem] {
         let downloads = downloadedTracks
         let localTracks = env.localLibraryManager.allTracks
-        var list: [VinylCrateItem] = [
+        var list: [VinylCrateItem] = []
+        let curatable = env.allCuratableTracks
+        if !curatable.isEmpty {
+            list.append(
+                VinylCrateItem(
+                    id: "crate::roam-radio",
+                    title: "遗珠漫游电台",
+                    subtitle: "常听 + 尘封收藏智能混播",
+                    trackCount: min(30, curatable.count),
+                    artworkURL: env.libraryStore.favorites.first?.artworkURL ?? curatable.first?.artworkURL,
+                    seed: "roam-radio-crate",
+                    icon: "radio",
+                    accentColor: AppTheme.accentPrimary,
+                    tracks: curatable,
+                    destination: .roamRadio
+                )
+            )
+        }
+        list.append(contentsOf: [
             VinylCrateItem(
                 id: "crate::favorites",
                 title: "我喜欢",
@@ -62,7 +80,7 @@ struct LibraryView: View {
                 tracks: localTracks,
                 destination: .local
             )
-        ]
+        ])
 
         if !env.libraryStore.playHistory.isEmpty {
             list.append(
@@ -124,10 +142,18 @@ struct LibraryView: View {
                     VinylCrateStackView(
                         items: vinylCrateItems,
                         onPlay: { item in
+                            if item.destination == .roamRadio {
+                                startRoamRadio()
+                                return
+                            }
                             guard !item.tracks.isEmpty else { return }
                             env.playerService.play(tracks: item.tracks, startIndex: 0)
                         },
                         onOpen: { item in
+                            if item.destination == .roamRadio {
+                                startRoamRadio()
+                                return
+                            }
                             crateDestination = item.destination
                         }
                     )
@@ -239,6 +265,8 @@ struct LibraryView: View {
             }
             .navigationDestination(item: $crateDestination) { dest in
                 switch dest {
+                case .roamRadio:
+                    CollectionTracksView(title: "我喜欢", kind: .favorites)
                 case .favorites:
                     CollectionTracksView(title: "我喜欢", kind: .favorites)
                 case .downloads:
@@ -435,12 +463,52 @@ struct LibraryView: View {
         }
     }
 
+    private func startRoamRadio() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let meta = env.libraryStore.fetchPlayHistoryMetadata()
+        let result = RoamRadioBuilder.buildMix(
+            favorites: env.libraryStore.favorites,
+            discoveryPool: env.allCuratableTracks,
+            lastPlayedByKey: meta.lastPlayedByKey,
+            playCountByKey: meta.playCountByKey,
+            excludedPredicate: { env.curationStore.isExcludedFromShuffle($0) }
+        )
+        guard !result.tracks.isEmpty else {
+            importNotice = "曲库暂无可用于漫游电台的歌曲，请先收藏或导入本地音乐"
+            return
+        }
+        env.playerService.play(tracks: result.tracks, startIndex: 0)
+        importNotice = "已开启遗珠漫游电台 · 共 \(result.tracks.count) 首（常听 \(result.topFavoriteCount) / 尘封 \(result.forgottenFavoriteCount) / 发现 \(result.discoveryCount)）"
+    }
+
     private var libraryToolsStripSection: some View {
         let _ = env.curationStore.revision
         let tagCount = env.curationStore.allTagSummaries.count
         let ratedCount = env.curationStore.ratingsByTrackKey.count
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
+                Button {
+                    startRoamRadio()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "radio")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.primaryGradient)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("遗珠漫游电台")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("常听+尘封混播")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 16, tint: AppTheme.accentPrimary)
+                }
+                .buttonStyle(TactileScaleButtonStyle())
+
                 NavigationLink {
                     TagFilterLibraryView()
                 } label: {
@@ -1341,6 +1409,7 @@ private struct CollectionTracksView: View {
 
 private struct VinylCrateItem: Identifiable {
     enum Destination: Hashable {
+        case roamRadio
         case favorites
         case downloads
         case local

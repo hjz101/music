@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreSpotlight
 import Foundation
 import MusicCore
@@ -38,6 +39,7 @@ final class AppEnvironment {
     let artworkPaletteStore = ArtworkPaletteStore()
     let wifiTransferServer = WiFiTransferServer()
     let lyricsPiPController = LyricsPiPController()
+    let deviceEQProfileStore = DeviceEQProfileStore()
 
     var selectedTab: Int = 0
     var activeCover: ActiveFullScreenCover?
@@ -76,6 +78,15 @@ final class AppEnvironment {
             playerService.equalizerSettings = equalizerSettings
         }
     }
+    var currentAudioOutputName: String = ""
+    var deviceEQAutoSwitchEnabled: Bool {
+        didSet {
+            deviceEQProfileStore.isAutoSwitchEnabled = deviceEQAutoSwitchEnabled
+        }
+    }
+    var deviceEQProfilesRevision: UInt64 = 0
+    private var isApplyingDeviceEQProfile = false
+    private var audioRouteObserver: NSObjectProtocol?
     var playbackRate: Float {
         didSet {
             UserDefaults.standard.set(playbackRate, forKey: Self.playbackRateKey)
@@ -256,8 +267,14 @@ final class AppEnvironment {
 
         let savedModeRaw = UserDefaults.standard.string(forKey: Self.appearanceModeKey) ?? AppAppearanceMode.light.rawValue
         self.appearanceMode = AppAppearanceMode(rawValue: savedModeRaw) ?? .light
-        if let eqData = UserDefaults.standard.data(forKey: Self.equalizerSettingsKey),
-           let decodedEQ = try? JSONDecoder().decode(EqualizerSettings.self, from: eqData) {
+        let activeOutput = Self.resolveActiveAudioOutputName()
+        self.currentAudioOutputName = activeOutput
+        let autoSwitch = deviceEQProfileStore.isAutoSwitchEnabled
+        self.deviceEQAutoSwitchEnabled = autoSwitch
+        if autoSwitch, let matchedDeviceEQ = deviceEQProfileStore.profile(forDevice: activeOutput) {
+            self.equalizerSettings = matchedDeviceEQ
+        } else if let eqData = UserDefaults.standard.data(forKey: Self.equalizerSettingsKey),
+                  let decodedEQ = try? JSONDecoder().decode(EqualizerSettings.self, from: eqData) {
             self.equalizerSettings = decodedEQ
         } else {
             self.equalizerSettings = EqualizerSettings()
@@ -449,6 +466,54 @@ final class AppEnvironment {
         WidgetPlaybackBridge.handler = { [weak self] action in
             await self?.handleWidgetAction(action)
         }
+        self.audioRouteObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAudioOutputRouteChanged()
+            }
+        }
+    }
+
+    static func resolveActiveAudioOutputName() -> String {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        if let name = outputs.first?.portName.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return "本机扬声器"
+    }
+
+    private func handleAudioOutputRouteChanged() {
+        let nextDevice = Self.resolveActiveAudioOutputName()
+        guard nextDevice != currentAudioOutputName else { return }
+        currentAudioOutputName = nextDevice
+        guard deviceEQAutoSwitchEnabled, !isApplyingDeviceEQProfile else { return }
+        if let saved = deviceEQProfileStore.profile(forDevice: nextDevice) {
+            isApplyingDeviceEQProfile = true
+            equalizerSettings = saved
+            isApplyingDeviceEQProfile = false
+        }
+    }
+
+    func saveCurrentEQForActiveDevice() {
+        let target = currentAudioOutputName.isEmpty ? Self.resolveActiveAudioOutputName() : currentAudioOutputName
+        currentAudioOutputName = target
+        deviceEQProfileStore.saveProfile(equalizerSettings, forDevice: target)
+        deviceEQProfilesRevision &+= 1
+    }
+
+    func applySavedEQ(forDevice deviceName: String) {
+        guard let saved = deviceEQProfileStore.profile(forDevice: deviceName) else { return }
+        isApplyingDeviceEQProfile = true
+        equalizerSettings = saved
+        isApplyingDeviceEQProfile = false
+    }
+
+    func removeSavedEQ(forDevice deviceName: String) {
+        deviceEQProfileStore.removeProfile(forDevice: deviceName)
+        deviceEQProfilesRevision &+= 1
     }
 
     /// Deduplicated pool of all tracks across favorites, playlists, local library, downloads, and recent play history.

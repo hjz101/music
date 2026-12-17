@@ -282,5 +282,158 @@ struct HeartbeatUpgradeTests {
         tracker.recordSuccess(resolverId: "r1", latencyMs: 120)
         #expect(!tracker.isCoolingDown(resolverId: "r1", now: now))
         #expect(tracker.prioritize([r1, r2], now: now).map(\.resolverId) == ["r1", "r2"])
+
+        tracker.recordFailure(resolverId: "r1", now: now)
+        tracker.recordFailure(resolverId: "r1", now: now)
+        tracker.recordFailure(resolverId: "r1", now: now)
+        #expect(tracker.isCoolingDown(resolverId: "r1", now: now))
+        tracker.reset(resolverId: "r1")
+        #expect(!tracker.isCoolingDown(resolverId: "r1", now: now))
+        #expect(tracker.snapshot(for: "r1").totalAttempts == 0)
+    }
+
+    @Test func crossSourceLyricCandidatesRankMultipleProvidersAndPersistBilingualOverride() async throws {
+        struct MockCandidateProvider: MusicSourceProvider {
+            let sourceId: String
+            let displayName: String
+            let capabilities: SourceCapabilities = [.search, .lyric]
+            let tracks: [Track]
+            let lyricById: [String: LyricPayload]
+
+            func search(query: String, page: Int, type: SearchType) async throws -> SearchPage {
+                SearchPage(tracks: tracks, isEnd: true)
+            }
+
+            func resolveMedia(track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+                throw PluginError.unsupportedCapability
+            }
+
+            func fetchLyric(track: Track) async throws -> LyricPayload? {
+                lyricById[track.id]
+            }
+        }
+
+        let target = Track(id: "orig", sourceId: "src-a", sourceKind: .plugin, title: "Lemon", artist: "米津玄师", duration: 255)
+        let p1 = MockCandidateProvider(
+            sourceId: "src-b",
+            displayName: "音源B",
+            tracks: [Track(id: "b1", sourceId: "src-b", sourceKind: .plugin, title: "Lemon", artist: "米津玄师", duration: 255)],
+            lyricById: ["b1": LyricPayload(
+                rawLyric: "[00:05.00]夢ならばどれほどよかったでしょう\n[00:10.00]未だにあなたのことを夢にみる",
+                translation: "[00:05.00]如果这一切都是梦境该有多好\n[00:10.00]至今仍会在梦中见到你的身影"
+            )]
+        )
+        let p2 = MockCandidateProvider(
+            sourceId: "src-c",
+            displayName: "音源C",
+            tracks: [Track(id: "c1", sourceId: "src-c", sourceKind: .plugin, title: "Lemon", artist: "米津玄师", duration: 255)],
+            lyricById: ["c1": LyricPayload(rawLyric: "夢ならばどれほどよかったでしょう\n未だにあなたのことを夢にみる")]
+        )
+
+        let candidates = await LyricMatcher.searchCrossSourceLyricCandidates(for: target, providers: [p1, p2])
+        #expect(candidates.count == 2)
+        #expect(candidates.first?.sourceId == "src-b")
+        #expect(candidates.first?.document.hasTranslation == true)
+        #expect(candidates.first?.previewLines.count == 2)
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("lyric-override-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = LyricOverrideStore(directory: tempDir)
+        let saved = try store.saveLyric(payload: candidates[0].payload, for: target)
+        #expect(saved.hasTranslation)
+        let reloaded = store.loadLyric(for: target)
+        #expect(reloaded?.hasTranslation == true)
+        #expect(reloaded?.lines.first?.translation == "如果这一切都是梦境该有多好")
+    }
+
+    @Test func equalizerCrossfeedBlendsLowPassedOppositeChannelWithoutAllocations() {
+        var settings = EqualizerSettings()
+        settings.isEnabled = true
+        settings.crossfeedEnabled = true
+        #expect(settings.isEffectivelyActive)
+
+        let dsp = EqualizerDSP(sampleRate: 44_100, settings: settings)
+        var left = [Float](repeating: 0.8, count: 256)
+        var right = [Float](repeating: 0.0, count: 256)
+        left.withUnsafeMutableBufferPointer { lBuf in
+            right.withUnsafeMutableBufferPointer { rBuf in
+                dsp.processStereoPair(
+                    left: lBuf.baseAddress!,
+                    right: rBuf.baseAddress!,
+                    count: 256
+                )
+            }
+        }
+        #expect(right[200] > 0.05)
+        #expect(left[200] > right[200])
+    }
+
+    @Test func deviceEQProfileStorePersistsPerDeviceCurvesAndAutoSwitch() {
+        let suiteName = "test.device.eq.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DeviceEQProfileStore(defaults: defaults)
+        #expect(store.isAutoSwitchEnabled == true)
+        var airpodsEQ = EqualizerSettings.preset(.bassBoost)
+        airpodsEQ.crossfeedEnabled = true
+        store.saveProfile(airpodsEQ, forDevice: "AirPods Pro")
+
+        let loaded = store.profile(forDevice: "AirPods Pro")
+        #expect(loaded?.preset == .bassBoost)
+        #expect(loaded?.crossfeedEnabled == true)
+        #expect(store.savedDeviceNames == ["AirPods Pro"])
+
+        store.isAutoSwitchEnabled = false
+        #expect(store.isAutoSwitchEnabled == false)
+        store.removeProfile(forDevice: "AirPods Pro")
+        #expect(store.profile(forDevice: "AirPods Pro") == nil)
+    }
+
+    @Test func roamRadioBuilderMixesCoreDormantAndDiscoveryWithoutDuplicatesOrExcluded() {
+        let now = Date()
+        let oldDate = now.addingTimeInterval(-60 * 86_400)
+        let recentDate = now.addingTimeInterval(-2 * 86_400)
+
+        var favorites: [Track] = []
+        var lastPlayed: [String: Date] = [:]
+        var playCounts: [String: Int] = [:]
+        for i in 1...10 {
+            let t = Track(id: "core-\(i)", sourceId: "s", sourceKind: .plugin, title: "Core \(i)", artist: "ArtistA")
+            favorites.append(t)
+            lastPlayed["s::core-\(i)"] = recentDate
+            playCounts["s::core-\(i)"] = 20 + i
+        }
+        for i in 1...8 {
+            let t = Track(id: "dormant-\(i)", sourceId: "s", sourceKind: .plugin, title: "Dormant \(i)", artist: "ArtistB")
+            favorites.append(t)
+            lastPlayed["s::dormant-\(i)"] = oldDate
+            playCounts["s::dormant-\(i)"] = 1
+        }
+        let excluded = Track(id: "excluded-1", sourceId: "s", sourceKind: .plugin, title: "SkipMe", artist: "ArtistA")
+        favorites.append(excluded)
+
+        var discovery: [Track] = []
+        for i in 1...6 {
+            discovery.append(Track(id: "disc-\(i)", sourceId: "local", sourceKind: .local, title: "Disc \(i)", artist: "ArtistA"))
+        }
+
+        let mix = RoamRadioBuilder.buildMix(
+            favorites: favorites,
+            discoveryPool: discovery,
+            lastPlayedByKey: lastPlayed,
+            playCountByKey: playCounts,
+            excludedPredicate: { $0.id == "excluded-1" },
+            limit: 20,
+            dormantDays: 30,
+            now: now
+        )
+        #expect(mix.tracks.count == 20)
+        #expect(mix.topFavoriteCount > 0)
+        #expect(mix.forgottenFavoriteCount > 0)
+        #expect(mix.discoveryCount > 0)
+        #expect(!mix.tracks.contains(where: { $0.id == "excluded-1" }))
+        let uniqueKeys = Set(mix.tracks.map { "\($0.sourceId)::\($0.id)" })
+        #expect(uniqueKeys.count == mix.tracks.count)
     }
 }

@@ -39,6 +39,31 @@ public final class LyricOverrideStore: @unchecked Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let dest = fileURL(for: track)
         try trimmed.write(to: dest, atomically: true, encoding: .utf8)
+        let transDest = translationFileURL(for: track)
+        if FileManager.default.fileExists(atPath: transDest.path) {
+            try? FileManager.default.removeItem(at: transDest)
+        }
+        return parsed
+    }
+
+    @discardableResult
+    public func saveLyric(payload: LyricPayload, for track: Track) throws -> LyricDocument {
+        let trimmed = payload.rawLyric.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTrans = payload.translation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTrans = (trimmedTrans?.isEmpty == false) ? trimmedTrans : nil
+        let parsed = LRCParser.parse(lyric: trimmed, translation: effectiveTrans)
+        guard !parsed.lines.isEmpty else {
+            throw LyricImportError.emptyOrUnusableLyrics
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let dest = fileURL(for: track)
+        try trimmed.write(to: dest, atomically: true, encoding: .utf8)
+        let transDest = translationFileURL(for: track)
+        if let effectiveTrans {
+            try effectiveTrans.write(to: transDest, atomically: true, encoding: .utf8)
+        } else if FileManager.default.fileExists(atPath: transDest.path) {
+            try? FileManager.default.removeItem(at: transDest)
+        }
         return parsed
     }
 
@@ -91,7 +116,10 @@ public final class LyricOverrideStore: @unchecked Sendable {
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
-        let doc = LRCParser.parse(lyric: text)
+        let transURL = translationFileURL(for: track)
+        let transText = try? String(contentsOf: transURL, encoding: .utf8)
+        let effectiveTrans = (transText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? transText : nil
+        let doc = LRCParser.parse(lyric: text, translation: effectiveTrans)
         return doc.lines.isEmpty ? nil : doc
     }
 
@@ -104,19 +132,30 @@ public final class LyricOverrideStore: @unchecked Sendable {
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }
+        let transURL = translationFileURL(for: track)
+        if FileManager.default.fileExists(atPath: transURL.path) {
+            try? FileManager.default.removeItem(at: transURL)
+        }
     }
 
     public func migrateLyric(from oldTrack: Track, to newTrack: Track) {
         let oldURL = fileURL(for: oldTrack)
         let newURL = fileURL(for: newTrack)
-        guard oldURL != newURL,
-              FileManager.default.fileExists(atPath: oldURL.path) else {
-            return
+        if oldURL != newURL, FileManager.default.fileExists(atPath: oldURL.path) {
+            if FileManager.default.fileExists(atPath: newURL.path) {
+                try? FileManager.default.removeItem(at: oldURL)
+            } else {
+                try? FileManager.default.moveItem(at: oldURL, to: newURL)
+            }
         }
-        if FileManager.default.fileExists(atPath: newURL.path) {
-            try? FileManager.default.removeItem(at: oldURL)
-        } else {
-            try? FileManager.default.moveItem(at: oldURL, to: newURL)
+        let oldTrans = translationFileURL(for: oldTrack)
+        let newTrans = translationFileURL(for: newTrack)
+        if oldTrans != newTrans, FileManager.default.fileExists(atPath: oldTrans.path) {
+            if FileManager.default.fileExists(atPath: newTrans.path) {
+                try? FileManager.default.removeItem(at: oldTrans)
+            } else {
+                try? FileManager.default.moveItem(at: oldTrans, to: newTrans)
+            }
         }
     }
 
@@ -124,5 +163,11 @@ public final class LyricOverrideStore: @unchecked Sendable {
         let key = "\(track.sourceId)::\(track.id)"
         let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent("\(digest).lrc")
+    }
+
+    private func translationFileURL(for track: Track) -> URL {
+        let key = "\(track.sourceId)::\(track.id)"
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent("\(digest).trans.lrc")
     }
 }

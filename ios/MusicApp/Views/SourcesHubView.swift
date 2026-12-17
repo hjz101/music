@@ -29,6 +29,7 @@ struct SourcesHubView: View {
     @State private var updatedRemotePassword = ""
     @State private var healthById: [String: SourceHealthResult] = [:]
     @State private var checkingHealthIds: Set<String> = []
+    @State private var healthRefreshTick: Int = 0
 
     private var displayMode: DisplayMode {
         get { DisplayMode(rawValue: displayModeRaw) ?? .aggregated }
@@ -1048,6 +1049,40 @@ struct SourcesHubView: View {
                 }
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+
+                if resolverIndex != nil {
+                    let _ = healthRefreshTick
+                    let runtimeHealth = ResolverHealthTracker.shared.snapshot(for: plugin.pluginId)
+                    if runtimeHealth.totalAttempts > 0 || runtimeHealth.isCoolingDown {
+                        HStack(spacing: 6) {
+                            let pct = Int((runtimeHealth.successRate * 100).rounded())
+                            Text("成功率 \(pct)%")
+                                .foregroundStyle(pct >= 70 ? AppTheme.accentMint : (pct >= 40 ? Color.orange : AppTheme.accentRose))
+                            if runtimeHealth.averageLatencyMs > 0 {
+                                Text("· 均耗 \(runtimeHealth.averageLatencyMs)ms")
+                                    .foregroundStyle(.secondary)
+                            }
+                            if runtimeHealth.isCoolingDown {
+                                GlassBadge(text: "熔断冷却", tint: AppTheme.accentRose)
+                                Button {
+                                    ResolverHealthTracker.shared.reset(resolverId: plugin.pluginId)
+                                    healthRefreshTick &+= 1
+                                    importFeedback = "已重置「\(plugin.name)」熔断与健康统计"
+                                } label: {
+                                    Text("恢复")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(AppTheme.accentPrimary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(AppTheme.surfaceSubtle, in: Capsule())
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .lineLimit(1)
+                    }
+                }
             }
 
             Spacer()

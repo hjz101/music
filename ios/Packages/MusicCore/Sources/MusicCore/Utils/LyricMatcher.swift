@@ -22,6 +22,43 @@ public struct CrossSourceLyricResult: Equatable, Sendable {
     }
 }
 
+public struct CrossSourceLyricCandidate: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let sourceId: String
+    public let sourceName: String
+    public let matchedTrack: Track
+    public let document: LyricDocument
+    public let payload: LyricPayload
+    public let lyricScore: Int
+    public let matchScore: Double
+    public let previewLines: [String]
+
+    public init(
+        sourceId: String,
+        sourceName: String,
+        matchedTrack: Track,
+        document: LyricDocument,
+        payload: LyricPayload,
+        lyricScore: Int,
+        matchScore: Double
+    ) {
+        self.id = "\(sourceId)::\(matchedTrack.id)"
+        self.sourceId = sourceId
+        self.sourceName = sourceName
+        self.matchedTrack = matchedTrack
+        self.document = document
+        self.payload = payload
+        self.lyricScore = lyricScore
+        self.matchScore = matchScore
+        self.previewLines = Array(
+            document.lines
+                .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(2)
+        )
+    }
+}
+
 public enum LyricMatcher {
     private static let bracketNoiseRegex = try! NSRegularExpression(
         pattern: #"[\(\[（【《<].*?[\)\]）】》>]"#,
@@ -269,6 +306,78 @@ public enum LyricMatcher {
                 }
             }
             return best
+        }
+    }
+
+    /// Searches enabled catalog providers concurrently and returns all usable lyric candidates
+    /// ranked by lyric richness and track match score for manual cross-source lyric picking.
+    public static func searchCrossSourceLyricCandidates(
+        for track: Track,
+        providers: [any MusicSourceProvider],
+        maxProviders: Int = 6,
+        minimumTrackScore: Double = 35.0
+    ) async -> [CrossSourceLyricCandidate] {
+        let query = buildSearchQuery(for: track)
+        guard !query.isEmpty else { return [] }
+
+        let eligible = providers.filter { provider in
+            provider.capabilities.contains(.search) && provider.capabilities.contains(.lyric)
+        }.prefix(maxProviders)
+
+        guard !eligible.isEmpty else { return [] }
+
+        return await withTaskGroup(of: [CrossSourceLyricCandidate].self, returning: [CrossSourceLyricCandidate].self) { group in
+            for provider in eligible {
+                group.addTask {
+                    guard !Task.isCancelled else { return [] }
+                    guard let page = try? await provider.search(query: query, page: 1, type: .music),
+                          !page.tracks.isEmpty,
+                          !Task.isCancelled else {
+                        return []
+                    }
+
+                    let ranked = page.tracks
+                        .map { (track: $0, score: scoreCandidateTrack(target: track, candidate: $0)) }
+                        .filter { $0.score >= minimumTrackScore }
+                        .sorted { $0.score > $1.score }
+
+                    var found: [CrossSourceLyricCandidate] = []
+                    for item in ranked.prefix(2) {
+                        guard !Task.isCancelled else { break }
+                        guard let payload = try? await provider.fetchLyric(track: item.track),
+                              !payload.rawLyric.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            continue
+                        }
+                        let doc = LRCParser.parse(lyric: payload.rawLyric, translation: payload.translation)
+                        let docScore = scoreLyricDocument(doc)
+                        guard docScore > 0 else { continue }
+                        found.append(
+                            CrossSourceLyricCandidate(
+                                sourceId: provider.sourceId,
+                                sourceName: provider.displayName,
+                                matchedTrack: item.track,
+                                document: doc,
+                                payload: payload,
+                                lyricScore: docScore,
+                                matchScore: item.score
+                            )
+                        )
+                    }
+                    return found
+                }
+            }
+
+            var all: [CrossSourceLyricCandidate] = []
+            var seenIds = Set<String>()
+            for await batch in group {
+                for cand in batch where seenIds.insert(cand.id).inserted {
+                    all.append(cand)
+                }
+            }
+            return all.sorted { lhs, rhs in
+                if lhs.lyricScore != rhs.lyricScore { return lhs.lyricScore > rhs.lyricScore }
+                return lhs.matchScore > rhs.matchScore
+            }
         }
     }
 

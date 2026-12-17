@@ -14,6 +14,7 @@ struct NowPlayingView: View {
     @State private var showSleepTimer = false
     @State private var showEqualizer = false
     @State private var showInspector = false
+    @State private var showLyricSourcePicker = false
     @State private var selectedEntityQuery: MusicEntityQuery?
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
@@ -202,6 +203,13 @@ struct NowPlayingView: View {
                 .preferredColorScheme(env.appearanceMode.colorScheme)
             }
         }
+        .sheet(isPresented: $showLyricSourcePicker) {
+            if let track {
+                LyricSourcePickerSheet(track: track)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+        }
         .sheet(item: $selectedEntityQuery) { entityQuery in
             NavigationStack {
                 EntityDetailView(query: entityQuery, showsDoneButton: true)
@@ -258,6 +266,9 @@ struct NowPlayingView: View {
                         try? env.lyricOverrideStore.removeLyric(for: current)
                         player.reloadCurrentLyrics()
                     }
+                },
+                onPickLyricSource: track == nil ? nil : {
+                    showLyricSourcePicker = true
                 },
                 isPiPSupported: env.lyricsPiPController.isSupported,
                 isPiPActive: env.lyricsPiPController.isActive,
