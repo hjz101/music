@@ -16,12 +16,15 @@ struct M9BilingualLyricsTests {
         #expect(document.activeLineIndex(at: 2, extraOffsetSeconds: -0.5) == nil)
     }
 
-    @Test("Single-file dual-timestamp bilingual LRC merges pairs while keeping 3+ header credit lines separate")
-    func inlineDualTimestampBilingualMerge() {
+    @Test("Single-file dual-timestamp bilingual LRC merges pairs, keeps 3+ same-timestamp lines separate, and strips credit headers")
+    func inlineDualTimestampBilingualMerge() throws {
         let lrc = """
         [00:00.00]作词：A
         [00:00.00]作曲：B
         [00:00.00]编曲：C
+        [00:01.00]Intro line 1
+        [00:01.00]Intro line 2
+        [00:01.00]Intro line 3
         [00:12.34]Hello from the other side
         [00:12.34]来自彼岸的问候
         [00:18.50]I must have called a thousand times
@@ -30,12 +33,12 @@ struct M9BilingualLyricsTests {
         """
         let doc = LRCParser.parse(lyric: lrc)
         #expect(doc.hasTranslation == true)
-        #expect(doc.lines.count == 6)
-        // 3 header credits stay separate
-        #expect(doc.lines[0].text == "作词：A")
+        try #require(doc.lines.count == 6)
+        // Non-sung credit headers are stripped while 3+ same-timestamp sung lines stay separate
+        #expect(doc.lines[0].text == "Intro line 1")
         #expect(doc.lines[0].translation == nil)
-        #expect(doc.lines[1].text == "作曲：B")
-        #expect(doc.lines[2].text == "编曲：C")
+        #expect(doc.lines[1].text == "Intro line 2")
+        #expect(doc.lines[2].text == "Intro line 3")
         // Dual-timestamp lines merge into text + translation
         #expect(doc.lines[3].text == "Hello from the other side")
         #expect(doc.lines[3].translation == "来自彼岸的问候")

@@ -1448,7 +1448,7 @@ private struct VinylCrateStackView: View {
             GeometryReader { geo in
                 let centerX = geo.size.width * 0.5
                 let centerY = geo.size.height * 0.52
-                let cardSize = min(geo.size.width - 118, 232.0)
+                let cardSize = max(0, min(geo.size.width - 118, 232.0))
 
                 ZStack {
                     Color.clear.contentShape(Rectangle())

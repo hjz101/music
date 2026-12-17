@@ -182,19 +182,23 @@ struct M9ReviewRegressionTests {
         #expect(backend.events.contains(.clearPreload))
     }
 
-    @Test("LRCParser does not misclassify 2-line monolingual [00:00] credits as bilingual translation")
-    func monolingualTwoLineCreditsNotMergedAsTranslation() {
+    @Test("LRCParser does not misclassify 2-line monolingual [00:00] lines as bilingual translation and strips credit headers")
+    func monolingualTwoLineCreditsNotMergedAsTranslation() throws {
         let monoLrc = """
         [00:00.00]作词：方文山
         [00:00.00]作曲：周杰伦
+        [00:02.00]前奏第一句
+        [00:02.00]前奏第二句
         [00:12.00]故事的小黄花
         [00:16.00]从出生那年就飘着
         """
         let doc = LRCParser.parse(lyric: monoLrc)
         #expect(doc.hasTranslation == false)
-        #expect(doc.lines.count == 4)
-        #expect(doc.lines[0].text == "作词：方文山")
-        #expect(doc.lines[1].text == "作曲：周杰伦")
+        try #require(doc.lines.count == 4)
+        #expect(doc.lines[0].text == "前奏第一句")
+        #expect(doc.lines[1].text == "前奏第二句")
+        #expect(doc.lines[2].text == "故事的小黄花")
+        #expect(doc.lines[3].text == "从出生那年就飘着")
 
         // Whitespace-only translation does not report hasTranslation == true
         let wsDoc = LyricDocument(lines: [LyricLine(id: 0, time: 1, text: "Hi", translation: "   ")])

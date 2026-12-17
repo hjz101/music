@@ -542,7 +542,7 @@ struct HeartbeatUpgradeTests {
             "albumName": "STRAY SHEEP",
             "duration": 255,
             "instrumental": false,
-            "syncedLyrics": "[00:05.00]夢ならばどれほどよかったでしょう\n[00:10.00]未だにあなたのことを夢にみる"
+            "syncedLyrics": "[00:05.00]夢ならばどれほどよかったでしょう\\n[00:10.00]未だにあなたのことを夢にみる"
           },
           {
             "id": 102,
@@ -555,7 +555,7 @@ struct HeartbeatUpgradeTests {
         """
         let provider = LRCLIBProvider(httpClient: StubHTTP(json: sampleJSON))
         let page = try await provider.search(query: "Lemon Kenshi Yonezu", page: 1, type: .music)
-        #expect(page.tracks.count == 2)
+        try #require(page.tracks.count == 2)
         let lyric1 = try await provider.fetchLyric(track: page.tracks[0])
         let doc1 = LRCParser.parse(lyric: lyric1?.rawLyric ?? "")
         #expect(doc1.isSynced)

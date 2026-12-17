@@ -1053,7 +1053,7 @@ struct SourcesHubView: View {
                 if resolverIndex != nil {
                     let _ = healthRefreshTick
                     let runtimeHealth = ResolverHealthTracker.shared.snapshot(for: plugin.pluginId)
-                    if runtimeHealth.totalAttempts > 0 || runtimeHealth.isCoolingDown {
+                    if runtimeHealth.totalAttempts > 0 || runtimeHealth.isCoolingDown() {
                         HStack(spacing: 6) {
                             let pct = Int((runtimeHealth.successRate * 100).rounded())
                             Text("成功率 \(pct)%")
@@ -1062,7 +1062,7 @@ struct SourcesHubView: View {
                                 Text("· 均耗 \(runtimeHealth.averageLatencyMs)ms")
                                     .foregroundStyle(.secondary)
                             }
-                            if runtimeHealth.isCoolingDown {
+                            if runtimeHealth.isCoolingDown() {
                                 GlassBadge(text: "熔断冷却", tint: AppTheme.accentRose)
                                 Button {
                                     ResolverHealthTracker.shared.reset(resolverId: plugin.pluginId)
