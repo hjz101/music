@@ -967,7 +967,7 @@ struct PlatformPortalView: View {
 
 // MARK: - Official Albums & Album Detail Sheet (专辑榜 / 新专速递)
 
-private struct OfficialAlbumsSheet: View {
+struct OfficialAlbumsSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
 
@@ -1069,7 +1069,7 @@ private struct OfficialAlbumsSheet: View {
     }
 }
 
-private struct OfficialAlbumDetailView: View {
+struct OfficialAlbumDetailView: View {
     @Environment(AppEnvironment.self) private var env
     let album: OfficialAlbumSummary
     let pluginProviders: [any MusicSourceProvider]

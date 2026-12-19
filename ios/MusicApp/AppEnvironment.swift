@@ -43,6 +43,7 @@ final class AppEnvironment {
 
     var selectedTab: Int = 0
     var activeCover: ActiveFullScreenCover?
+    var showSearchSheet: Bool = false
     var shareImportBanner: String?
     var pendingSearchQuery: String?
     private var pendingCover: ActiveFullScreenCover?
@@ -798,7 +799,7 @@ final class AppEnvironment {
     func openSearchTab() {
         pendingCover = nil
         activeCover = nil
-        selectedTab = 2
+        showSearchSheet = true
     }
 
     func scheduleSpotlightReindex() {
@@ -857,7 +858,7 @@ final class AppEnvironment {
 
         case .playlist(let playlistId):
             guard let playlist = libraryStore.playlists.first(where: { $0.playlistId == playlistId }) else {
-                selectedTab = 0
+                selectedTab = 3
                 return
             }
             let tracks = playlist.decodedTracks()
@@ -865,7 +866,7 @@ final class AppEnvironment {
                 playerService.play(tracks: tracks, startIndex: 0)
                 openNowPlaying()
             } else {
-                selectedTab = 0
+                selectedTab = 3
             }
         }
     }
@@ -917,7 +918,7 @@ final class AppEnvironment {
                     playerService.play(tracks: pool, startIndex: 0)
                     openNowPlaying()
                 } else {
-                    selectedTab = 0
+                    selectedTab = 3
                 }
             } else {
                 playerService.togglePlayPause()
@@ -934,7 +935,7 @@ final class AppEnvironment {
                 playerService.play(tracks: pool, startIndex: startIndex)
                 openNowPlaying()
             } else {
-                selectedTab = 0
+                selectedTab = 3
             }
         }
         liveActivityCoordinator.sync(from: playerService, force: true)
@@ -1055,7 +1056,7 @@ final class AppEnvironment {
                     do {
                         let records = try await pluginManager.importFromURL(url)
                         importedPlugins += records.count
-                        selectedTab = 3
+                        selectedTab = 2
                     } catch {
                         lastError = LogRedactor.redact(error.localizedDescription)
                     }
@@ -1114,7 +1115,7 @@ final class AppEnvironment {
                     code.removeFirst()
                 }
                 let rec = try await pluginManager.importPlugin(code: code, sourceURL: nil)
-                selectedTab = 3
+                selectedTab = 2
                 shareImportBanner = "已导入音源插件：\(rec.name)"
             } catch {
                 shareImportBanner = "导入插件失败：\(LogRedactor.redact(error.localizedDescription))"

@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 struct SourcesView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var dismiss
+    var showsDismissButton: Bool = false
 
     @State private var showURLImport = false
     @State private var importURLString = ""
@@ -153,6 +155,11 @@ struct SourcesView: View {
             .navigationTitle("控制与设置")
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
+                if showsDismissButton {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("完成") { dismiss() }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     importSourceToolbarMenu
                 }
@@ -649,7 +656,8 @@ struct SourcesView: View {
     private var sourcesSummaryStrip: some View {
         VStack(spacing: 12) {
             Button {
-                env.selectedTab = 3
+                env.selectedTab = 2
+                if showsDismissButton { dismiss() }
             } label: {
                 HStack(spacing: 12) {
                     ZStack {

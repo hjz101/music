@@ -4,11 +4,12 @@ import UIKit
 
 struct LibraryView: View {
     @Environment(AppEnvironment.self) private var env
-    @AppStorage("com.hjz101.music.libraryCrateMode") private var useCrateMode = true
+    @AppStorage("com.hjz101.music.meFullScreenCrateMode") private var useCrateMode = false
     @State private var showCreatePlaylist = false
     @State private var showImportPlaylist = false
     @State private var showAddRemoteSource = false
     @State private var showPlaylistSetOps = false
+    @State private var showSettingsSheet = false
     @State private var newPlaylistName = ""
     @State private var importNotice: String?
     @State private var crateDestination: VinylCrateItem.Destination?
@@ -160,7 +161,7 @@ struct LibraryView: View {
                     .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                 } else {
                     ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 22) {
                             if let importNotice {
                                 HStack(spacing: 10) {
                                     Image(systemName: "info.circle.fill")
@@ -183,38 +184,98 @@ struct LibraryView: View {
                             }
 
                             let downloads = downloadedTracks
-                            bentoGridSection(downloadedTracks: downloads)
+                            let shelfEntries = vinylCrateItems.map { item in
+                                MeVinylShelfEntry(
+                                    id: item.id,
+                                    title: item.title,
+                                    subtitle: item.subtitle,
+                                    trackCount: item.trackCount,
+                                    artworkURL: item.artworkURL,
+                                    seed: item.seed,
+                                    icon: item.icon,
+                                    accentColor: item.accentColor,
+                                    tracks: item.tracks,
+                                    destination: mapShelfDestination(item.destination)
+                                )
+                            }
 
-                            libraryToolsStripSection
+                            // 1. Embedded 3D Horizontal Vinyl Shelf (Option C)
+                            EmbeddedVinylShelfSection(
+                                entries: shelfEntries,
+                                onPlay: { entry in
+                                    if entry.destination == .roamRadio {
+                                        startRoamRadio()
+                                        return
+                                    }
+                                    if entry.tracks.isEmpty {
+                                        crateDestination = mapCrateDestination(entry.destination)
+                                    } else {
+                                        env.playerService.play(tracks: entry.tracks, startIndex: 0)
+                                    }
+                                },
+                                onOpen: { entry in
+                                    if entry.destination == .roamRadio {
+                                        startRoamRadio()
+                                        return
+                                    }
+                                    crateDestination = mapCrateDestination(entry.destination)
+                                }
+                            )
+
+                            // 2. Asymmetric Bento Core: Favorites + Local/Folders + Offline Cache (Option B)
+                            AsymmetricLibraryBentoSection(
+                                downloadedTracks: downloads,
+                                localTrackCount: totalLocalTrackCount,
+                                folderCount: env.localLibraryManager.folders.count
+                            )
 
                             if !env.downloadManager.activeTasks.isEmpty {
                                 activeDownloadsSection
                             }
 
-                            playlistsCarouselSection
+                            // 3. Jump Back In — Recent Playback Carousel (Option B)
+                            JumpBackInSection(
+                                fallbackTracks: env.libraryStore.favorites.isEmpty
+                                    ? (downloads.isEmpty ? env.localLibraryManager.allTracks : downloads)
+                                    : env.libraryStore.favorites
+                            )
+
+                            // 4. User Playlists 2-Column 2x2 Mosaic Grid (Option B)
+                            MyPlaylistsGridSection(
+                                onCreatePlaylist: {
+                                    newPlaylistName = ""
+                                    showCreatePlaylist = true
+                                },
+                                onImportLink: {
+                                    showImportPlaylist = true
+                                },
+                                onImportM3U: {
+                                    DocumentPickerPresenter.shared.present(mode: .m3uFiles) { urls in
+                                        if let url = urls.first {
+                                            importM3UFile(url: url)
+                                        }
+                                    }
+                                }
+                            )
+
+                            // 5. 365-Day Listening Heatmap Card (Option A)
+                            CompactListeningHeatmapCard()
+
+                            libraryToolsStripSection
 
                             SmartPlaylistsSection()
-
-                            if !env.libraryStore.playHistory.isEmpty {
-                                HStack(spacing: 12) {
-                                    recentHistoryEntryCard
-                                    listeningStatsEntryCard
-                                }
-                            }
 
                             if !env.remoteLibraryManager.sources.isEmpty {
                                 remoteLibrariesSection
                             }
-
-                            quickListenSection(downloads: downloads)
                         }
                         .padding(.horizontal, 18)
-                        .padding(.top, 8)
+                        .padding(.top, 4)
                         .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
                     }
                 }
             }
-            .navigationTitle("曲库")
+            .navigationTitle("我的")
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -228,7 +289,7 @@ struct LibraryView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(AppTheme.textPrimary)
                     }
-                    .accessibilityLabel(useCrateMode ? "切换到经典曲库" : "切换到黑胶唱片箱")
+                    .accessibilityLabel(useCrateMode ? "切换到我的主页" : "切换到全屏黑胶唱片箱")
 
                     Menu {
                         Button {
@@ -258,9 +319,18 @@ struct LibraryView: View {
                         }
                     } label: {
                         Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(AppTheme.textPrimary)
                     }
+
+                    Button {
+                        showSettingsSheet = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                    }
+                    .accessibilityLabel("打开控制与设置")
                 }
             }
             .navigationDestination(item: $crateDestination) { dest in
@@ -301,6 +371,34 @@ struct LibraryView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+            .sheet(isPresented: $showSettingsSheet) {
+                SourcesView(showsDismissButton: true)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+                    .tint(AppTheme.accentInk)
+            }
+        }
+    }
+
+    private func mapShelfDestination(_ dest: VinylCrateItem.Destination) -> MeVinylShelfEntry.Destination {
+        switch dest {
+        case .roamRadio: return .roamRadio
+        case .favorites: return .favorites
+        case .downloads: return .downloads
+        case .local: return .local
+        case .history: return .history
+        case .playlist(let id): return .playlist(id)
+        }
+    }
+
+    private func mapCrateDestination(_ dest: MeVinylShelfEntry.Destination) -> VinylCrateItem.Destination {
+        switch dest {
+        case .roamRadio: return .roamRadio
+        case .favorites: return .favorites
+        case .downloads: return .downloads
+        case .local: return .local
+        case .history: return .history
+        case .playlist(let id): return .playlist(id)
         }
     }
 
@@ -1104,13 +1202,13 @@ private struct ConceptCBentoCard: View {
     }
 }
 
-private enum CollectionKind {
+enum CollectionKind {
     case favorites
     case downloads
     case history
 }
 
-private struct CollectionTracksView: View {
+struct CollectionTracksView: View {
     @Environment(AppEnvironment.self) private var env
     let title: String
     let kind: CollectionKind

@@ -3,6 +3,8 @@ import SwiftUI
 
 struct SearchView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var dismiss
+    var showsDismissButton: Bool = false
 
     @State private var query = ""
     @State private var searchMode: SearchType = .music
@@ -168,6 +170,13 @@ struct SearchView: View {
             }
             .navigationTitle("搜索")
             .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                if showsDismissButton {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("关闭") { dismiss() }
+                    }
+                }
+            }
             .searchable(text: $query, prompt: searchMode == .music ? "搜索歌曲、歌手或专辑" : "搜索平台公开歌单")
             .onSubmit(of: .search) {
                 startSearch(reset: true)

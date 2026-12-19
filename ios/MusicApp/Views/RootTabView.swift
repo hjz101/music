@@ -10,24 +10,20 @@ struct RootTabView: View {
 
         ZStack(alignment: .bottom) {
             TabView(selection: $bindableEnv.selectedTab) {
-                Tab("曲库", systemImage: "music.note", value: 0) {
-                    LibraryView()
+                Tab("发现", systemImage: "safari.fill", value: 0) {
+                    DiscoverHomeFeedView()
                 }
 
-                Tab("发现", systemImage: "sparkles", value: 1) {
+                Tab("广场", systemImage: "sparkles", value: 1) {
                     DiscoverView()
                 }
 
-                Tab("搜索", systemImage: "magnifyingglass", value: 2) {
-                    SearchView()
-                }
-
-                Tab("音源", systemImage: "music.note.tv.fill", value: 3) {
+                Tab("音源", systemImage: "music.note.tv.fill", value: 2) {
                     SourcesHubView()
                 }
 
-                Tab("设置", systemImage: "slider.horizontal.3", value: 4) {
-                    SourcesView()
+                Tab("我的", systemImage: "person.fill", value: 3) {
+                    LibraryView()
                 }
             }
             .tabViewStyle(.sidebarAdaptable)
@@ -74,6 +70,12 @@ struct RootTabView: View {
         .onAppear {
             env.markRootViewMounted()
             env.lyricsPiPController.ensureAttachedToActiveWindow()
+        }
+        .sheet(isPresented: $bindableEnv.showSearchSheet) {
+            SearchView(showsDismissButton: true)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+                .tint(AppTheme.accentInk)
         }
         .fullScreenCover(
             item: $bindableEnv.activeCover,
