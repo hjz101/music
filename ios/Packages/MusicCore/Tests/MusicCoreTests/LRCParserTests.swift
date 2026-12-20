@@ -37,4 +37,30 @@ struct LRCParserTests {
         #expect(doc.activeLineIndex(at: 99.0) == 2)
         #expect(LRCParser.parse(lyric: "").activeLineIndex(at: 1.0) == nil)
     }
+
+    @Test func krcAndQrcDecodersPreserveOffsetHeaderForSync() {
+        let krc = """
+        [ti:Test]
+        [offset:1200]
+        [10000,3000]<0,500,0>花<500,500,0>开
+        """
+        let krcPayload = KugouKRCDecoder.parseKRCText(krc)
+        #expect(krcPayload != nil)
+        let krcDoc = LRCParser.parse(lyric: krcPayload!.rawLyric)
+        #expect(krcDoc.offsetMilliseconds == 1200)
+        #expect(abs(krcDoc.lines[0].time - 8.8) < 0.001)
+        #expect(abs(krcDoc.lines[0].segments[0].startTime - 8.8) < 0.001)
+        #expect(abs(krcDoc.lines[0].segments[1].startTime - 9.3) < 0.001)
+
+        let qrc = """
+        [offset:-500]
+        [10000,2000]风(10000,400)筝(10400,600)
+        """
+        let yrc = QQQRCDecoder.normalizeQRCToYRC(qrc)
+        let qrcDoc = LRCParser.parse(lyric: yrc)
+        #expect(qrcDoc.offsetMilliseconds == -500)
+        #expect(abs(qrcDoc.lines[0].time - 10.5) < 0.001)
+        #expect(abs(qrcDoc.lines[0].segments[0].startTime - 10.5) < 0.001)
+        #expect(abs(qrcDoc.lines[0].segments[1].startTime - 10.9) < 0.001)
+    }
 }

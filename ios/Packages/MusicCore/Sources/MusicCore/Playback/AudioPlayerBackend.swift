@@ -58,6 +58,7 @@ public protocol AudioPlayerBackend: AnyObject {
     func setRoutePolicy(_ policy: AudioRoutePolicy)
     func setMixWithOtherApps(_ enabled: Bool)
     func setCacheWhilePlayingEnabled(_ enabled: Bool)
+    func currentOutputLatency() -> TimeInterval
 }
 
 public extension AudioPlayerBackend {
@@ -81,6 +82,7 @@ public extension AudioPlayerBackend {
     func setRoutePolicy(_ policy: AudioRoutePolicy) {}
     func setMixWithOtherApps(_ enabled: Bool) {}
     func setCacheWhilePlayingEnabled(_ enabled: Bool) {}
+    func currentOutputLatency() -> TimeInterval { 0 }
 }
 
 @MainActor
@@ -96,6 +98,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private let streamCacheManager: StreamCacheManager?
     private var mixWithOtherApps: Bool = false
     private var cacheWhilePlayingEnabled: Bool = true
+    private var cachedOutputLatency: TimeInterval = 0
     private let equalizerController = EqualizerTapController()
     private var equalizerAttachTask: Task<Void, Never>?
     private weak var equalizerAttachingItem: AVPlayerItem?
@@ -429,6 +432,20 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         if abs(player.rate - desiredPlaybackRate) > 0.01 && (player.timeControlStatus == .playing || abs(desiredPlaybackRate - 1.0) > 0.01) {
             player.rate = desiredPlaybackRate
         }
+        refreshOutputLatency()
+    }
+
+    public func currentOutputLatency() -> TimeInterval {
+        cachedOutputLatency
+    }
+
+    private func refreshOutputLatency() {
+        #if os(iOS)
+        let raw = AVAudioSession.sharedInstance().outputLatency
+        cachedOutputLatency = (raw.isFinite && raw > 0) ? min(0.6, raw) : 0
+        #else
+        cachedOutputLatency = 0
+        #endif
     }
 
     public func setPlaybackRate(_ rate: Float) {
@@ -602,6 +619,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         applyAudioSessionCategory(session)
+        refreshOutputLatency()
         let observers = Self.makeAudioSessionObservers(session: session, owner: self)
         interruptionObserver = observers.interruption
         routeObserver = observers.route
@@ -728,7 +746,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         for player: AVPlayer,
         owner: AVAudioPlayerBackend
     ) -> Any {
-        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
+        let interval = CMTime(seconds: 0.05, preferredTimescale: 600)
         return player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak owner] cmTime in
             let secs = cmTime.seconds
             guard secs.isFinite else { return }
@@ -785,6 +803,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
             let hasExternal = Self.hasExternalHeadphoneOutput(in: session.currentRoute)
             Task { @MainActor [weak owner] in
                 guard let owner else { return }
+                owner.refreshOutputLatency()
                 switch reason {
                 case .oldDeviceUnavailable:
                     if owner.routePolicy.pauseOnHeadphonesDisconnect && (prevRoute == nil || (hadExternal && !hasExternal)) {

@@ -381,6 +381,20 @@ public final class AudioPlayerService {
         }
     }
 
+    private var lastTimeAnchorDate: Date = Date()
+
+    /// High-resolution playback clock for lyrics & karaoke: compensates for audio output latency
+    /// (e.g. Bluetooth A2DP) and interpolates smoothly between 50ms AVPlayer ticks while playing.
+    public func lyricPlaybackTime(at now: Date = Date()) -> TimeInterval {
+        let latency = backend.currentOutputLatency()
+        if status == .playing {
+            let elapsed = max(0, min(0.12, now.timeIntervalSince(lastTimeAnchorDate)))
+            let extrapolated = currentTime + elapsed * Double(effectivePlaybackRate)
+            return max(0, extrapolated - latency)
+        }
+        return max(0, currentTime - latency)
+    }
+
     private let backend: any AudioPlayerBackend
     private var playbackResolver: PlaybackResolver
     private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
@@ -780,6 +794,7 @@ public final class AudioPlayerService {
             abLoopSeekInitiatedAt = Date()
         }
         currentTime = clamped
+        lastTimeAnchorDate = Date()
         lastObservedTime = clamped
         lastPersistedProgressTime = clamped
         lastPresentationNotifyTime = clamped
@@ -1049,6 +1064,7 @@ public final class AudioPlayerService {
         invalidatePreload(clearBackend: reusablePreload == nil)
 
         currentTime = effectiveStartPosition
+        lastTimeAnchorDate = Date()
         lastObservedTime = effectiveStartPosition
         lastPersistedProgressTime = effectiveStartPosition
         duration = track.duration ?? 0
@@ -1106,6 +1122,8 @@ public final class AudioPlayerService {
             activeLoadTask = Task { [weak self] in
                 do {
                     let resolved: ResolvedMediaSource
+                    var failoverTrack: Track?
+                    var failoverOrigin: (any MusicSourceProvider)?
                     do {
                         resolved = try await resolverEngine.resolve(
                             track: track,
@@ -1129,11 +1147,15 @@ public final class AudioPlayerService {
                                 originProvider: altOrigin,
                                 preferredResolverId: preferredResolver
                             )
+                            failoverTrack = alternate
+                            failoverOrigin = altOrigin
                         } else {
                             throw primaryError
                         }
                     }
                     guard !Task.isCancelled else { return }
+                    let matchedFailoverTrack = failoverTrack
+                    let matchedFailoverOrigin = failoverOrigin
                     await MainActor.run { [weak self] in
                         guard let self, self.playbackGeneration == generation else { return }
                         self.activeQuality = resolved.quality
@@ -1149,10 +1171,19 @@ public final class AudioPlayerService {
                         self.beginFadeInIfEnabled(startPosition: effectiveStartPosition)
                         self.backend.play()
                         self.status = .playing
+                        self.lastTimeAnchorDate = Date()
                         self.onTrackStarted?(track)
                         self.syncNowPlaying()
                         self.persistSnapshot()
                         self.startQualityHeaderProbe(for: resolved, generation: generation)
+                        if let matchedFailoverTrack {
+                            self.loadLyrics(
+                                for: matchedFailoverTrack,
+                                origin: matchedFailoverOrigin,
+                                localFileURL: nil,
+                                generation: generation
+                            )
+                        }
                     }
                 } catch is CancellationError {
                     return
@@ -1530,6 +1561,7 @@ public final class AudioPlayerService {
             }
             self.lastObservedTime = seconds
             self.currentTime = seconds
+            self.lastTimeAnchorDate = Date()
             if self.status == .playing,
                let loop = self.abLoop,
                let end = loop.end,

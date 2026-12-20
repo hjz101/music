@@ -418,7 +418,28 @@ extension OfficialCatalogProvider {
             }
         }
 
-        guard let first = candidates.first,
+        let targetDurationMs = track.duration.map { $0 * 1000.0 }
+        let bestCandidate: [String: Any]? = candidates.max { lhs, rhs in
+            func candidateRank(_ item: [String: Any]) -> Double {
+                var rank = Double(intVal(item["score"]) ?? 0)
+                if let targetMs = targetDurationMs,
+                   let candMs = Double(stringVal(item["duration"]) ?? ""),
+                   candMs > 0 {
+                    let diffSec = abs(candMs - targetMs) / 1000.0
+                    // Heavily reward duration-matched versions so radio/DJ edits don't drift lyrics.
+                    if diffSec <= 1.5 {
+                        rank += 50
+                    } else if diffSec <= 3.0 {
+                        rank += 25
+                    } else {
+                        rank -= min(80, diffSec * 4.0)
+                    }
+                }
+                return rank
+            }
+            return candidateRank(lhs) < candidateRank(rhs)
+        }
+        guard let first = bestCandidate ?? candidates.first,
               let id = stringVal(first["id"]),
               let kVal = stringVal(first[kName]) else {
             return nil

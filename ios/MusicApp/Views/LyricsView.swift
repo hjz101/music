@@ -555,8 +555,8 @@ struct LyricsView: View {
                     HStack(spacing: 6) {
                         if showOffset {
                             HStack(spacing: 6) {
-                                Button("-0.5s") {
-                                    lyricOffsetSeconds = max(-10, lyricOffsetSeconds - 0.5)
+                                Button("推迟0.2s") {
+                                    lyricOffsetSeconds = max(-15, (lyricOffsetSeconds - 0.2).rounded(toPlaces: 2))
                                 }
                                 Button {
                                     lyricOffsetSeconds = 0
@@ -566,8 +566,8 @@ struct LyricsView: View {
                                         .foregroundStyle(abs(lyricOffsetSeconds) >= 0.05 ? AppTheme.accentPrimary : AppTheme.textSecondary)
                                         .frame(minWidth: 38)
                                 }
-                                Button("+0.5s") {
-                                    lyricOffsetSeconds = min(10, lyricOffsetSeconds + 0.5)
+                                Button("提前0.2s") {
+                                    lyricOffsetSeconds = min(15, (lyricOffsetSeconds + 0.2).rounded(toPlaces: 2))
                                 }
                             }
                             .font(.caption2.weight(.semibold))
@@ -745,7 +745,7 @@ private struct InterludeBreathingDots: View {
     let offset: TimeInterval
 
     var body: some View {
-        let current = player.currentTime + offset
+        let current = player.lyricPlaybackTime() + offset
         let span = max(0.5, endTime - startTime)
         let visible = current >= startTime && current < endTime - 0.15
         let progress = max(0, min(1, (current - startTime) / span))
@@ -781,8 +781,9 @@ private struct LyricFollower: ViewModifier {
     let proxy: ScrollViewProxy
 
     func body(content: Content) -> some View {
+        let _ = player.currentTime
         let index = document.isSynced && !isFiltering
-            ? document.activeLineIndex(at: player.currentTime, extraOffsetSeconds: offset) : nil
+            ? document.activeLineIndex(at: player.lyricPlaybackTime(), extraOffsetSeconds: offset) : nil
         let lineID = index.map { document.lines[$0].id }
         content.onChange(of: lineID, initial: true) { previous, next in
             activeLineID = next
@@ -807,7 +808,14 @@ private struct KaraokeText: View {
     let highlightColor: Color
 
     var body: some View {
-        let time = player.currentTime + offset
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: player.status != .playing)) { timeline in
+            let _ = player.currentTime
+            let time = player.lyricPlaybackTime(at: timeline.date) + offset
+            renderKaraoke(at: time)
+        }
+    }
+
+    private func renderKaraoke(at time: TimeInterval) -> some View {
         var result = AttributedString()
         var maxGlow: Double = 0
         for seg in segments {

@@ -103,6 +103,7 @@ public enum KugouKRCDecoder: Sendable {
 
     private static let lineHeadRegex = try! NSRegularExpression(pattern: #"^\[(\d+),(\d+)\]"#)
     private static let wordRegex = try! NSRegularExpression(pattern: #"<(\d+),(\d+),\d+>(.*?)(?=<\d+,\d+,\d+>|$)"#)
+    private static let offsetLineRegex = try! NSRegularExpression(pattern: #"^\[offset:\s*([+-]?\d+)\s*\]$"#, options: [.caseInsensitive])
 
     /// Decodes a Base64-encoded Kugou KRC payload (`krc1` + XOR + zlib) into YRC + optional translation.
     public static func decodeKRC(_ base64Content: String) -> LyricPayload? {
@@ -129,6 +130,7 @@ public enum KugouKRCDecoder: Sendable {
         var yrcLines: [String] = []
         var fallbackLRC: [String] = []
         var translatedLRC: [String] = []
+        var offsetHeader: String?
 
         for raw in text.components(separatedBy: .newlines) {
             let line = raw
@@ -136,6 +138,13 @@ public enum KugouKRCDecoder: Sendable {
                 .replacingOccurrences(of: "\u{feff}", with: "")
             let nsLine = line as NSString
             let fullRange = NSRange(location: 0, length: nsLine.length)
+            if offsetHeader == nil,
+               let offMatch = offsetLineRegex.firstMatch(in: line, range: fullRange),
+               offMatch.numberOfRanges >= 2 {
+                let rawVal = nsLine.substring(with: offMatch.range(at: 1))
+                offsetHeader = "[offset:\(rawVal)]"
+                continue
+            }
             guard let head = lineHeadRegex.firstMatch(in: line, range: fullRange),
                   head.numberOfRanges >= 3,
                   let startMs = Int(nsLine.substring(with: head.range(at: 1))),
@@ -175,8 +184,9 @@ public enum KugouKRCDecoder: Sendable {
             }
         }
 
-        let primary = !yrcLines.isEmpty ? yrcLines.joined(separator: "\n") : fallbackLRC.joined(separator: "\n")
-        guard !primary.isEmpty else { return nil }
+        let body = !yrcLines.isEmpty ? yrcLines.joined(separator: "\n") : fallbackLRC.joined(separator: "\n")
+        guard !body.isEmpty else { return nil }
+        let primary = offsetHeader.map { "\($0)\n\(body)" } ?? body
         return LyricPayload(
             rawLyric: primary,
             translation: translatedLRC.isEmpty ? nil : translatedLRC.joined(separator: "\n")
@@ -204,6 +214,7 @@ public enum KugouKRCDecoder: Sendable {
 public enum QQQRCDecoder: Sendable {
     private static let lineRegex = try! NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#)
     private static let wordRegex = try! NSRegularExpression(pattern: #"([^()]*)\((\d+),(\d+)\)"#)
+    private static let offsetLineRegex = try! NSRegularExpression(pattern: #"^\[offset:\s*([+-]?\d+)\s*\]$"#, options: [.caseInsensitive])
 
     /// Decrypts a hex-encoded QQ Music QRC payload (modified 3DES + zlib) and extracts the lyric text.
     public static func decode(_ encryptedHex: String) -> String? {
@@ -221,12 +232,20 @@ public enum QQQRCDecoder: Sendable {
         return source.first == "[" ? decodeEntities(source) : nil
     }
 
-    /// Converts QQ QRC `[lineStart,lineDur]word(start,dur)` lines into YRC `[lineStart,lineDur](start,dur,0)word`.
+    /// Converts QQ QRC `[lineStart,lineDur]word(start,dur)` lines into YRC `[lineStart,lineDur](start,dur,0)word`,
+    /// preserving any `[offset:±ms]` timing calibration header.
     public static func normalizeQRCToYRC(_ source: String) -> String {
-        source.split(whereSeparator: \.isNewline).compactMap { rawLine -> String? in
-            let line = String(rawLine)
+        var offsetHeader: String?
+        let normalizedLines: [String] = source.split(whereSeparator: \.isNewline).compactMap { rawLine -> String? in
+            let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             let nsLine = line as NSString
             let fullRange = NSRange(location: 0, length: nsLine.length)
+            if offsetHeader == nil,
+               let offMatch = offsetLineRegex.firstMatch(in: line, range: fullRange),
+               offMatch.numberOfRanges >= 2 {
+                offsetHeader = "[offset:\(nsLine.substring(with: offMatch.range(at: 1)))]"
+                return nil
+            }
             guard let lineMatch = lineRegex.firstMatch(in: line, range: fullRange),
                   lineMatch.numberOfRanges >= 4 else {
                 return nil
@@ -248,7 +267,10 @@ public enum QQQRCDecoder: Sendable {
             }.joined()
             guard !words.isEmpty else { return nil }
             return "[\(startStr),\(durStr)]\(words)"
-        }.joined(separator: "\n")
+        }
+        guard !normalizedLines.isEmpty else { return "" }
+        let body = normalizedLines.joined(separator: "\n")
+        return offsetHeader.map { "\($0)\n\(body)" } ?? body
     }
 
     public static func isInstrumental(_ lyric: String) -> Bool {

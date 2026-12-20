@@ -125,12 +125,16 @@ struct NowPlayingView: View {
             }
             .offset(y: max(0, dismissDragY))
         }
-        .onChange(of: player.currentTrack.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
-            lyricOffsetSeconds = 0
-            env.lyricsPiPController.updateLyricOffset(0)
+        .onChange(of: player.currentTrack.map { "\($0.sourceId)::\($0.id)" }, initial: true) { _, newKey in
+            let saved = newKey.map { Self.loadSavedLyricOffset(forKey: $0) } ?? 0
+            lyricOffsetSeconds = saved
+            env.lyricsPiPController.updateLyricOffset(saved)
             endTemporaryFastForward()
         }
         .onChange(of: lyricOffsetSeconds) { _, newOffset in
+            if let track = player.currentTrack {
+                Self.saveLyricOffset(newOffset, forKey: "\(track.sourceId)::\(track.id)")
+            }
             env.lyricsPiPController.updateLyricOffset(newOffset)
         }
         .onChange(of: player.status) { _, newStatus in
@@ -1228,6 +1232,26 @@ struct NowPlayingView: View {
         case .master: return "MASTER"
         default: return quality.rawValue.uppercased()
         }
+    }
+
+    private static let lyricOffsetsStorageKey = "com.hjz101.music.perTrackLyricOffsets"
+
+    private static func loadSavedLyricOffset(forKey key: String) -> Double {
+        let map = UserDefaults.standard.dictionary(forKey: lyricOffsetsStorageKey) as? [String: Double] ?? [:]
+        return map[key] ?? 0
+    }
+
+    private static func saveLyricOffset(_ offset: Double, forKey key: String) {
+        var map = UserDefaults.standard.dictionary(forKey: lyricOffsetsStorageKey) as? [String: Double] ?? [:]
+        if abs(offset) < 0.01 {
+            map.removeValue(forKey: key)
+        } else {
+            if map.count >= 300, map[key] == nil, let firstKey = map.keys.first {
+                map.removeValue(forKey: firstKey)
+            }
+            map[key] = offset
+        }
+        UserDefaults.standard.set(map, forKey: lyricOffsetsStorageKey)
     }
 
     private func beginTemporaryFastForward() {
