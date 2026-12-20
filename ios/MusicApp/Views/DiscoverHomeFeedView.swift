@@ -3,8 +3,9 @@ import SwiftUI
 import UIKit
 
 /// Tab 0: Home Discover feed combining a sticky 6-platform switcher + search bar
-/// with a 7-section flowing layout (Featured Charts, Quick Pills, Fresh Picks,
-/// Discover Playlists, Top Charts horizontal cards, Album Charts, Hot Artists).
+/// with a rich flowing layout (Featured Charts, Quick Pills, Daily 30 & Roam Radio,
+/// 3-Row Paged Fresh Picks, Tag-Filtered 2-Row Discover Playlists, Deduplicated Top Charts,
+/// Album Charts, Hot Artists, Trending Search Chips, and Smart Playlists).
 struct DiscoverHomeFeedView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.colorScheme) private var colorScheme
@@ -18,6 +19,11 @@ struct DiscoverHomeFeedView: View {
     @State private var freshTracks: [Track] = []
     @State private var newAlbums: [OfficialAlbumSummary] = []
     @State private var recommendSheets: [RemotePlaylist] = []
+    @State private var selectedPlaylistTag: String = "推荐"
+    @State private var taggedSheetsCache: [String: [RemotePlaylist]] = [:]
+    @State private var isLoadingTaggedSheets = false
+    @State private var freshBatchOffset: Int = 0
+    @State private var roamToastMessage: String?
     @State private var isLoading = false
     @State private var hasCompletedInitialLoad = false
     @State private var errorMessage: String?
@@ -25,7 +31,7 @@ struct DiscoverHomeFeedView: View {
 
     @State private var showAllChartsSheet = false
     @State private var showAlbumsSheetMode: AlbumSheetMode?
-    @State private var showAllFreshTracksSheet = false
+    @State private var trackListSheetMode: TrackListSheetMode?
     @State private var showAllPlaylistsSheet = false
     @State private var trackForPlaylist: Track?
 
@@ -35,52 +41,29 @@ struct DiscoverHomeFeedView: View {
         var id: String { rawValue }
     }
 
-    private struct DiscoverPlatformChoice: Identifiable {
-        let code: PlatformCode
-        let title: String
-        let shortMark: String
-        let gradient: [Color]
-        var id: String { code.code }
+    private enum TrackListSheetMode: String, Identifiable {
+        case freshTracks = "今天听点新鲜的"
+        case daily30 = "每日 30 首"
+        var id: String { rawValue }
     }
 
-    private static let platformChoices: [DiscoverPlatformChoice] = [
-        DiscoverPlatformChoice(
-            code: .kg,
-            title: "酷狗音乐",
-            shortMark: "K",
-            gradient: [Color(red: 0.16, green: 0.56, blue: 0.98), Color(red: 0.12, green: 0.36, blue: 0.86)]
-        ),
-        DiscoverPlatformChoice(
-            code: .kw,
-            title: "酷我音乐",
-            shortMark: "音",
-            gradient: [Color(red: 0.98, green: 0.64, blue: 0.16), Color(red: 0.90, green: 0.42, blue: 0.14)]
-        ),
-        DiscoverPlatformChoice(
-            code: .tx,
-            title: "QQ 音乐",
-            shortMark: "Q",
-            gradient: [Color(red: 0.18, green: 0.80, blue: 0.52), Color(red: 0.10, green: 0.62, blue: 0.46)]
-        ),
-        DiscoverPlatformChoice(
-            code: .wy,
-            title: "网易云音乐",
-            shortMark: "云",
-            gradient: [Color(red: 0.92, green: 0.24, blue: 0.28), Color(red: 0.74, green: 0.14, blue: 0.24)]
-        ),
-        DiscoverPlatformChoice(
-            code: .mg,
-            title: "咪咕音乐",
-            shortMark: "M",
-            gradient: [Color(red: 0.88, green: 0.22, blue: 0.56), Color(red: 0.62, green: 0.16, blue: 0.54)]
-        ),
-        DiscoverPlatformChoice(
-            code: .qs,
-            title: "汽水音乐",
-            shortMark: "汽",
-            gradient: [Color(red: 0.18, green: 0.84, blue: 0.76), Color(red: 0.24, green: 0.56, blue: 0.94)]
-        )
+    private static let playlistTags: [String] = [
+        "推荐", "华语", "欧美", "流行", "民谣", "轻音乐", "治愈", "运动", "摇滚", "国风"
     ]
+
+    private static let playlistTagSynonyms: [String: [String]] = [
+        "华语": ["华语", "国语", "中文", "粤语", "港台"],
+        "欧美": ["欧美", "英文", "english", "pop", "欧美流行"],
+        "流行": ["流行", "热歌", "热门", "金曲", "爆款", "抖音"],
+        "民谣": ["民谣", "吉他", "校园", "青春", "怀旧"],
+        "轻音乐": ["轻音乐", "纯音乐", "钢琴", "学习", "助眠", "白噪音"],
+        "治愈": ["治愈", "温柔", "伤感", "emo", "晚安", "舒缓", "深夜"],
+        "运动": ["运动", "跑步", "健身", "车载", "dj", "电音", "燃"],
+        "摇滚": ["摇滚", "rock", "乐队", "朋克", "金属"],
+        "国风": ["国风", "古风", "戏腔", "中国风", "武侠"]
+    ]
+
+    private static let platformChoices: [DiscoverPlatformChoice] = DiscoverPlatformChoice.all
 
     private struct HotArtistEntry: Identifiable, Hashable {
         let name: String
@@ -114,19 +97,74 @@ struct DiscoverHomeFeedView: View {
     }
 
     private var rankedHorizontalCharts: [FeaturedChartPreview] {
-        var seen = Set<String>()
-        var combined: [FeaturedChartPreview] = []
-        for item in (featuredCharts + extraChartPreviews) {
-            if seen.insert(item.summary.id).inserted {
-                combined.append(item)
-            }
+        // Avoid repeating the top 2 featured cards when additional charts are loaded.
+        if !extraChartPreviews.isEmpty {
+            return extraChartPreviews
         }
-        return combined
+        return featuredCharts
     }
 
-    private var displayFreshTracks: [Track] {
-        let pool = freshTracks.isEmpty ? dailyTracks : freshTracks
-        return Array(pool.prefix(4))
+    private var freshTrackPool: [Track] {
+        freshTracks.isEmpty ? dailyTracks : freshTracks
+    }
+
+    private var rotatedFreshTracks: [Track] {
+        let pool = freshTrackPool
+        guard !pool.isEmpty else { return [] }
+        let start = freshBatchOffset % pool.count
+        if start == 0 {
+            return Array(pool.prefix(15))
+        }
+        let rotated = Array(pool[start...]) + Array(pool[..<start])
+        return Array(rotated.prefix(15))
+    }
+
+    private var freshTrackPages: [[Track]] {
+        let items = rotatedFreshTracks
+        guard !items.isEmpty else { return [] }
+        return stride(from: 0, to: items.count, by: 3).map { start in
+            Array(items[start..<min(start + 3, items.count)])
+        }
+    }
+
+    private var displayedPlaylists: [RemotePlaylist] {
+        if selectedPlaylistTag == "推荐" {
+            return recommendSheets
+        }
+        let key = "\(activePlatform.code)::\(selectedPlaylistTag)"
+        return taggedSheetsCache[key] ?? []
+    }
+
+    private var trendingSearchTerms: [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+
+        func appendTerm(_ raw: String) {
+            let cleaned = raw
+                .replacingOccurrences(of: #"\s*[\(（\[【].*?[\)）\]】]"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard cleaned.count >= 2, cleaned.count <= 14 else { return }
+            let lower = cleaned.lowercased()
+            if seen.insert(lower).inserted {
+                result.append(cleaned)
+            }
+        }
+
+        for chart in featuredCharts {
+            for track in chart.previewTracks.prefix(2) {
+                appendTerm(track.title)
+            }
+        }
+        for artist in hotArtists.prefix(5) {
+            appendTerm(artist.name)
+        }
+        for track in freshTrackPool.prefix(4) {
+            appendTerm(track.title)
+        }
+        for fallback in ["周杰伦", "陈奕迅", "林俊杰", "王菲", "邓紫棋", "告五人", "毛不易", "薛之谦"] {
+            appendTerm(fallback)
+        }
+        return Array(result.prefix(12))
     }
 
     private var hotArtists: [HotArtistEntry] {
@@ -200,6 +238,43 @@ struct DiscoverHomeFeedView: View {
 
                             quickEntryPillsRow
 
+                            if !dailyTracks.isEmpty || !freshTracks.isEmpty || !env.libraryStore.favorites.isEmpty {
+                                DiscoverDailyRoamRow(
+                                    dailyTracks: dailyTracks,
+                                    platformShortTitle: activePlatformChoice.shortTitle,
+                                    hasPersonalLibrary: !env.libraryStore.favorites.isEmpty || !env.allCuratableTracks.isEmpty,
+                                    onOpenDaily30: {
+                                        if !dailyTracks.isEmpty {
+                                            trackListSheetMode = .daily30
+                                        }
+                                    },
+                                    onPlayDaily30: {
+                                        guard !dailyTracks.isEmpty else { return }
+                                        env.playerService.play(tracks: dailyTracks, startIndex: 0)
+                                    },
+                                    onStartRoam: {
+                                        startDiscoverRoamRadio()
+                                    }
+                                )
+                            }
+
+                            if let roamToastMessage {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "radio.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.accentMint)
+                                    Text(roamToastMessage)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .lineLimit(2)
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .glassCard(cornerRadius: 14, tint: AppTheme.accentMint)
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+
                             if let errorMessage, isFeedCompletelyEmpty {
                                 Text(errorMessage)
                                     .font(.footnote)
@@ -211,11 +286,11 @@ struct DiscoverHomeFeedView: View {
                                 emptyStateCard
                             }
 
-                            if !displayFreshTracks.isEmpty {
+                            if !freshTrackPages.isEmpty {
                                 freshTracksSection
                             }
 
-                            if !recommendSheets.isEmpty {
+                            if !recommendSheets.isEmpty || selectedPlaylistTag != "推荐" {
                                 discoverPlaylistsSection
                             }
 
@@ -230,6 +305,15 @@ struct DiscoverHomeFeedView: View {
                             if !hotArtists.isEmpty {
                                 hotArtistsSection
                             }
+
+                            if !trendingSearchTerms.isEmpty {
+                                DiscoverHotSearchSection(terms: trendingSearchTerms) { term in
+                                    env.pendingSearchQuery = term
+                                    env.openSearchTab()
+                                }
+                            }
+
+                            SmartPlaylistsSection()
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 10)
@@ -262,10 +346,11 @@ struct DiscoverHomeFeedView: View {
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
             }
-            .sheet(isPresented: $showAllFreshTracksSheet) {
+            .sheet(item: $trackListSheetMode) { mode in
+                let tracks = mode == .daily30 ? dailyTracks : freshTrackPool
                 allTracksSheet(
-                    title: "\(activePlatformChoice.title) · 今天听点新鲜的",
-                    tracks: freshTracks.isEmpty ? dailyTracks : freshTracks
+                    title: "\(activePlatformChoice.title) · \(mode.rawValue)",
+                    tracks: tracks
                 )
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
@@ -283,81 +368,90 @@ struct DiscoverHomeFeedView: View {
         }
     }
 
-    // MARK: - Sticky Top Bar (Platform Switcher + Search Pill)
+    // MARK: - Sticky Top Bar (Platform Switcher + Search Pill + Quick Platform Strip)
 
     private var stickyPlatformSearchHeader: some View {
-        HStack(spacing: 10) {
-            Menu {
-                ForEach(Self.platformChoices) { choice in
-                    Button {
-                        guard selectedPlatformCode != choice.code.code else { return }
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        selectedPlatformCode = choice.code.code
-                    } label: {
-                        if choice.code.code == selectedPlatformCode {
-                            Label(choice.title, systemImage: "checkmark")
-                        } else {
-                            Text(choice.title)
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(Self.platformChoices) { choice in
+                        Button {
+                            guard selectedPlatformCode != choice.code.code else { return }
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            selectedPlatformCode = choice.code.code
+                        } label: {
+                            if choice.code.code == selectedPlatformCode {
+                                Label(choice.title, systemImage: "checkmark")
+                            } else {
+                                Text(choice.title)
+                            }
                         }
                     }
-                }
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: activePlatformChoice.gradient,
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: activePlatformChoice.gradient,
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
                             )
-                        )
-                        .frame(width: 40, height: 40)
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 1))
-                        .shadow(color: activePlatformChoice.gradient[0].opacity(0.38), radius: 8, y: 3)
+                            .frame(width: 40, height: 40)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 1))
+                            .shadow(color: activePlatformChoice.gradient[0].opacity(0.38), radius: 8, y: 3)
 
-                    Text(activePlatformChoice.shortMark)
-                        .font(.system(size: 16, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-            }
-            .accessibilityLabel("切换发现平台（当前：\(activePlatformChoice.title)）")
-
-            Button {
-                env.openSearchTab()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AppTheme.textSecondary)
-                    Text("搜索歌曲、歌手、歌单...")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .lineLimit(1)
-                    Spacer()
-                    if isLoading {
-                        ProgressView()
-                            .scaleEffect(0.72)
-                            .tint(AppTheme.accentPrimary)
-                    } else {
-                        Text(activePlatformChoice.title.replacingOccurrences(of: "音乐", with: ""))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(AppTheme.textTertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(AppTheme.surfaceSubtle, in: Capsule())
+                        Text(activePlatformChoice.shortMark)
+                            .font(.system(size: 16, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
                     }
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 40)
-                .background(AppTheme.surfacePill, in: Capsule())
-                .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                .accessibilityLabel("切换发现平台（当前：\(activePlatformChoice.title)）")
+
+                Button {
+                    env.openSearchTab()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                        Text("搜索歌曲、歌手、歌单...")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                        Spacer()
+                        if isLoading {
+                            ProgressView()
+                                .scaleEffect(0.72)
+                                .tint(AppTheme.accentPrimary)
+                        } else {
+                            Text(activePlatformChoice.shortTitle)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(AppTheme.textTertiary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(AppTheme.surfaceSubtle, in: Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .background(AppTheme.surfacePill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开搜索")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("打开搜索")
+            .padding(.horizontal, 16)
+
+            DiscoverPlatformQuickStrip(
+                choices: Self.platformChoices,
+                selectedCode: selectedPlatformCode
+            ) { code in
+                selectedPlatformCode = code.code
+            }
         }
-        .padding(.horizontal, 16)
         .padding(.top, 8)
-        .padding(.bottom, 8)
+        .padding(.bottom, 6)
     }
 
     // MARK: - 1. Dual Featured Top Charts Grid
@@ -559,21 +653,73 @@ struct DiscoverHomeFeedView: View {
         .buttonStyle(TactileScaleButtonStyle())
     }
 
-    // MARK: - 3. Fresh Picks Today (今天，听点新鲜的)
+    // MARK: - 3. Fresh Picks Today (今天，听点新鲜的 · 3-Row Paged + Shuffle)
 
     private var freshTracksSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionLinkHeader("今天，听点新鲜的") {
-                showAllFreshTracksSheet = true
-            }
+        let queue = rotatedFreshTracks
+        let canShuffle = freshTrackPool.count > 3
 
-            VStack(spacing: 12) {
-                let queue = freshTracks.isEmpty ? dailyTracks : freshTracks
-                ForEach(Array(displayFreshTracks.enumerated()), id: \.offset) { idx, track in
-                    freshTrackRow(track: track) {
-                        env.playerService.play(tracks: queue, startIndex: idx)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Button {
+                    trackListSheetMode = .freshTracks
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("今天，听点新鲜的")
+                            .font(.title3.bold())
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.textTertiary)
                     }
                 }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if canShuffle {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.snappy(duration: 0.25)) {
+                            freshBatchOffset = (freshBatchOffset + 6) % max(1, freshTrackPool.count)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.trianglehead.2.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("换一批")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.surfacePill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(Array(freshTrackPages.enumerated()), id: \.offset) { pageIdx, pageTracks in
+                        VStack(spacing: 10) {
+                            ForEach(Array(pageTracks.enumerated()), id: \.offset) { rowIdx, track in
+                                let flatIndex = pageIdx * 3 + rowIdx
+                                freshTrackRow(track: track) {
+                                    env.playerService.play(tracks: queue, startIndex: min(flatIndex, max(0, queue.count - 1)))
+                                }
+                            }
+                            if pageTracks.count < 3 {
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .padding(12)
+                        .frame(width: 314, alignment: .topLeading)
+                        .glassCard(cornerRadius: 20)
+                    }
+                }
+                .padding(.vertical, 2)
             }
         }
     }
@@ -643,51 +789,129 @@ struct DiscoverHomeFeedView: View {
         }
     }
 
-    // MARK: - 4. Discover Playlists Horizontal Cards
+    // MARK: - 4. Discover Playlists (Tag Filter + 2-Row Horizontal Grid)
 
     private var discoverPlaylistsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionLinkHeader("发现歌单") {
-                showAllPlaylistsSheet = true
+        let sheets = Array(displayedPlaylists.prefix(20))
+        let useTwoRows = sheets.count >= 6
+        let twoRowLayout = [
+            GridItem(.fixed(176), spacing: 12),
+            GridItem(.fixed(176), spacing: 12)
+        ]
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                sectionLinkHeader("发现歌单") {
+                    showAllPlaylistsSheet = true
+                }
+                if isLoadingTaggedSheets {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                        .tint(AppTheme.accentPrimary)
+                }
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 12) {
-                    ForEach(recommendSheets.prefix(12), id: \.self) { sheet in
-                        NavigationLink {
-                            RemotePlaylistDetailView(playlist: sheet)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                ArtworkView(
-                                    url: sheet.artworkURL,
-                                    seed: sheet.title,
-                                    cornerRadius: 14,
-                                    icon: "music.note.list",
-                                    iconSize: 26
-                                )
-                                .frame(width: 128, height: 128)
-
-                                Text(sheet.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppTheme.textPrimary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-
-                                if let creator = sheet.artist, !creator.isEmpty {
-                                    Text(creator)
-                                        .font(.caption2)
-                                        .foregroundStyle(AppTheme.textTertiary)
-                                        .lineLimit(1)
-                                }
+                HStack(spacing: 8) {
+                    ForEach(Self.playlistTags, id: \.self) { tag in
+                        let isSelected = selectedPlaylistTag == tag
+                        Button {
+                            guard selectedPlaylistTag != tag else { return }
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            selectedPlaylistTag = tag
+                            if tag != "推荐" {
+                                Task { await loadPlaylists(forTag: tag) }
                             }
-                            .frame(width: 128, alignment: .leading)
+                        } label: {
+                            Text(tag)
+                                .font(.caption.weight(isSelected ? .bold : .medium))
+                                .foregroundStyle(isSelected ? AppTheme.accentInkForeground : AppTheme.textSecondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(
+                                    isSelected ? AppTheme.accentInk : AppTheme.surfacePill,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        isSelected ? Color.clear : AppTheme.borderHairline,
+                                        lineWidth: 0.7
+                                    )
+                                )
                         }
-                        .buttonStyle(TactileScaleButtonStyle())
+                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 1)
+            }
+
+            if sheets.isEmpty && isLoadingTaggedSheets {
+                HStack(spacing: 10) {
+                    ProgressView().tint(AppTheme.accentPrimary)
+                    Text("正在加载「\(selectedPlaylistTag)」歌单...")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 110)
+                .glassCard(cornerRadius: 18)
+            } else if sheets.isEmpty {
+                Text("当前分类暂无歌单，可切换其他场景标签")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: 84)
+                    .glassCard(cornerRadius: 16)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    if useTwoRows {
+                        LazyHGrid(rows: twoRowLayout, alignment: .top, spacing: 12) {
+                            ForEach(sheets, id: \.self) { sheet in
+                                discoverPlaylistCard(sheet)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    } else {
+                        LazyHStack(alignment: .top, spacing: 12) {
+                            ForEach(sheets, id: \.self) { sheet in
+                                discoverPlaylistCard(sheet)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
             }
         }
+    }
+
+    private func discoverPlaylistCard(_ sheet: RemotePlaylist) -> some View {
+        NavigationLink {
+            RemotePlaylistDetailView(playlist: sheet)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ArtworkView(
+                    url: sheet.artworkURL,
+                    seed: sheet.title,
+                    cornerRadius: 14,
+                    icon: "music.note.list",
+                    iconSize: 26
+                )
+                .frame(width: 120, height: 120)
+
+                Text(sheet.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                if let creator = sheet.artist, !creator.isEmpty {
+                    Text(creator)
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.textTertiary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: 120, alignment: .leading)
+        }
+        .buttonStyle(TactileScaleButtonStyle())
     }
 
     // MARK: - 5. Horizontal Ranked Top Charts Cards (排行榜 >)
@@ -960,7 +1184,7 @@ struct DiscoverHomeFeedView: View {
                         Section {
                             Button {
                                 env.playerService.play(tracks: tracks, startIndex: 0)
-                                showAllFreshTracksSheet = false
+                                trackListSheetMode = nil
                             } label: {
                                 Label("播放全部（\(tracks.count) 首）", systemImage: "play.fill")
                                     .font(.subheadline.weight(.semibold))
@@ -992,20 +1216,23 @@ struct DiscoverHomeFeedView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { showAllFreshTracksSheet = false }
+                    Button("关闭") { trackListSheetMode = nil }
                 }
             }
         }
     }
 
     private var allPlaylistsSheet: some View {
-        NavigationStack {
+        let sheets = displayedPlaylists
+        let titleSuffix = selectedPlaylistTag == "推荐" ? "发现歌单" : "歌单 · \(selectedPlaylistTag)"
+
+        return NavigationStack {
             ZStack {
                 PastelMeshBackground()
                 ScrollView {
                     let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
                     LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(recommendSheets, id: \.self) { sheet in
+                        ForEach(sheets, id: \.self) { sheet in
                             NavigationLink {
                                 RemotePlaylistDetailView(playlist: sheet)
                             } label: {
@@ -1024,7 +1251,7 @@ struct DiscoverHomeFeedView: View {
                     .padding(18)
                 }
             }
-            .navigationTitle("\(activePlatformChoice.title) · 发现歌单")
+            .navigationTitle("\(activePlatformChoice.title) · \(titleSuffix)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1062,6 +1289,8 @@ struct DiscoverHomeFeedView: View {
         freshTracks = snapshot.freshTracks
         newAlbums = snapshot.newAlbums
         recommendSheets = snapshot.recommendPlaylists
+        selectedPlaylistTag = "推荐"
+        freshBatchOffset = 0
         extraChartPreviews = []
         isLoading = false
         hasCompletedInitialLoad = true
@@ -1070,9 +1299,9 @@ struct DiscoverHomeFeedView: View {
             errorMessage = "暂未返回「\(activePlatformChoice.title)」目录数据，请下拉重试。"
         }
 
-        // Preload up to 3 additional chart Top-3 previews for the horizontal "排行榜 >" row.
+        // Preload up to 6 distinct non-featured charts for the deduplicated "排行榜 >" row.
         let alreadyLoadedIds = Set(snapshot.featuredCharts.map(\.summary.id))
-        let candidates = Array(snapshot.topListGroups.flatMap(\.lists).filter { !alreadyLoadedIds.contains($0.id) }.prefix(3))
+        let candidates = Array(snapshot.topListGroups.flatMap(\.lists).filter { !alreadyLoadedIds.contains($0.id) }.prefix(6))
         if !candidates.isEmpty {
             let platform = activePlatform
             var loaded: [FeaturedChartPreview] = []
@@ -1100,6 +1329,108 @@ struct DiscoverHomeFeedView: View {
             guard !Task.isCancelled, loadGeneration == gen else { return }
             let order = Dictionary(uniqueKeysWithValues: candidates.enumerated().map { ($1.id, $0) })
             extraChartPreviews = loaded.sorted { (order[$0.summary.id] ?? 99) < (order[$1.summary.id] ?? 99) }
+        }
+    }
+
+    private func loadPlaylists(forTag tag: String) async {
+        let platform = activePlatform
+        let cacheKey = "\(platform.code)::\(tag)"
+        if let cached = taggedSheetsCache[cacheKey], !cached.isEmpty {
+            return
+        }
+        isLoadingTaggedSheets = true
+        defer { isLoadingTaggedSheets = false }
+
+        let providers = matchingProviders
+        var collected: [RemotePlaylist] = []
+        var seenIds = Set<String>()
+
+        func appendUnique(_ list: [RemotePlaylist]) {
+            for sheet in list {
+                let key = "\(sheet.sourceId)::\(sheet.id)"
+                if seenIds.insert(key).inserted {
+                    collected.append(sheet)
+                }
+            }
+        }
+
+        if platform == .wy {
+            if let res = await OfficialCatalogService.shared.fetchRecommendSheets(
+                platform: .wy,
+                tag: tag,
+                page: 1,
+                pluginProviders: providers
+            ) {
+                appendUnique(res.value.playlists)
+            }
+        } else if platform == .tx {
+            if let res = try? await OfficialCatalogProvider(platform: .tx).searchSheets(query: tag, page: 1) {
+                appendUnique(res.playlists)
+            }
+        } else {
+            let keywords = Self.playlistTagSynonyms[tag] ?? [tag]
+            let localMatches = recommendSheets.filter { sheet in
+                let haystack = "\(sheet.title) \(sheet.description ?? "")".lowercased()
+                return keywords.contains { haystack.contains($0.lowercased()) }
+            }
+            appendUnique(localMatches)
+
+            for provider in providers {
+                if let res = try? await provider.searchSheets(query: tag, page: 1), !res.playlists.isEmpty {
+                    appendUnique(res.playlists)
+                    if collected.count >= 12 { break }
+                }
+            }
+        }
+
+        // Supplement sparse tag results with NetEase official tagged playlists (playable cross-platform).
+        if collected.count < 8 {
+            if let res = try? await OfficialCatalogProvider(platform: .wy).fetchRecommendSheets(tag: tag, page: 1) {
+                appendUnique(res.playlists)
+            }
+        }
+
+        guard !Task.isCancelled else { return }
+        taggedSheetsCache[cacheKey] = collected
+    }
+
+    private func startDiscoverRoamRadio() {
+        let meta = env.libraryStore.fetchPlayHistoryMetadata()
+        let fallbackDiscovery = Array((dailyTracks + freshTracks).prefix(40))
+        let pool = env.allCuratableTracks.isEmpty ? fallbackDiscovery : (env.allCuratableTracks + fallbackDiscovery)
+        let result = RoamRadioBuilder.buildMix(
+            favorites: env.libraryStore.favorites,
+            discoveryPool: pool,
+            lastPlayedByKey: meta.lastPlayedByKey,
+            playCountByKey: meta.playCountByKey,
+            excludedPredicate: { env.curationStore.isExcludedFromShuffle($0) }
+        )
+        let tracksToPlay = result.tracks.isEmpty ? fallbackDiscovery.shuffled() : result.tracks
+        guard !tracksToPlay.isEmpty else {
+            showRoamToast("暂未加载到可漫游歌曲，请稍后重试")
+            return
+        }
+        env.playerService.play(tracks: tracksToPlay, startIndex: 0)
+        if !result.tracks.isEmpty {
+            showRoamToast("已开启私人漫游 · 共 \(result.tracks.count) 首（常听 \(result.topFavoriteCount) / 尘封 \(result.forgottenFavoriteCount) / 发现 \(result.discoveryCount)）")
+        } else {
+            showRoamToast("已开启\(activePlatformChoice.shortTitle)随心漫游 · 共 \(tracksToPlay.count) 首")
+        }
+    }
+
+    private func showRoamToast(_ message: String) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            roamToastMessage = message
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(2.6))
+            await MainActor.run {
+                if roamToastMessage == message {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        roamToastMessage = nil
+                    }
+                }
+            }
         }
     }
 
