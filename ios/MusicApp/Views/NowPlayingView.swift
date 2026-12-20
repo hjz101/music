@@ -30,6 +30,7 @@ struct NowPlayingView: View {
     @State private var showInspector = false
     @State private var showCommentsSheet = false
     @State private var showMVPlayerSheet = false
+    @State private var showClipExportSheet = false
     @State private var showRecognitionSheet = false
     @State private var showLyricSourcePicker = false
     @State private var selectedEntityQuery: MusicEntityQuery?
@@ -240,6 +241,13 @@ struct NowPlayingView: View {
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
         }
+        .sheet(isPresented: $showClipExportSheet) {
+            if let track {
+                ClipExportSheet(track: track, lyrics: player.lyrics)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+        }
         .sheet(isPresented: $showRecognitionSheet) {
             SongRecognitionSheet()
                 .environment(env)
@@ -384,6 +392,11 @@ struct NowPlayingView: View {
                 onTogglePiP: {
                     env.lyricsPiPController.updateLyricOffset(lyricOffsetSeconds)
                     env.lyricsPiPController.toggle()
+                },
+                onLyricsTranslated: track.map { currentTrack in
+                    { merged in
+                        player.applyTranslatedLyrics(merged, for: currentTrack)
+                    }
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1187,6 +1200,20 @@ struct NowPlayingView: View {
                                 showRecognitionSheet = true
                             }
                         }
+
+                        moreToolTile(
+                            icon: "scissors",
+                            title: "裁剪 / 视频",
+                            subtitle: track != nil ? "铃声与歌词视频" : "无曲目",
+                            isActive: false
+                        ) {
+                            guard track != nil else { return }
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showClipExportSheet = true
+                            }
+                        }
+                        .opacity(track == nil ? 0.45 : 1.0)
 
                         moreToolTile(
                             icon: activePage == .lyrics ? "opticaldisc" : "quote.bubble",

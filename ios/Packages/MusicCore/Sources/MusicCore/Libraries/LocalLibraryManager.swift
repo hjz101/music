@@ -535,6 +535,40 @@ public final class LocalLibraryManager {
         throw LocalLibraryError.fileUnavailable
     }
 
+    /// Resolves a local track strictly if its underlying file lives inside the app sandbox
+    /// (e.g., Wi-Fi transferred or imported copies) without touching the active external security scope.
+    /// Safe to invoke for background gapless preloading of the next track.
+    public func resolveSandboxLocalMediaForPreload(for track: Track) -> ResolvedMediaSource? {
+        guard track.sourceKind == .local else { return nil }
+        let homePath = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).standardizedFileURL.path
+        let candidateURL: URL?
+        if let record = trackRecordsById[track.id],
+           let resolved = try? Self.resolveBookmark(record.bookmarkData) {
+            candidateURL = resolved.url
+        } else if let folderId = track.rawPayload?["folderId"]?.stringValue,
+                  let relPath = track.rawPayload?["relativePath"]?.stringValue,
+                  let folder = folders.first(where: { $0.folderId == folderId }),
+                  let resolvedFolder = try? Self.resolveBookmark(folder.bookmarkData),
+                  let fileURL = try? Self.safeDescendantURL(root: resolvedFolder.url, relativePath: relPath) {
+            candidateURL = fileURL
+        } else {
+            candidateURL = nil
+        }
+        guard let url = candidateURL else { return nil }
+        let standardized = url.standardizedFileURL.path
+        guard standardized.hasPrefix(homePath),
+              FileManager.default.fileExists(atPath: standardized) else {
+            return nil
+        }
+        return ResolvedMediaSource(
+            url: url,
+            headers: [:],
+            quality: Self.inferredQuality(for: url),
+            isLocalFile: true,
+            resolverId: "local"
+        )
+    }
+
     public func removeTrack(id: String) throws {
         guard let record = trackRecordsById[id] else { return }
         let base = makeBaseSingleTrack(from: record)

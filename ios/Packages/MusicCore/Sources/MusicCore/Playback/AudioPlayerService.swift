@@ -169,8 +169,22 @@ public final class AudioPlayerService {
             if clamped == 0 || isFadingOut {
                 cancelFadeAndRestoreVolume()
             }
+            if clamped > 0 {
+                invalidatePreload()
+            }
         }
     }
+    public var gaplessPlaybackEnabled: Bool = true {
+        didSet {
+            if !gaplessPlaybackEnabled {
+                invalidatePreload()
+            }
+        }
+    }
+    public var isGaplessReadyForNext: Bool {
+        gaplessPlaybackEnabled && crossfadeDuration <= 0 && preloadedNextTrack != nil
+    }
+    public var sandboxLocalPreloadLookup: (@MainActor (Track) -> ResolvedMediaSource?)?
     public private(set) var activeQuality: AudioQuality?
     public private(set) var qualityVerified: Bool = false
     public private(set) var qualityDetail: String?
@@ -1385,23 +1399,44 @@ public final class AudioPlayerService {
         }
     }
 
+    public func applyTranslatedLyrics(_ document: LyricDocument, for track: Track) {
+        guard let cur = currentTrack, trackKey(cur) == trackKey(track) else { return }
+        self.lyrics = document
+        func fmt(_ t: TimeInterval) -> String {
+            let ms = max(0, Int((t * 1000).rounded()))
+            let m = ms / 60000
+            let s = (ms % 60000) / 1000
+            let cs = (ms % 1000) / 10
+            return String(format: "[%02d:%02d.%02d]", m, s, cs)
+        }
+        let rawLRC = document.lines.map { "\(fmt($0.time))\($0.text)" }.joined(separator: "\n")
+        let transLRC = document.lines.compactMap { line -> String? in
+            guard let tr = line.translation, !tr.isEmpty else { return nil }
+            return "\(fmt(line.time))\(tr)"
+        }.joined(separator: "\n")
+        if !rawLRC.isEmpty {
+            lyricCacheStore?.save(
+                payload: LyricPayload(rawLyric: rawLRC, translation: transLRC.isEmpty ? nil : transLRC),
+                for: track
+            )
+        }
+        onNowPlayingPresentationChanged?()
+    }
+
     private func preloadNextTrackIfNeeded(currentSeconds: TimeInterval) {
         guard nextTrackPreloadEnabled,
               status == .playing,
               abLoop?.isComplete != true,
-              duration > 15.0 else {
+              duration > 3.0 else {
             return
         }
         let remaining = duration - currentSeconds
-        let withinWindow = remaining <= Self.preloadLeadSeconds || (currentSeconds / duration) >= 0.75
+        let lead = gaplessPlaybackEnabled ? max(Self.preloadLeadSeconds, 25.0) : Self.preloadLeadSeconds
+        let withinWindow = remaining <= lead || (currentSeconds / duration) >= 0.70
         guard withinWindow else { return }
 
         guard let nextIdx = upcomingAutomaticTrackIndex(), queue.indices.contains(nextIdx) else { return }
         let candidate = queue[nextIdx]
-        // Never preload local security-scoped files: LocalLibraryManager holds one active security scope
-        // for the currently playing file, so resolving a second local file would revoke the active scope.
-        guard candidate.sourceKind != .local else { return }
-
         let candidateKey = trackKey(candidate)
         let quality = effectiveQualityProvider?(preferredQuality) ?? preferredQuality
         let preferExternal = playbackResolver.preferExternalResolvers
@@ -1417,13 +1452,31 @@ public final class AudioPlayerService {
             return
         }
 
+        let allowGaplessQueueEnqueue = gaplessPlaybackEnabled
+            && (crossfadeDuration <= 0)
+            && (longAudioBookmarkStore?.savedResumePosition(for: candidate) == nil)
+
+        if candidate.sourceKind == .local {
+            // Only preload sandbox-stored local files so external security-scoped access is never revoked.
+            guard let localSource = sandboxLocalPreloadLookup?(candidate) else { return }
+            preloadTask?.cancel()
+            preloadedNextTrack = PreloadedNextTrack(
+                trackKey: candidateKey,
+                requestedQuality: quality,
+                preferExternalResolvers: preferExternal,
+                source: localSource,
+                cacheKey: nil,
+                preloadedAt: Date()
+            )
+            preloadInFlightKey = nil
+            backend.preload(source: localSource, cacheKey: nil, enqueueInQueue: allowGaplessQueueEnqueue)
+            return
+        }
+
         preloadTask?.cancel()
         preloadInFlightKey = candidateKey
         let generation = playbackGeneration
         let cacheKey = cacheKeyProvider?(candidate, quality)
-
-        let allowGaplessQueueEnqueue = (crossfadeDuration <= 0)
-            && (longAudioBookmarkStore?.savedResumePosition(for: candidate) == nil)
 
         if let cachedOrOffline = cachedMediaLookup?(candidate, quality) {
             preloadedNextTrack = PreloadedNextTrack(
@@ -1468,7 +1521,8 @@ public final class AudioPlayerService {
                         preloadedAt: Date()
                     )
                     self.preloadInFlightKey = nil
-                    let canEnqueue = (self.crossfadeDuration <= 0)
+                    let canEnqueue = self.gaplessPlaybackEnabled
+                        && (self.crossfadeDuration <= 0)
                         && (self.longAudioBookmarkStore?.savedResumePosition(for: candidate) == nil)
                     self.backend.preload(source: resolved, cacheKey: resolvedCacheKey, enqueueInQueue: canEnqueue)
                 }

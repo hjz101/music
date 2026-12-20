@@ -4,6 +4,7 @@ import SwiftUI
 struct EqualizerSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
+    @State private var showAutoEQPicker = false
 
     var body: some View {
         let settings = env.equalizerSettings
@@ -532,6 +533,31 @@ struct EqualizerSheet: View {
 
                         deviceAutoEQCard
 
+                        Button {
+                            showAutoEQPicker = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.title3)
+                                    .foregroundStyle(AppTheme.accentPrimary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("AutoEQ 耳机声学库与参数导入")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("内置 36 款热门耳机哈曼补偿 · 支持导入 GraphicEQ / ParametricEQ .txt")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textTertiary)
+                            }
+                            .padding(16)
+                            .glassCard(cornerRadius: 22)
+                        }
+                        .buttonStyle(.plain)
+
                         Text("提示：调节实时生效；AirPlay 隔空播放直传模式下，系统可能会绕过本地音频处理。")
                             .font(.caption2)
                             .foregroundStyle(AppTheme.textTertiary)
@@ -554,6 +580,9 @@ struct EqualizerSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .sheet(isPresented: $showAutoEQPicker) {
+            AutoEQPickerSheet()
+        }
     }
 
     private var deviceAutoEQCard: some View {

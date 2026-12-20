@@ -71,6 +71,7 @@ final class AppEnvironment {
     static let sleepTimerFadeOutKey = "com.hjz101.music.sleepTimerFadeOutEnabled"
     static let sleepTimerFinishTrackKey = "com.hjz101.music.sleepTimerFinishCurrentTrack"
     static let nextTrackPreloadKey = "com.hjz101.music.nextTrackPreloadEnabled"
+    static let gaplessPlaybackKey = "com.hjz101.music.gaplessPlaybackEnabled"
     static let spectrumVisualizerKey = "com.hjz101.music.spectrumVisualizerEnabled"
     static let dynamicArtworkThemeKey = "com.hjz101.music.dynamicArtworkThemeEnabled"
     static let allowMixWithOtherAppsKey = "com.hjz101.music.allowMixWithOtherApps"
@@ -181,6 +182,15 @@ final class AppEnvironment {
         didSet {
             UserDefaults.standard.set(nextTrackPreloadEnabled, forKey: Self.nextTrackPreloadKey)
             playerService.nextTrackPreloadEnabled = nextTrackPreloadEnabled
+        }
+    }
+    var gaplessPlaybackEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(gaplessPlaybackEnabled, forKey: Self.gaplessPlaybackKey)
+            if gaplessPlaybackEnabled && crossfadeDuration > 0 {
+                crossfadeDuration = 0
+            }
+            playerService.gaplessPlaybackEnabled = gaplessPlaybackEnabled
         }
     }
     var spectrumVisualizerEnabled: Bool {
@@ -373,6 +383,11 @@ final class AppEnvironment {
         } else {
             self.nextTrackPreloadEnabled = true
         }
+        if UserDefaults.standard.object(forKey: Self.gaplessPlaybackKey) != nil {
+            self.gaplessPlaybackEnabled = UserDefaults.standard.bool(forKey: Self.gaplessPlaybackKey)
+        } else {
+            self.gaplessPlaybackEnabled = true
+        }
         if UserDefaults.standard.object(forKey: Self.spectrumVisualizerKey) != nil {
             self.spectrumVisualizerEnabled = UserDefaults.standard.bool(forKey: Self.spectrumVisualizerKey)
         } else {
@@ -489,6 +504,10 @@ final class AppEnvironment {
         self.playerService.sleepTimerFadeOutSeconds = self.sleepTimerFadeOutEnabled ? 15.0 : 0.0
         self.playerService.sleepTimerFinishCurrentTrack = self.sleepTimerFinishCurrentTrack
         self.playerService.nextTrackPreloadEnabled = self.nextTrackPreloadEnabled
+        self.playerService.gaplessPlaybackEnabled = self.gaplessPlaybackEnabled
+        self.playerService.sandboxLocalPreloadLookup = { track in
+            localManager.resolveSandboxLocalMediaForPreload(for: track)
+        }
         self.playerService.allowMixWithOtherApps = self.allowMixWithOtherApps
         self.playerService.cacheWhilePlayingEnabled = self.cacheWhilePlayingEnabled
         self.playerService.spectrumVisualizerEnabled = false

@@ -101,6 +101,8 @@ struct SourcesView: View {
         if env.cacheWhilePlayingEnabled { tags.append("边听边存") }
         if env.crossfadeDuration > 0 {
             tags.append("淡入 \(String(format: "%.1fs", env.crossfadeDuration))")
+        } else if env.gaplessPlaybackEnabled {
+            tags.append("无缝")
         }
         if env.nextTrackPreloadEnabled { tags.append("预加载") }
         if env.spectrumVisualizerEnabled { tags.append("频谱") }
@@ -1330,6 +1332,28 @@ struct SourcesView: View {
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 188)
             }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.gaplessPlaybackEnabled && env.crossfadeDuration <= 0 },
+                    set: { enabled in
+                        env.gaplessPlaybackEnabled = enabled
+                        if enabled { env.nextTrackPreloadEnabled = true }
+                    }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("真无缝播放（Gapless）")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text(env.crossfadeDuration > 0 ? "开启后将自动关闭淡入淡出，实现 Live / 古典曲目零停顿衔接" : "队列采样级预衔接，曲目过渡零缝隙（含沙盒本地音乐）")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .tint(AppTheme.accentMint)
 
             Divider().overlay(AppTheme.surfaceSubtle)
 

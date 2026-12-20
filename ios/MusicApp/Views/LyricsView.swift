@@ -17,6 +17,7 @@ struct LyricsView: View {
     var isPiPActive: Bool = false
     var pipErrorMessage: String? = nil
     var onTogglePiP: (() -> Void)? = nil
+    var onLyricsTranslated: ((LyricDocument) -> Void)? = nil
 
     @AppStorage(LyricColorPreset.lyricFontScaleStorageKey) private var fontScale: Double = 1.0
     @AppStorage(LyricColorPreset.lyricFontIdStorageKey) private var lyricFontId: String = AppFontChoice.followGlobalToken
@@ -34,6 +35,9 @@ struct LyricsView: View {
     @State private var isUserDraggingLyrics = false
     @State private var centerSeekLine: LyricLine?
     @State private var dragResetTask: Task<Void, Never>?
+    @State private var translateTriggerToken = 0
+    @State private var isTranslatingLyrics = false
+    @State private var translationErrorMessage: String?
 
     private var lyricDisplayMode: LyricDisplayMode {
         LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
@@ -350,6 +354,18 @@ struct LyricsView: View {
                 .onTapGesture { onTapBackground() }
             }
         }
+        .modifier(
+            LyricAutoTranslateModifier(
+                document: document,
+                triggerToken: $translateTriggerToken,
+                isTranslating: $isTranslatingLyrics,
+                translationError: $translationErrorMessage,
+                onTranslated: { merged in
+                    lyricDisplayModeRaw = LyricDisplayMode.bilingual.rawValue
+                    onLyricsTranslated?(merged)
+                }
+            )
+        )
     }
 
     private func lyricRow(
@@ -500,6 +516,15 @@ struct LyricsView: View {
                             ) {
                                 lyricDisplayModeRaw = lyricDisplayMode.next.rawValue
                             }
+                        } else if onLyricsTranslated != nil, LyricTranslationHelper.needsChineseTranslation(document) {
+                            lyricToolChip(
+                                title: isTranslatingLyrics ? "翻译中…" : "AI 补译",
+                                systemImage: "translate",
+                                isActive: isTranslatingLyrics
+                            ) {
+                                guard !isTranslatingLyrics else { return }
+                                translateTriggerToken += 1
+                            }
                         }
 
                         lyricToolChip(
@@ -616,6 +641,13 @@ struct LyricsView: View {
                             .background(AppTheme.surfaceRow, in: Capsule())
                             .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.6))
                         }
+                    }
+                    if let translationErrorMessage {
+                        Text(translationErrorMessage)
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.accentRose)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
                     }
                 }
                 .padding(.horizontal, 12)
