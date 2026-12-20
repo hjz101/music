@@ -31,6 +31,7 @@ final class AppEnvironment {
     let dlnaService: DLNACastingService
     let syncRoomService: SyncRoomService
     let uiLayoutStore: UILayoutCustomizationStore
+    let playlistOfflineSyncStore: PlaylistOfflineSyncStore
     let customFontManager: CustomFontManager
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
@@ -428,6 +429,7 @@ final class AppEnvironment {
         self.dlnaService = DLNACastingService()
         self.syncRoomService = SyncRoomService()
         self.uiLayoutStore = UILayoutCustomizationStore()
+        self.playlistOfflineSyncStore = PlaylistOfflineSyncStore()
         self.customFontManager = fontManager
         self.networkMonitor = netMonitor
         final class WeakEnvBox { weak var env: AppEnvironment? }
@@ -699,6 +701,41 @@ final class AppEnvironment {
         longAudioBookmarkStore.migrateTrack(from: oldTrack, to: newTrack)
         playerService.replaceTrack(oldTrack, with: newTrack)
         return updated
+    }
+
+    func syncAutoOfflinePlaylistIfOnWiFi(playlistId: String) -> Int {
+        guard playlistOfflineSyncStore.isAutoOfflineEnabled(for: playlistId),
+              !networkMonitor.isCellular,
+              let playlist = libraryStore.playlists.first(where: { $0.playlistId == playlistId }) else {
+            return 0
+        }
+        var enqueued = 0
+        let quality = playerService.preferredQuality
+        for track in playlist.decodedTracks() {
+            guard track.sourceKind != .local,
+                  !downloadManager.isDownloaded(track),
+                  downloadManager.taskStatus(for: track) == nil else {
+                continue
+            }
+            downloadManager.enqueue(track: track, preferredQuality: quality)
+            enqueued += 1
+        }
+        enforceOfflineDownloadStorageCap()
+        return enqueued
+    }
+
+    @discardableResult
+    func enforceOfflineDownloadStorageCap() -> (removedCount: Int, freedBytes: Int64) {
+        guard let maxBytes = playlistOfflineSyncStore.maxDownloadBytes else { return (0, 0) }
+        var protectedKeys = Set<String>()
+        for pid in playlistOfflineSyncStore.autoOfflinePlaylistIds {
+            if let pl = libraryStore.playlists.first(where: { $0.playlistId == pid }) {
+                for t in pl.decodedTracks() {
+                    protectedKeys.insert(DownloadManager.trackKey(t))
+                }
+            }
+        }
+        return downloadManager.pruneOldestDownloads(toMaxBytes: maxBytes, protectedTrackKeys: protectedKeys)
     }
 
     func toggleFavorite(_ track: Track) {

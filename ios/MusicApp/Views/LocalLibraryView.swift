@@ -7,13 +7,32 @@ struct LocalLibraryView: View {
 
     private enum LocalBrowseMode: String, CaseIterable, Identifiable {
         case overview = "全部"
+        case albumWall = "唱片墙"
         case albums = "专辑"
         case artists = "歌手"
 
         var id: String { rawValue }
     }
 
+    private enum LocalFormatFilter: String, CaseIterable, Identifiable {
+        case all = "全部格式"
+        case lossless = "无损 FLAC/WAV"
+        case lossy = "有损 MP3/AAC"
+
+        var id: String { rawValue }
+
+        func matches(_ track: Track) -> Bool {
+            guard self != .all else { return true }
+            let ext = (track.rawPayload?["fileName"]?.stringValue
+                ?? track.rawPayload?["relativePath"]?.stringValue
+                ?? track.title).lowercased()
+            let isLossless = ext.hasSuffix(".flac") || ext.hasSuffix(".wav") || ext.hasSuffix(".aiff") || ext.hasSuffix(".alac")
+            return self == .lossless ? isLossless : !isLossless
+        }
+    }
+
     @State private var browseMode: LocalBrowseMode = .overview
+    @State private var formatFilter: LocalFormatFilter = .all
     @State private var isRefreshing = false
     @State private var feedbackMessage: String?
     @State private var trackForPlaylist: Track?
@@ -73,19 +92,86 @@ struct LocalLibraryView: View {
                 }
 
                 Section {
-                    Picker("浏览方式", selection: $browseMode) {
-                        ForEach(LocalBrowseMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+                    VStack(spacing: 8) {
+                        Picker("浏览方式", selection: $browseMode) {
+                            ForEach(LocalBrowseMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        HStack(spacing: 8) {
+                            ForEach(LocalFormatFilter.allCases) { filter in
+                                let selected = formatFilter == filter
+                                Button {
+                                    formatFilter = filter
+                                } label: {
+                                    Text(filter.rawValue)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(selected ? AppTheme.accentInkForeground : AppTheme.textSecondary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(selected ? AppTheme.accentInk : AppTheme.surfacePill, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer()
                         }
                     }
-                    .pickerStyle(.segmented)
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
 
-                if browseMode == .albums || browseMode == .artists {
-                    let allLocal = env.localLibraryManager.singleTracks
-                        + env.localLibraryManager.folderTracksById.values.flatMap { $0 }
+                if browseMode == .albumWall {
+                    let allLocal = (env.localLibraryManager.singleTracks
+                        + env.localLibraryManager.folderTracksById.values.flatMap { $0 })
+                        .filter { formatFilter.matches($0) }
+                    let filteredLocal = sortOption.apply(to: allLocal, query: filterQuery)
+                    let groups = LibraryGrouping.byAlbum(filteredLocal)
+                    Section("本地唱片墙（\(groups.count) 张专辑）") {
+                        if groups.isEmpty {
+                            Text("暂无匹配专辑")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .listRowBackground(AppTheme.surfaceRow)
+                        } else {
+                            let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+                            LazyVGrid(columns: columns, spacing: 16) {
+                                ForEach(groups) { group in
+                                    NavigationLink {
+                                        LocalTrackGroupDetailView(group: group)
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ArtworkView(
+                                                url: group.artworkURL,
+                                                seed: group.title,
+                                                cornerRadius: 16,
+                                                icon: "opticaldisc",
+                                                iconSize: 28
+                                            )
+                                            .aspectRatio(1, contentMode: .fit)
+                                            .shadow(color: Color.black.opacity(0.12), radius: 8, y: 4)
+                                            Text(group.title)
+                                                .font(.caption.weight(.bold))
+                                                .foregroundStyle(AppTheme.textPrimary)
+                                                .lineLimit(1)
+                                            Text(group.subtitle)
+                                                .font(.caption2)
+                                                .foregroundStyle(AppTheme.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 6)
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                } else if browseMode == .albums || browseMode == .artists {
+                    let allLocal = (env.localLibraryManager.singleTracks
+                        + env.localLibraryManager.folderTracksById.values.flatMap { $0 })
+                        .filter { formatFilter.matches($0) }
                     let filteredLocal = sortOption.apply(to: allLocal, query: filterQuery)
                     let groups = browseMode == .albums
                         ? LibraryGrouping.byAlbum(filteredLocal)
@@ -167,7 +253,10 @@ struct LocalLibraryView: View {
                 }
 
                 Section("已导入单曲") {
-                    let displayedSingles = sortOption.apply(to: env.localLibraryManager.singleTracks, query: filterQuery)
+                    let displayedSingles = sortOption.apply(
+                        to: env.localLibraryManager.singleTracks.filter { formatFilter.matches($0) },
+                        query: filterQuery
+                    )
                     let visibleIds = Set(displayedSingles.map(\.id))
                     let allVisibleSelected = !visibleIds.isEmpty && visibleIds.isSubset(of: selectedIds)
                     let selectedSingles = displayedSingles.filter { selectedIds.contains($0.id) }
@@ -350,6 +439,14 @@ struct LocalLibraryView: View {
                         showFilenameTagSheet = true
                     } label: {
                         Label("文件名智能反推标签", systemImage: "wand.and.stars")
+                    }
+                    Button {
+                        let moved = env.localLibraryManager.organizeSandboxFilesByArtistAlbum()
+                        feedbackMessage = moved > 0
+                            ? "已按「歌手/专辑」整理 \(moved) 首沙盒本地音频"
+                            : "沙盒曲库已整齐（或均为外部关联文件夹）"
+                    } label: {
+                        Label("按 歌手/专辑 整理沙盒曲库", systemImage: "folder.badge.gearshape")
                     }
                     Button {
                         showLosslessTranscoder = true

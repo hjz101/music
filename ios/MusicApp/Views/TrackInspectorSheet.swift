@@ -103,6 +103,7 @@ struct TrackInspectorSheet: View {
     @State private var isLoadingTech = true
     @State private var showMetadataEditor = false
     @State private var showSourceMigration = false
+    @State private var showSpectrogramSheet = false
 
     private var activeTrack: Track {
         displayedTrack ?? track
@@ -261,6 +262,13 @@ struct TrackInspectorSheet: View {
                                 .foregroundStyle(AppTheme.textSecondary)
                                 .listRowBackground(AppTheme.surfaceRow)
                         }
+                        Button {
+                            showSpectrogramSheet = true
+                        } label: {
+                            Label("真假无损频谱鉴定（FFT 声谱热力图）", systemImage: "waveform.path.ecg")
+                                .foregroundStyle(AppTheme.accentPrimary)
+                        }
+                        .listRowBackground(AppTheme.surfaceRow)
                     }
                 }
                 .scrollContentBackground(.hidden)
@@ -292,6 +300,11 @@ struct TrackInspectorSheet: View {
                 }
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showSpectrogramSheet) {
+                LosslessSpectrogramSheet(track: activeTrack)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
             }
         }
         .presentationDetents([.medium, .large])

@@ -623,6 +623,8 @@ struct SourcesView: View {
                 }
             }
             Divider()
+            offlineDownloadCapMenuSection
+            Divider()
             Button("清空播放缓存", role: .destructive) {
                 try? env.streamCacheManager.clearAll()
                 cacheUsageBytes = env.streamCacheManager.currentUsageBytes()
@@ -2862,6 +2864,47 @@ struct SourcesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
             .glassCard(cornerRadius: 18, fillOpacity: 0.72)
+    }
+
+    @ViewBuilder
+    private var offlineDownloadCapMenuSection: some View {
+        let caps: [Int] = [0, 1024, 2048, 5120, 10240]
+        Section("离线下载空间上限与智能清理") {
+            ForEach(caps, id: \.self) { mb in
+                Button {
+                    setOfflineDownloadCap(mb)
+                } label: {
+                    let label = mb == 0 ? "离线下载：不限空间" : "离线下载上限：\(mb / 1024) GB"
+                    if env.playlistOfflineSyncStore.maxDownloadStorageMB == mb {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
+                }
+            }
+            Button {
+                runManualOfflinePrune()
+            } label: {
+                Label("立即按上限清理最久下载", systemImage: "trash.slash")
+            }
+        }
+    }
+
+    private func setOfflineDownloadCap(_ mb: Int) {
+        env.playlistOfflineSyncStore.maxDownloadStorageMB = mb
+        guard mb > 0 else { return }
+        let res = env.enforceOfflineDownloadStorageCap()
+        if res.removedCount > 0 {
+            importFeedback = "已清理 \(res.removedCount) 首最久未听下载，释放 \(formatByteSize(res.freedBytes))"
+        }
+    }
+
+    private func runManualOfflinePrune() {
+        let res = env.enforceOfflineDownloadStorageCap()
+        let used = formatByteSize(env.downloadManager.totalDownloadedBytes())
+        importFeedback = res.removedCount > 0
+            ? "已释放 \(formatByteSize(res.freedBytes))（清理 \(res.removedCount) 首），当前占用 \(used)"
+            : "当前离线下载共占用 \(used)，无需清理"
     }
 
     private func updateCacheCap(_ newMB: Int) {

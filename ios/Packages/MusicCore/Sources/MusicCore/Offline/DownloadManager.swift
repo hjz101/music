@@ -400,6 +400,49 @@ public final class DownloadManager {
         }
     }
 
+    public func totalDownloadedBytes() -> Int64 {
+        var total: Int64 = 0
+        for record in downloadedRecords {
+            let url = downloadsDirectory.appendingPathComponent(record.fileName)
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+            total += max(0, size)
+        }
+        return total
+    }
+
+    /// Evicts oldest completed downloads (excluding protected track keys) until total size <= `maxBytes`.
+    @discardableResult
+    public func pruneOldestDownloads(
+        toMaxBytes maxBytes: Int64,
+        protectedTrackKeys: Set<String> = []
+    ) -> (removedCount: Int, freedBytes: Int64) {
+        guard maxBytes > 0 else { return (0, 0) }
+        var currentTotal = totalDownloadedBytes()
+        guard currentTotal > maxBytes else { return (0, 0) }
+
+        let candidates = downloadedRecords
+            .filter { !protectedTrackKeys.contains($0.trackKey) }
+            .sorted { $0.downloadedAt < $1.downloadedAt }
+
+        var removed = 0
+        var freed: Int64 = 0
+        for record in candidates {
+            guard currentTotal > maxBytes else { break }
+            let url = downloadsDirectory.appendingPathComponent(record.fileName)
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+            try? FileManager.default.removeItem(at: url)
+            modelContext.delete(record)
+            currentTotal -= max(0, size)
+            freed += max(0, size)
+            removed += 1
+        }
+        if removed > 0 {
+            try? modelContext.save()
+            reloadRecords()
+        }
+        return (removed, freed)
+    }
+
     // MARK: - Private
 
     private func reloadRecords() {

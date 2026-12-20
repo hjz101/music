@@ -364,6 +364,24 @@ struct PlaylistDetailView: View {
                             }
                             .disabled(isSyncingOpenSubsonic)
                         }
+                        let autoOffline = env.playlistOfflineSyncStore.isAutoOfflineEnabled(for: playlistId)
+                        Button {
+                            let next = !autoOffline
+                            env.playlistOfflineSyncStore.setAutoOffline(next, for: playlistId)
+                            if next {
+                                let count = env.syncAutoOfflinePlaylistIfOnWiFi(playlistId: playlistId)
+                                noticeMessage = count > 0
+                                    ? "已开启 Wi-Fi 自动离线保活，正在缓存 \(count) 首缺失曲目"
+                                    : (env.networkMonitor.isCellular ? "已开启 Wi-Fi 自动离线保活（连上 Wi-Fi 后自动缓存）" : "已开启 Wi-Fi 自动离线保活，歌单曲目均已离线")
+                            } else {
+                                noticeMessage = "已关闭此歌单的 Wi-Fi 自动离线保活"
+                            }
+                        } label: {
+                            Label(
+                                autoOffline ? "关闭 Wi-Fi 自动离线保活" : "开启 Wi-Fi 自动离线保活",
+                                systemImage: autoOffline ? "checkmark.icloud.fill" : "icloud.and.arrow.down"
+                            )
+                        }
                         Button {
                             showHealthMigration = true
                         } label: {
@@ -391,6 +409,9 @@ struct PlaylistDetailView: View {
             PlaylistHealthMigrationSheet(playlistId: playlistId)
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .onAppear {
+            _ = env.syncAutoOfflinePlaylistIfOnWiFi(playlistId: playlistId)
         }
         .onChange(of: selectedPhotoItem) { _, item in
             guard let item else { return }

@@ -595,6 +595,57 @@ public final class LocalLibraryManager {
         throw LocalLibraryError.fileUnavailable
     }
 
+    /// Safely organizes sandbox-owned local single tracks into `Organized/<Artist>/<Album>/<Filename>`
+    /// and updates their bookmarks in SwiftData. External user folders outside the sandbox are left untouched.
+    public func organizeSandboxFilesByArtistAlbum() -> Int {
+        let homePath = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).standardizedFileURL.path
+        let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: homePath, isDirectory: true).appendingPathComponent("Documents", isDirectory: true)
+        let organizedRoot = docsDir.appendingPathComponent("OrganizedMusic", isDirectory: true)
+        var movedCount = 0
+
+        func sanitize(_ raw: String, fallback: String) -> String {
+            let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+            let cleaned = raw.components(separatedBy: invalid).joined(separator: "_")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? fallback : String(cleaned.prefix(50))
+        }
+
+        for record in trackRecordsById.values {
+            guard let resolved = try? Self.resolveBookmark(record.bookmarkData) else { continue }
+            let srcURL = resolved.url
+            guard srcURL.standardizedFileURL.path.hasPrefix(homePath),
+                  FileManager.default.fileExists(atPath: srcURL.path) else {
+                continue
+            }
+            let track = applyMetadataOverride(makeBaseSingleTrack(from: record))
+            let artistDir = sanitize(track.artist, fallback: "未知歌手")
+            let albumDir = sanitize(track.album ?? "", fallback: "单曲")
+            let destDir = organizedRoot
+                .appendingPathComponent(artistDir, isDirectory: true)
+                .appendingPathComponent(albumDir, isDirectory: true)
+            let destURL = destDir.appendingPathComponent(srcURL.lastPathComponent)
+            if srcURL.standardizedFileURL == destURL.standardizedFileURL {
+                continue
+            }
+            do {
+                try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: destURL.path) { continue }
+                try FileManager.default.moveItem(at: srcURL, to: destURL)
+                if let newBookmark = try? Self.makeBookmark(for: destURL) {
+                    record.bookmarkData = newBookmark
+                    movedCount += 1
+                }
+            } catch {
+                continue
+            }
+        }
+        if movedCount > 0 {
+            try? modelContext.save()
+        }
+        return movedCount
+    }
+
     public func removeTrack(id: String) throws {
         guard let record = trackRecordsById[id] else { return }
         let base = makeBaseSingleTrack(from: record)
