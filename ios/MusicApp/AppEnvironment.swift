@@ -236,8 +236,16 @@ final class AppEnvironment {
         let cacheManager = StreamCacheManager(directory: streamCacheDir, maxBytes: initialCacheBytes)
 
         let providerLookup: @MainActor (String) -> (any MusicSourceProvider)? = { sourceId in
-            plugManager.playbackProvider(forSourceId: sourceId)
-                ?? remoteManager.provider(forSourceId: sourceId)
+            if let plugin = plugManager.playbackProvider(forSourceId: sourceId) {
+                return plugin
+            }
+            if let remote = remoteManager.provider(forSourceId: sourceId) {
+                return remote
+            }
+            if let officialPlatform = OfficialCatalogProvider.platform(forOfficialSourceId: sourceId) {
+                return OfficialCatalogProvider(platform: officialPlatform)
+            }
+            return nil
         }
 
         let netMonitor = NetworkMonitor()
@@ -263,6 +271,10 @@ final class AppEnvironment {
             },
             canDownloadNow: {
                 dsBox.value.allowsDownload(isCellular: netMonitor.isCellular)
+            },
+            cachedMediaLookup: { track, quality in
+                guard track.sourceKind != .local else { return nil }
+                return cacheManager.completeCachedSource(for: track, quality: quality)
             }
         )
 
@@ -429,11 +441,13 @@ final class AppEnvironment {
             self.lyricCacheStore.save(payload: hit.payload, for: track)
             return hit.document
         }
-        self.playerService.crossSourceTrackLookup = { [weak self] track in
+        let crossSourceLookup: @Sendable (Track) async -> Track? = { [weak self] track in
             guard let self else { return nil }
-            let providers = self.pluginManager.enabledCatalogProviders()
+            let providers = await MainActor.run { self.pluginManager.enabledCatalogProviders() }
             return await LyricMatcher.findBestCrossSourceTrack(for: track, providers: providers)
         }
+        self.playerService.crossSourceTrackLookup = crossSourceLookup
+        self.downloadManager.crossSourceTrackLookup = crossSourceLookup
         self.pomodoroManager.onShouldPauseMusic = { [weak self] in
             if self?.playerService.status == .playing {
                 self?.playerService.pause()

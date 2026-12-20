@@ -553,11 +553,18 @@ struct NowPlayingView: View {
                             .foregroundStyle(AppTheme.accentRose)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if let track, case .failed(let dlError) = env.downloadManager.taskStatus(for: track) {
-                        Text("下载失败：\(dlError)")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    if let track, let dlStatus = env.downloadManager.taskStatus(for: track) {
+                        if case .failed(let dlError) = dlStatus {
+                            Text("下载失败：\(dlError)")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else if case .paused = dlStatus, env.downloadManager.isBlockedByNetworkPolicy {
+                            Text("已暂停下载：当前为蜂窝网络且开启了「仅 Wi-Fi 下载」")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
                 .padding(.horizontal, isCompact ? 4 : 26)
@@ -1055,18 +1062,56 @@ struct NowPlayingView: View {
                 .background(AppTheme.surfacePill, in: Circle())
         } else if let status = env.downloadManager.taskStatus(for: track) {
             switch status {
-            case .queued, .downloading:
+            case .queued:
                 Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     env.downloadManager.pause(trackKey: key)
                 } label: {
                     ProgressView()
+                        .scaleEffect(0.78)
                         .tint(AppTheme.accentSecondary)
                         .frame(width: 36, height: 36)
                         .background(AppTheme.surfacePill, in: Circle())
+                        .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("排队下载中，点击暂停")
+            case .downloading(let progress):
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    env.downloadManager.pause(trackKey: key)
+                } label: {
+                    ZStack {
+                        if progress > 0.01 {
+                            Circle()
+                                .stroke(AppTheme.borderHairline, lineWidth: 2.2)
+                                .frame(width: 24, height: 24)
+                            Circle()
+                                .trim(from: 0, to: CGFloat(min(1.0, max(0.0, progress))))
+                                .stroke(
+                                    AppTheme.accentSecondary,
+                                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                                )
+                                .rotationEffect(.degrees(-90))
+                                .frame(width: 24, height: 24)
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 7.5, weight: .bold))
+                                .foregroundStyle(AppTheme.accentSecondary)
+                        } else {
+                            ProgressView()
+                                .scaleEffect(0.78)
+                                .tint(AppTheme.accentSecondary)
+                        }
+                    }
+                    .frame(width: 36, height: 36)
+                    .background(AppTheme.surfacePill, in: Circle())
+                    .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("正在下载 \(Int((progress * 100).rounded()))%，点击暂停")
             case .paused, .failed:
                 Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     env.downloadManager.resume(trackKey: key)
                 } label: {
                     Image(systemName: "arrow.clockwise")
@@ -1074,8 +1119,10 @@ struct NowPlayingView: View {
                         .foregroundStyle(.orange)
                         .frame(width: 36, height: 36)
                         .background(AppTheme.surfacePill, in: Circle())
+                        .overlay(Circle().strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("重试下载")
             case .completed:
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 17, weight: .semibold))
@@ -1085,6 +1132,7 @@ struct NowPlayingView: View {
             }
         } else {
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 env.downloadManager.enqueue(
                     track: track,
                     preferredQuality: env.playerService.preferredQuality

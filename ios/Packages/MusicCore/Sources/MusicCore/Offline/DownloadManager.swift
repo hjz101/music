@@ -69,6 +69,9 @@ public protocol FileDownloadTransport: Sendable {
 }
 
 public final class URLSessionFileDownloadTransport: FileDownloadTransport, @unchecked Sendable {
+    private static let defaultUserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
     public init() {}
 
     public func download(
@@ -86,57 +89,31 @@ public final class URLSessionFileDownloadTransport: FileDownloadTransport, @unch
 
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
-        req.timeoutInterval = 60
+        req.timeoutInterval = 90
+        var hasUserAgent = false
         for (k, v) in headers {
+            if k.caseInsensitiveCompare("User-Agent") == .orderedSame {
+                hasUserAgent = true
+            }
             req.setValue(v, forHTTPHeaderField: k)
         }
-
-        let (asyncBytes, response) = try await URLSession.shared.bytes(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw DownloadError.ioFailed("非 HTTP 响应")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw DownloadError.httpStatus(http.statusCode)
+        if !hasUserAgent {
+            req.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
         }
 
-        let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased()
-        if Self.isHLSContentType(contentType) {
-            throw DownloadError.hlsNotSupported
-        }
+        let delegate = SingleFileDownloadDelegate(onProgress: onProgress)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 600
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let downloadTask = session.downloadTask(with: req)
 
-        let expected = http.expectedContentLength > 0 ? http.expectedContentLength : nil
-        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("music-dl-\(UUID().uuidString).part")
-        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: tempURL)
-
-        do {
-            var written: Int64 = 0
-            var buffer = Data()
-            buffer.reserveCapacity(65_536)
-
-            for try await byte in asyncBytes {
-                try Task.checkCancellation()
-                buffer.append(byte)
-                if buffer.count >= 32_768 {
-                    try handle.write(contentsOf: buffer)
-                    written += Int64(buffer.count)
-                    buffer.removeAll(keepingCapacity: true)
-                    if let expected, expected > 0 {
-                        onProgress(min(1.0, Double(written) / Double(expected)))
-                    }
-                }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                delegate.start(continuation: continuation, session: session, task: downloadTask)
             }
-            if !buffer.isEmpty {
-                try handle.write(contentsOf: buffer)
-                written += Int64(buffer.count)
-            }
-            try handle.close()
-            onProgress(1.0)
-            return FileDownloadResult(tempFileURL: tempURL, contentType: contentType, expectedLength: expected ?? written)
-        } catch {
-            try? handle.close()
-            try? FileManager.default.removeItem(at: tempURL)
-            throw error
+        } onCancel: {
+            downloadTask.cancel()
         }
     }
 
@@ -147,6 +124,109 @@ public final class URLSessionFileDownloadTransport: FileDownloadTransport, @unch
     static func isHLSContentType(_ contentType: String?) -> Bool {
         guard let ct = contentType?.lowercased() else { return false }
         return ct.contains("mpegurl") || ct.contains("x-mpegurl")
+    }
+}
+
+private final class SingleFileDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let onProgress: @Sendable (Double) -> Void
+    private var continuation: CheckedContinuation<FileDownloadResult, any Error>?
+    private var session: URLSession?
+    private var lastReportedProgress: Double = -1
+
+    init(onProgress: @escaping @Sendable (Double) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func start(
+        continuation: CheckedContinuation<FileDownloadResult, any Error>,
+        session: URLSession,
+        task: URLSessionDownloadTask
+    ) {
+        lock.withLock {
+            self.continuation = continuation
+            self.session = session
+        }
+        task.resume()
+    }
+
+    private func finish(_ result: Result<FileDownloadResult, any Error>) {
+        let (cont, sess): (CheckedContinuation<FileDownloadResult, any Error>?, URLSession?) = lock.withLock {
+            let c = continuation
+            let s = session
+            continuation = nil
+            session = nil
+            return (c, s)
+        }
+        sess?.finishTasksAndInvalidate()
+        guard let cont else { return }
+        switch result {
+        case .success(let value):
+            cont.resume(returning: value)
+        case .failure(let error):
+            cont.resume(throwing: error)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        let ratio = min(0.99, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+        let shouldReport: Bool = lock.withLock {
+            guard ratio - lastReportedProgress >= 0.02 || lastReportedProgress < 0 else { return false }
+            lastReportedProgress = ratio
+            return true
+        }
+        if shouldReport {
+            onProgress(ratio)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        guard let http = downloadTask.response as? HTTPURLResponse else {
+            finish(.failure(DownloadError.ioFailed("非 HTTP 响应")))
+            return
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            finish(.failure(DownloadError.httpStatus(http.statusCode)))
+            return
+        }
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased()
+        if URLSessionFileDownloadTransport.isHLSContentType(contentType) {
+            finish(.failure(DownloadError.hlsNotSupported))
+            return
+        }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("music-dl-\(UUID().uuidString).part")
+        do {
+            try FileManager.default.moveItem(at: location, to: tempURL)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: tempURL.path)
+            let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            let expected = http.expectedContentLength > 0 ? http.expectedContentLength : fileSize
+            onProgress(1.0)
+            finish(.success(FileDownloadResult(
+                tempFileURL: tempURL,
+                contentType: contentType,
+                expectedLength: expected
+            )))
+        } catch {
+            finish(.failure(DownloadError.ioFailed(error.localizedDescription)))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        if let error {
+            finish(.failure(error))
+        }
     }
 }
 
@@ -164,6 +244,8 @@ public final class DownloadManager {
     private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
     private let resolversProvider: @MainActor () -> [any MediaURLResolver]
     private let canDownloadNow: (@MainActor () -> Bool)?
+    private let cachedMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)?
+    public var crossSourceTrackLookup: (@Sendable (Track) async -> Track?)?
 
     public var isBlockedByNetworkPolicy: Bool {
         !(canDownloadNow?() ?? true)
@@ -187,7 +269,8 @@ public final class DownloadManager {
         playbackResolver: PlaybackResolver = PlaybackResolver(),
         originProviderLookup: @escaping @MainActor (String) -> (any MusicSourceProvider)?,
         resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
-        canDownloadNow: (@MainActor () -> Bool)? = nil
+        canDownloadNow: (@MainActor () -> Bool)? = nil,
+        cachedMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)? = nil
     ) {
         self.modelContext = modelContext
         self.downloadsDirectory = downloadsDirectory
@@ -197,6 +280,7 @@ public final class DownloadManager {
         self.originProviderLookup = originProviderLookup
         self.resolversProvider = resolversProvider
         self.canDownloadNow = canDownloadNow
+        self.cachedMediaLookup = cachedMediaLookup
         try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
         reloadRecords()
     }
@@ -238,6 +322,7 @@ public final class DownloadManager {
     public func enqueue(track: Track, preferredQuality: AudioQuality) {
         let key = Self.trackKey(track)
         if isDownloaded(track) { return }
+        userPausedKeys.remove(key)
         if let idx = activeTasks.firstIndex(where: { $0.id == key }) {
             switch activeTasks[idx].status {
             case .queued, .downloading:
@@ -327,7 +412,21 @@ public final class DownloadManager {
     }
 
     private func pumpQueue() {
-        if let canDownloadNow, !canDownloadNow() {
+        let networkAllowed = canDownloadNow?() ?? true
+        if !networkAllowed {
+            // Still promote already-cached local files immediately (uses zero network data).
+            while runningSwiftTasks.count < maxConcurrentDownloads,
+                  let cachedIdx = activeTasks.firstIndex(where: { item in
+                      guard item.status == .queued,
+                            let cached = cachedMediaLookup?(item.track, item.preferredQuality),
+                            cached.isLocalFile,
+                            FileManager.default.fileExists(atPath: cached.url.path) else { return false }
+                      return true
+                  }) {
+                let item = activeTasks[cachedIdx]
+                activeTasks[cachedIdx].status = .downloading(0.5)
+                startDownload(item: item, preferCachedOfflineOnly: true)
+            }
             for idx in activeTasks.indices where activeTasks[idx].status == .queued {
                 activeTasks[idx].status = .paused
             }
@@ -337,17 +436,20 @@ public final class DownloadManager {
               let nextIdx = activeTasks.firstIndex(where: { $0.status == .queued }) {
             let item = activeTasks[nextIdx]
             activeTasks[nextIdx].status = .downloading(0)
-            startDownload(item: item)
+            startDownload(item: item, preferCachedOfflineOnly: false)
         }
     }
 
-    private func startDownload(item: DownloadTaskItem) {
+    private func startDownload(item: DownloadTaskItem, preferCachedOfflineOnly: Bool) {
         let key = item.id
         let attemptToken = UUID()
         runningTaskTokens[key] = attemptToken
 
         let resolvers = resolversProvider()
         let origin = originProviderLookup(item.track.sourceId)
+        let providerLookup = originProviderLookup
+        let failoverLookup = crossSourceTrackLookup
+        let cachedCandidate = cachedMediaLookup?(item.track, item.preferredQuality)
         let resolverEngine = playbackResolver
         let transportRef = transport
         let destDir = downloadsDirectory
@@ -370,13 +472,78 @@ public final class DownloadManager {
                 }
             }
             do {
-                let resolved = try await resolverEngine.resolve(
-                    track: item.track,
-                    preferredQuality: item.preferredQuality,
-                    resolvers: resolvers,
-                    originProvider: origin
-                )
+                // Fast path: promote an already-complete StreamCache file when it satisfies requested quality
+                // (or when offline/cellular policy blocks network fetches).
+                if let cached = cachedCandidate,
+                   cached.isLocalFile,
+                   FileManager.default.fileExists(atPath: cached.url.path),
+                   (preferCachedOfflineOnly || cached.quality >= item.preferredQuality) {
+                    try await self?.persistLocalAudioCopy(
+                        sourceURL: cached.url,
+                        quality: cached.quality,
+                        item: item,
+                        key: key,
+                        attemptToken: attemptToken,
+                        destDir: destDir,
+                        onProgress: progressCallback
+                    )
+                    return
+                }
+
+                let resolved: ResolvedMediaSource
+                do {
+                    resolved = try await resolverEngine.resolve(
+                        track: item.track,
+                        preferredQuality: item.preferredQuality,
+                        resolvers: resolvers,
+                        originProvider: origin
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let primaryError {
+                    if item.track.sourceKind != .local,
+                       let failoverLookup,
+                       let alternate = await failoverLookup(item.track),
+                       !Task.isCancelled {
+                        let altOrigin = await MainActor.run { providerLookup(alternate.sourceId) }
+                        resolved = try await resolverEngine.resolve(
+                            track: alternate,
+                            preferredQuality: item.preferredQuality,
+                            resolvers: resolvers,
+                            originProvider: altOrigin
+                        )
+                    } else if let cached = cachedCandidate,
+                              cached.isLocalFile,
+                              FileManager.default.fileExists(atPath: cached.url.path) {
+                        // Network resolution failed, but we have a complete lower-quality cached copy on disk.
+                        try await self?.persistLocalAudioCopy(
+                            sourceURL: cached.url,
+                            quality: cached.quality,
+                            item: item,
+                            key: key,
+                            attemptToken: attemptToken,
+                            destDir: destDir,
+                            onProgress: progressCallback
+                        )
+                        return
+                    } else {
+                        throw primaryError
+                    }
+                }
                 try Task.checkCancellation()
+
+                if resolved.isLocalFile, FileManager.default.fileExists(atPath: resolved.url.path) {
+                    try await self?.persistLocalAudioCopy(
+                        sourceURL: resolved.url,
+                        quality: resolved.quality,
+                        item: item,
+                        key: key,
+                        attemptToken: attemptToken,
+                        destDir: destDir,
+                        onProgress: progressCallback
+                    )
+                    return
+                }
 
                 if URLSessionFileDownloadTransport.isHLSURL(resolved.url) {
                     throw DownloadError.hlsNotSupported
@@ -404,6 +571,9 @@ public final class DownloadManager {
                 let tempSize = (tempAttrs?[.size] as? NSNumber)?.int64Value ?? 0
                 guard tempSize > 0 else {
                     throw DownloadError.invalidAudioContent("空文件")
+                }
+                if Self.isLikelyNonAudioFile(at: downloadResult.tempFileURL) {
+                    throw DownloadError.invalidAudioContent("返回了错误页面或文本")
                 }
 
                 try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
@@ -468,6 +638,81 @@ public final class DownloadManager {
             }
         }
         runningSwiftTasks[key] = task
+    }
+
+    private nonisolated func persistLocalAudioCopy(
+        sourceURL: URL,
+        quality: AudioQuality,
+        item: DownloadTaskItem,
+        key: String,
+        attemptToken: UUID,
+        destDir: URL,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        try Task.checkCancellation()
+        let attrs = try? FileManager.default.attributesOfItem(atPath: sourceURL.path)
+        let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        guard fileSize > 0 else {
+            throw DownloadError.invalidAudioContent("空缓存文件")
+        }
+        if Self.isLikelyNonAudioFile(at: sourceURL) {
+            throw DownloadError.invalidAudioContent("缓存内容无效")
+        }
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let ext = Self.inferExtension(url: sourceURL, contentType: nil, quality: quality)
+        let hashName = Self.sha256Hex(key) + ".\(ext)"
+        let finalURL = destDir.appendingPathComponent(hashName)
+        if FileManager.default.fileExists(atPath: finalURL.path) {
+            try FileManager.default.removeItem(at: finalURL)
+        }
+        try FileManager.default.copyItem(at: sourceURL, to: finalURL)
+        let trackJSON = try JSONEncoder().encode(item.track.sanitizedForPersistence())
+        onProgress(1.0)
+
+        await MainActor.run { [weak self] in
+            guard let self, self.runningTaskTokens[key] == attemptToken else {
+                try? FileManager.default.removeItem(at: finalURL)
+                return
+            }
+            self.runningSwiftTasks.removeValue(forKey: key)
+            self.runningTaskTokens.removeValue(forKey: key)
+            if let existing = self.downloadedByKey[key] {
+                self.modelContext.delete(existing)
+            }
+            let record = DownloadedTrackRecord(
+                trackKey: key,
+                trackJSON: trackJSON,
+                fileName: hashName,
+                quality: quality,
+                byteSize: fileSize
+            )
+            self.modelContext.insert(record)
+            do {
+                try self.modelContext.save()
+                self.activeTasks.removeAll { $0.id == key }
+                self.reloadRecords()
+            } catch {
+                self.modelContext.delete(record)
+                try? FileManager.default.removeItem(at: finalURL)
+                if let idx = self.activeTasks.firstIndex(where: { $0.id == key }) {
+                    self.activeTasks[idx].status = .failed(LogRedactor.redact(error.localizedDescription))
+                }
+            }
+            self.pumpQueue()
+        }
+    }
+
+    internal nonisolated static func isLikelyNonAudioFile(at fileURL: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 256), !head.isEmpty else { return false }
+        guard let text = String(data: head, encoding: .utf8) else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.hasPrefix("<!doctype html")
+            || trimmed.hasPrefix("<html")
+            || trimmed.hasPrefix("<?xml")
+            || trimmed.hasPrefix("#extm3u")
+            || (trimmed.hasPrefix("{") && (trimmed.contains("\"code\"") || trimmed.contains("\"error\"") || trimmed.contains("\"msg\"")))
     }
 
     internal nonisolated static func isNonAudioErrorContentType(_ contentType: String?) -> Bool {

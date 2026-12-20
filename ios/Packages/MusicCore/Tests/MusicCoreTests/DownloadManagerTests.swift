@@ -314,4 +314,95 @@ struct DownloadManagerTests {
             Issue.record("Expected failed status for JSON error payload")
         }
     }
+
+    @Test @MainActor func promotesCompleteStreamCacheEvenWhenNetworkBlocked() async throws {
+        let container = try makeDownloadContainer()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dls-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cachedFile = FileManager.default.temporaryDirectory.appendingPathComponent("stream-cache-\(UUID().uuidString).flac")
+        try Data("fLaC_REAL_AUDIO_BYTES".utf8).write(to: cachedFile)
+        defer { try? FileManager.default.removeItem(at: cachedFile) }
+
+        let transportCounter = CounterBox()
+        let transport = StubDownloadTransport { _, headers, _ in
+            transportCounter.enter(headers: headers)
+            defer { transportCounter.exit() }
+            throw DownloadError.httpStatus(500)
+        }
+
+        let manager = DownloadManager(
+            modelContext: container.mainContext,
+            downloadsDirectory: dir,
+            transport: transport,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [] },
+            canDownloadNow: { false },
+            cachedMediaLookup: { _, _ in
+                ResolvedMediaSource(
+                    url: cachedFile,
+                    quality: .flac,
+                    contentLength: 21,
+                    isLocalFile: true,
+                    resolverId: "stream_cache"
+                )
+            }
+        )
+
+        let track = Track(id: "cached-1", sourceId: "official::kg", sourceKind: .plugin, platformCode: .kg, title: "小熊", artist: "金志文")
+        manager.enqueue(track: track, preferredQuality: .flac)
+        let deadline = Date().addingTimeInterval(2.0)
+        while !manager.isDownloaded(track) && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        #expect(manager.isDownloaded(track) == true)
+        #expect(transportCounter.totalCalls == 0)
+        let saved = manager.localMediaSource(for: track)
+        #expect(saved?.url.pathExtension == "flac")
+        #expect(try String(contentsOf: saved!.url, encoding: .utf8) == "fLaC_REAL_AUDIO_BYTES")
+    }
+
+    @Test @MainActor func fallsBackToCrossSourceLookupWhenPrimaryResolutionFails() async throws {
+        let container = try makeDownloadContainer()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dls-failover-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let resolveCounter = CounterBox()
+        let txResolver = CountingResolver(counter: resolveCounter) { track, _ in
+            ResolvedMediaSource(
+                url: URL(string: "https://cdn.test/\(track.id).mp3")!,
+                quality: .q320k,
+                resolverId: "lx"
+            )
+        }
+        let transport = StubDownloadTransport { _, _, onProgress in
+            onProgress(1.0)
+            return FileDownloadResult(tempFileURL: try makeTempAudioFile("ID3_MP3_BYTES"), contentType: "audio/mpeg", expectedLength: 13)
+        }
+
+        let manager = DownloadManager(
+            modelContext: container.mainContext,
+            downloadsDirectory: dir,
+            transport: transport,
+            playbackResolver: PlaybackResolver(),
+            originProviderLookup: { _ in nil },
+            resolversProvider: { [txResolver] }
+        )
+        manager.crossSourceTrackLookup = { _ in
+            Track(id: "alt-tx-1", sourceId: "official::tx", sourceKind: .plugin, platformCode: .tx, title: "晴天", artist: "周杰伦")
+        }
+
+        // Primary track is on .kg which txResolver doesn't support -> must fail over to .tx alternate.
+        let primaryTrack = Track(id: "kg-1", sourceId: "official::kg", sourceKind: .plugin, platformCode: .kg, title: "晴天", artist: "周杰伦")
+        manager.enqueue(track: primaryTrack, preferredQuality: .q320k)
+        let deadline = Date().addingTimeInterval(2.0)
+        while !manager.isDownloaded(primaryTrack) && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        #expect(manager.isDownloaded(primaryTrack) == true)
+        #expect(resolveCounter.totalCalls == 1)
+    }
 }
