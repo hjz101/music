@@ -6,8 +6,22 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
+    private enum NowPlayingPage: Int, CaseIterable, Hashable {
+        case recommend = 0
+        case song = 1
+        case lyrics = 2
+
+        var title: String {
+            switch self {
+            case .recommend: return "推荐"
+            case .song: return "歌曲"
+            case .lyrics: return "歌词"
+            }
+        }
+    }
+
     @AppStorage("com.hjz101.music.playerVisualStyle") private var visualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
-    @State private var showLyrics = false
+    @State private var activePage: NowPlayingPage = .song
     @State private var showQueue = false
     @State private var showAppearanceSheet = false
     @State private var showMoreTools = false
@@ -20,7 +34,6 @@ struct NowPlayingView: View {
     @State private var lyricOffsetSeconds: Double = 0
     @State private var isScrubbing = false
     @State private var dismissDragY: CGFloat = 0
-    @State private var stageSwipeOffsetX: CGFloat = 0
     @State private var showHeartBurst = false
     @State private var isHeartBurstFavorited = true
     @State private var heartBurstTask: Task<Void, Never>?
@@ -59,8 +72,8 @@ struct NowPlayingView: View {
                 animateFluid: player.status == .playing && env.isSceneActive
             )
 
-            VStack(spacing: isCompactHeight ? 8 : 16) {
-                // Top bar: Left dismiss | Center Source · Quality pill | Right unified 3-in-1 glass capsule
+            VStack(spacing: isCompactHeight ? 8 : 12) {
+                // Top bar: Left dismiss | True-centered 推荐 | 歌曲 | 歌词 switcher | Right unified 3-in-1 glass capsule
                 HStack(spacing: 10) {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.down")
@@ -73,20 +86,19 @@ struct NowPlayingView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("收起播放页")
 
-                    Spacer(minLength: 4)
-
-                    topSourceQualityPill(player: player, track: track)
-
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 8)
 
                     topUnifiedActionCapsule(player: player)
                 }
-                .padding(.horizontal, 20)
+                .overlay(alignment: .center) {
+                    topPageSegmentSwitcher
+                }
+                .padding(.horizontal, 16)
                 .padding(.top, isCompactHeight ? 4 : 10)
 
                 if isCompactHeight {
                     HStack(alignment: .center, spacing: 20) {
-                        centerStage(player: player, track: track, isCompact: true)
+                        centerPager(player: player, track: track, isCompact: true)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         controlsCluster(player: player, track: track, isCompact: true)
                             .frame(maxWidth: .infinity)
@@ -94,30 +106,30 @@ struct NowPlayingView: View {
                     .padding(.horizontal, 18)
                     .padding(.bottom, 8)
                 } else {
-                    centerStage(player: player, track: track, isCompact: false)
+                    centerPager(player: player, track: track, isCompact: false)
                     controlsCluster(player: player, track: track, isCompact: false)
                 }
             }
             .offset(y: max(0, dismissDragY))
         }
-        .gesture(
-            DragGesture(minimumDistance: 16)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 22)
                 .onChanged { value in
-                    guard !showLyrics, !isScrubbing, !isFastForwarding2x,
+                    guard activePage == .song, !isScrubbing, !isFastForwarding2x,
                           value.translation.height > 0,
-                          abs(value.translation.height) > abs(value.translation.width) else { return }
+                          abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
                     dismissDragY = value.translation.height * 0.65
                 }
                 .onEnded { value in
-                    let isValidVerticalDismiss = !showLyrics
+                    let isValidVerticalDismiss = activePage == .song
                         && !isScrubbing
                         && !isFastForwarding2x
                         && value.translation.height > 0
-                        && abs(value.translation.height) > abs(value.translation.width)
+                        && abs(value.translation.height) > abs(value.translation.width) * 1.5
                         && dismissDragY > 0
                     if isValidVerticalDismiss && (dismissDragY > 90 || value.predictedEndTranslation.height > 180) {
                         dismiss()
-                    } else {
+                    } else if dismissDragY > 0 {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
                             dismissDragY = 0
                         }
@@ -142,9 +154,12 @@ struct NowPlayingView: View {
                 endTemporaryFastForward()
             }
         }
-        .onChange(of: showLyrics) { _, showing in
-            if showing {
+        .onChange(of: activePage) { _, newPage in
+            if newPage != .song {
                 endTemporaryFastForward()
+                if dismissDragY > 0 {
+                    dismissDragY = 0
+                }
             }
         }
         .onAppear {
@@ -231,9 +246,67 @@ struct NowPlayingView: View {
         }
     }
 
+    // MARK: - Top Page Segment Switcher (推荐 | 歌曲 | 歌词)
+
+    private var topPageSegmentSwitcher: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(NowPlayingPage.allCases.enumerated()), id: \.element) { idx, page in
+                let isSelected = activePage == page
+                Button {
+                    guard activePage != page else { return }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        activePage = page
+                    }
+                } label: {
+                    VStack(spacing: 4) {
+                        Text(page.title)
+                            .font(.system(size: isSelected ? 14.5 : 13.5, weight: isSelected ? .bold : .medium))
+                            .foregroundStyle(isSelected ? AppTheme.textPrimary : AppTheme.textTertiary)
+                        Capsule()
+                            .fill(isSelected ? dynamicAccentPrimary : Color.clear)
+                            .frame(width: 14, height: 2.5)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换到\(page.title)页")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+                if idx < NowPlayingPage.allCases.count - 1 {
+                    Rectangle()
+                        .fill(AppTheme.borderHairline)
+                        .frame(width: 0.8, height: 11)
+                        .offset(y: -3)
+                }
+            }
+        }
+    }
+
+    // MARK: - 3-Page Pager (Left: 推荐 / Center: 歌曲 / Right: 歌词)
+
     @ViewBuilder
-    private func centerStage(player: AudioPlayerService, track: Track?, isCompact: Bool) -> some View {
-        if showLyrics {
+    private func centerPager(player: AudioPlayerService, track: Track?, isCompact: Bool) -> some View {
+        TabView(selection: $activePage) {
+            NowPlayingRecommendPage(
+                track: track,
+                player: player,
+                isActivePage: activePage == .recommend,
+                accentPrimary: dynamicAccentPrimary,
+                onSelectEntity: { query in
+                    selectedEntityQuery = query
+                },
+                onOpenInspector: {
+                    showInspector = true
+                }
+            )
+            .tag(NowPlayingPage.recommend)
+
+            songCenterStage(player: player, track: track, isCompact: isCompact)
+                .tag(NowPlayingPage.song)
+
             LyricsView(
                 track: track,
                 document: player.lyrics,
@@ -241,8 +314,8 @@ struct NowPlayingView: View {
                 lyricOffsetSeconds: $lyricOffsetSeconds,
                 hasCustomLyric: track.map { env.lyricOverrideStore.hasCustomLyric(for: $0) } ?? false,
                 onTapBackground: {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        showLyrics = false
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        activePage = .song
                     }
                 },
                 onImportLRC: track == nil ? nil : {
@@ -279,238 +352,216 @@ struct NowPlayingView: View {
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .transition(.opacity)
-        } else {
-            VStack(spacing: isCompact ? 10 : 16) {
-                if !isCompact { Spacer(minLength: 4) }
-                let artSize: CGFloat = isCompact ? 172 : 300
-
-                ZStack {
-                    PlayerVisualStageView(
-                        style: visualStyle,
-                        track: track,
-                        player: player,
-                        isPlaying: player.status == .playing,
-                        isSceneActive: env.isSceneActive,
-                        playbackRate: player.effectivePlaybackRate,
-                        size: artSize,
-                        accentPrimary: dynamicAccentPrimary,
-                        accentSecondary: dynamicAccentSecondary,
-                        qualityBadge: polaroidQualityBadge(player: player, track: track)
-                    )
-                    .offset(x: stageSwipeOffsetX)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        guard let track else { return }
-                        let willFavorite = !env.libraryStore.isFavorite(track)
-                        env.toggleFavorite(track)
-                        isHeartBurstFavorited = willFavorite
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        heartBurstTask?.cancel()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
-                            showHeartBurst = true
-                        }
-                        heartBurstTask = Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 650_000_000)
-                            guard !Task.isCancelled else { return }
-                            withAnimation(.easeOut(duration: 0.25)) {
-                                showHeartBurst = false
-                            }
-                        }
-                    }
-                    .onTapGesture(count: 1) {
-                        guard !isFastForwarding2x else { return }
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            showLyrics = true
-                        }
-                    }
-                    .gesture(
-                        // Sequence LongPress -> DragGesture(0) so 2.0x stays active for the full hold and ends on actual finger lift.
-                        LongPressGesture(minimumDuration: 0.35, maximumDistance: 18)
-                            .sequenced(before: DragGesture(minimumDistance: 0))
-                            .onChanged { value in
-                                if case .second(true, _) = value {
-                                    beginTemporaryFastForward()
-                                }
-                            }
-                            .onEnded { _ in
-                                endTemporaryFastForward()
-                            }
-                    )
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 18)
-                            .onChanged { value in
-                                guard !isFastForwarding2x, !isScrubbing else { return }
-                                let dx = value.translation.width
-                                let dy = value.translation.height
-                                if abs(dx) > abs(dy) * 1.25 {
-                                    stageSwipeOffsetX = max(-90, min(90, dx * 0.38))
-                                } else if dy > 0 && abs(dy) > abs(dx) * 1.25 && stageSwipeOffsetX == 0 {
-                                    dismissDragY = dy * 0.65
-                                }
-                            }
-                            .onEnded { value in
-                                let dx = value.translation.width
-                                let dy = value.translation.height
-                                if !isFastForwarding2x, abs(dx) > abs(dy) * 1.25, abs(dx) > 58 {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    if dx < 0 {
-                                        player.next()
-                                    } else {
-                                        player.previous()
-                                    }
-                                } else if !isFastForwarding2x, dy > 0, abs(dy) > abs(dx) * 1.25,
-                                          dismissDragY > 0,
-                                          (dismissDragY > 90 || value.predictedEndTranslation.height > 180) {
-                                    dismiss()
-                                }
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
-                                    stageSwipeOffsetX = 0
-                                    dismissDragY = 0
-                                }
-                            }
-                    )
-
-                    if showHeartBurst {
-                        Image(systemName: isHeartBurstFavorited ? "heart.fill" : "heart.slash.fill")
-                            .font(.system(size: 56, weight: .bold))
-                            .foregroundStyle(isHeartBurstFavorited ? AppTheme.accentRose : AppTheme.textSecondary)
-                            .shadow(color: Color.black.opacity(0.28), radius: 14, y: 4)
-                            .transition(.scale(scale: 0.4).combined(with: .opacity))
-                            .allowsHitTesting(false)
-                    }
-
-                    if isFastForwarding2x {
-                        Label("2.0x 快进中", systemImage: "forward.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(dynamicAccentPrimary.opacity(0.92), in: Capsule())
-                            .shadow(color: dynamicAccentPrimary.opacity(0.4), radius: 10, y: 4)
-                            .offset(y: -artSize * 0.42)
-                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                            .allowsHitTesting(false)
-                    }
-                }
-                .transition(.opacity)
-
-                if env.spectrumVisualizerEnabled {
-                    AudioSpectrumView(
-                        player: player,
-                        isActive: player.status == .playing && env.isSceneActive && !showLyrics,
-                        barCount: 24,
-                        height: isCompact ? 22 : 38,
-                        luminous: false,
-                        accentColors: [
-                            dynamicAccentPrimary.opacity(0.92),
-                            dynamicAccentSecondary.opacity(0.86)
-                        ]
-                    )
-                    .frame(maxWidth: artSize)
-                    .padding(.horizontal, 8)
-                }
-
-                if !isCompact { Spacer(minLength: 4) }
-            }
+            .tag(NowPlayingPage.lyrics)
         }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func songCenterStage(player: AudioPlayerService, track: Track?, isCompact: Bool) -> some View {
+        VStack(spacing: isCompact ? 8 : 14) {
+            if !isCompact {
+                topSourceQualityPill(player: player, track: track)
+                    .padding(.top, 2)
+                Spacer(minLength: 2)
+            }
+            let artSize: CGFloat = isCompact ? 172 : 292
+
+            ZStack {
+                PlayerVisualStageView(
+                    style: visualStyle,
+                    track: track,
+                    player: player,
+                    isPlaying: player.status == .playing,
+                    isSceneActive: env.isSceneActive && activePage == .song,
+                    playbackRate: player.effectivePlaybackRate,
+                    size: artSize,
+                    accentPrimary: dynamicAccentPrimary,
+                    accentSecondary: dynamicAccentSecondary,
+                    qualityBadge: polaroidQualityBadge(player: player, track: track)
+                )
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    guard let track else { return }
+                    let willFavorite = !env.libraryStore.isFavorite(track)
+                    env.toggleFavorite(track)
+                    isHeartBurstFavorited = willFavorite
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    heartBurstTask?.cancel()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
+                        showHeartBurst = true
+                    }
+                    heartBurstTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 650_000_000)
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            showHeartBurst = false
+                        }
+                    }
+                }
+                .onTapGesture(count: 1) {
+                    guard !isFastForwarding2x else { return }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        activePage = .lyrics
+                    }
+                }
+                .gesture(
+                    // Sequence LongPress -> DragGesture(0) so 2.0x stays active for the full hold and ends on actual finger lift.
+                    LongPressGesture(minimumDuration: 0.35, maximumDistance: 18)
+                        .sequenced(before: DragGesture(minimumDistance: 0))
+                        .onChanged { value in
+                            if case .second(true, _) = value {
+                                beginTemporaryFastForward()
+                            }
+                        }
+                        .onEnded { _ in
+                            endTemporaryFastForward()
+                        }
+                )
+
+                if showHeartBurst {
+                    Image(systemName: isHeartBurstFavorited ? "heart.fill" : "heart.slash.fill")
+                        .font(.system(size: 56, weight: .bold))
+                        .foregroundStyle(isHeartBurstFavorited ? AppTheme.accentRose : AppTheme.textSecondary)
+                        .shadow(color: Color.black.opacity(0.28), radius: 14, y: 4)
+                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                }
+
+                if isFastForwarding2x {
+                    Label("2.0x 快进中", systemImage: "forward.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(dynamicAccentPrimary.opacity(0.92), in: Capsule())
+                        .shadow(color: dynamicAccentPrimary.opacity(0.4), radius: 10, y: 4)
+                        .offset(y: -artSize * 0.42)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                        .allowsHitTesting(false)
+                }
+            }
+
+            if env.spectrumVisualizerEnabled {
+                AudioSpectrumView(
+                    player: player,
+                    isActive: player.status == .playing && env.isSceneActive && activePage == .song,
+                    barCount: 24,
+                    height: isCompact ? 22 : 36,
+                    luminous: false,
+                    accentColors: [
+                        dynamicAccentPrimary.opacity(0.92),
+                        dynamicAccentSecondary.opacity(0.86)
+                    ]
+                )
+                .frame(maxWidth: artSize)
+                .padding(.horizontal, 8)
+            }
+
+            if !isCompact { Spacer(minLength: 2) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func controlsCluster(player: AudioPlayerService, track: Track?, isCompact: Bool) -> some View {
-        VStack(spacing: isCompact ? 10 : 18) {
-            VStack(spacing: 6) {
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(track?.title ?? "未播放")
-                            .font(isCompact ? .headline.bold() : .title2.bold())
-                            .foregroundStyle(AppTheme.textPrimary)
-                            .lineLimit(1)
-                        HStack(spacing: 6) {
-                            if let track, EntityDetailAggregator.isMeaningfulName(track.artist) {
-                                Button {
-                                    selectedEntityQuery = MusicEntityQuery(
-                                        kind: .artist,
-                                        name: EntityDetailAggregator.primaryArtistName(from: track.artist),
-                                        artworkURL: track.artworkURL
-                                    )
-                                } label: {
-                                    HStack(spacing: 2) {
-                                        Text(track.artist)
-                                            .lineLimit(1)
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 10, weight: .semibold))
-                                    }
-                                    .font(.subheadline)
-                                    .foregroundStyle(AppTheme.textSecondary)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                Text(track?.artist ?? "选择歌曲开始聆听")
-                                    .font(.subheadline)
-                                    .foregroundStyle(AppTheme.textSecondary)
-                                    .lineLimit(1)
-                            }
+        let isSongPage = activePage == .song || isCompact
 
-                            if let track,
-                               let album = track.album,
-                               EntityDetailAggregator.isMeaningfulName(album) {
-                                Text("·")
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.textTertiary)
-                                Button {
-                                    selectedEntityQuery = MusicEntityQuery(
-                                        kind: .album,
-                                        name: album,
-                                        secondaryArtist: EntityDetailAggregator.primaryArtistName(from: track.artist),
-                                        artworkURL: track.artworkURL
-                                    )
-                                } label: {
-                                    Text("《\(album)》")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(AppTheme.accentPrimary.opacity(0.9))
+        return VStack(spacing: isCompact ? 10 : (isSongPage ? 16 : 12)) {
+            if isSongPage {
+                VStack(spacing: 6) {
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(track?.title ?? "未播放")
+                                .font(isCompact ? .headline.bold() : .title2.bold())
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                if let track, EntityDetailAggregator.isMeaningfulName(track.artist) {
+                                    Button {
+                                        selectedEntityQuery = MusicEntityQuery(
+                                            kind: .artist,
+                                            name: EntityDetailAggregator.primaryArtistName(from: track.artist),
+                                            artworkURL: track.artworkURL
+                                        )
+                                    } label: {
+                                        HStack(spacing: 2) {
+                                            Text(track.artist)
+                                                .lineLimit(1)
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 10, weight: .semibold))
+                                        }
+                                        .font(.subheadline)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    Text(track?.artist ?? "选择歌曲开始聆听")
+                                        .font(.subheadline)
+                                        .foregroundStyle(AppTheme.textSecondary)
                                         .lineLimit(1)
                                 }
-                                .buttonStyle(.plain)
+
+                                if let track,
+                                   let album = track.album,
+                                   EntityDetailAggregator.isMeaningfulName(album) {
+                                    Text("·")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.textTertiary)
+                                    Button {
+                                        selectedEntityQuery = MusicEntityQuery(
+                                            kind: .album,
+                                            name: album,
+                                            secondaryArtist: EntityDetailAggregator.primaryArtistName(from: track.artist),
+                                            artworkURL: track.artworkURL
+                                        )
+                                    } label: {
+                                        Text("《\(album)》")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(AppTheme.accentPrimary.opacity(0.9))
+                                            .lineLimit(1)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
                         }
+
+                        Spacer(minLength: 6)
+
+                        if let track {
+                            if track.sourceKind != .local {
+                                downloadButton(for: track)
+                            }
+                            Button {
+                                env.toggleFavorite(track)
+                            } label: {
+                                let isFav = env.libraryStore.isFavorite(track)
+                                Image(systemName: isFav ? "heart.fill" : "heart")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(isFav ? AppTheme.accentRose : AppTheme.textSecondary)
+                                    .frame(width: 36, height: 36)
+                                    .background(AppTheme.surfacePill, in: Circle())
+                                    .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏")
+                        }
                     }
 
-                    Spacer(minLength: 6)
-
-                    if let track {
-                        if track.sourceKind != .local {
-                            downloadButton(for: track)
-                        }
-                        Button {
-                            env.toggleFavorite(track)
-                        } label: {
-                            let isFav = env.libraryStore.isFavorite(track)
-                            Image(systemName: isFav ? "heart.fill" : "heart")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(isFav ? AppTheme.accentRose : AppTheme.textSecondary)
-                                .frame(width: 36, height: 36)
-                                .background(AppTheme.surfacePill, in: Circle())
-                                .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏")
+                    if case .failed(let message) = player.status {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.accentRose)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let track, case .failed(let dlError) = env.downloadManager.taskStatus(for: track) {
+                        Text("下载失败：\(dlError)")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-
-                if case .failed(let message) = player.status {
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.accentRose)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let track, case .failed(let dlError) = env.downloadManager.taskStatus(for: track) {
-                    Text("下载失败：\(dlError)")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                .padding(.horizontal, isCompact ? 4 : 26)
             }
-            .padding(.horizontal, isCompact ? 4 : 26)
 
             PlaybackProgressControls(
                 player: player,
@@ -584,19 +635,20 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
 
-            if !showLyrics {
+            if activePage == .song {
                 InlineLyricsPeek(player: player, lyricOffsetSeconds: lyricOffsetSeconds)
                     .padding(.horizontal, isCompact ? 4 : 26)
                     .padding(.bottom, isCompact ? 2 : 12)
                     .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            showLyrics = true
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                            activePage = .lyrics
                         }
                     }
             } else {
                 Spacer().frame(height: isCompact ? 2 : 10)
             }
         }
+        .animation(.spring(response: 0.32, dampingFraction: 0.88), value: activePage)
     }
 
     // MARK: - Top Unified Glass Capsules & More Tools Sheet
@@ -698,8 +750,8 @@ struct NowPlayingView: View {
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(AppTheme.textTertiary)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 36)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
             .background(AppTheme.surfacePill, in: Capsule())
             .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
         }
@@ -834,14 +886,14 @@ struct NowPlayingView: View {
                         .opacity(track == nil ? 0.45 : 1.0)
 
                         moreToolTile(
-                            icon: showLyrics ? "opticaldisc" : "quote.bubble",
-                            title: showLyrics ? "切回封面" : "查看歌词",
-                            subtitle: showLyrics ? visualStyle.displayName : "全屏滚动",
-                            isActive: showLyrics
+                            icon: activePage == .lyrics ? "opticaldisc" : "quote.bubble",
+                            title: activePage == .lyrics ? "切回歌曲" : "查看歌词",
+                            subtitle: activePage == .lyrics ? visualStyle.displayName : "全屏滚动",
+                            isActive: activePage == .lyrics
                         ) {
                             showMoreTools = false
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                showLyrics.toggle()
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                activePage = (activePage == .lyrics) ? .song : .lyrics
                             }
                         }
                     }
