@@ -56,6 +56,8 @@ public protocol AudioPlayerBackend: AnyObject {
     func setVolume(_ volume: Float)
     func setLikeCommandState(isEnabled: Bool, isActive: Bool)
     func setRoutePolicy(_ policy: AudioRoutePolicy)
+    func setMixWithOtherApps(_ enabled: Bool)
+    func setCacheWhilePlayingEnabled(_ enabled: Bool)
 }
 
 public extension AudioPlayerBackend {
@@ -77,6 +79,8 @@ public extension AudioPlayerBackend {
     func setVolume(_ volume: Float) {}
     func setLikeCommandState(isEnabled: Bool, isActive: Bool) {}
     func setRoutePolicy(_ policy: AudioRoutePolicy) {}
+    func setMixWithOtherApps(_ enabled: Bool) {}
+    func setCacheWhilePlayingEnabled(_ enabled: Bool) {}
 }
 
 @MainActor
@@ -90,6 +94,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private let player = AVQueuePlayer()
     private weak var activeItem: AVPlayerItem?
     private let streamCacheManager: StreamCacheManager?
+    private var mixWithOtherApps: Bool = false
+    private var cacheWhilePlayingEnabled: Bool = true
     private let equalizerController = EqualizerTapController()
     private var equalizerAttachTask: Task<Void, Never>?
     private weak var equalizerAttachingItem: AVPlayerItem?
@@ -375,6 +381,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         let asset: AVURLAsset
         var loaderDelegate: CachingResourceLoaderDelegate?
         if allowCachingProxy,
+           cacheWhilePlayingEnabled,
            !source.isLocalFile,
            let cacheManager = streamCacheManager,
            let cacheKey,
@@ -594,11 +601,30 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private func configureAudioSession() {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default)
+        applyAudioSessionCategory(session)
         let observers = Self.makeAudioSessionObservers(session: session, owner: self)
         interruptionObserver = observers.interruption
         routeObserver = observers.route
         #endif
+    }
+
+    #if os(iOS)
+    private func applyAudioSessionCategory(_ session: AVAudioSession = AVAudioSession.sharedInstance()) {
+        let options: AVAudioSession.CategoryOptions = mixWithOtherApps ? [.mixWithOthers] : []
+        try? session.setCategory(.playback, mode: .default, options: options)
+    }
+    #endif
+
+    public func setMixWithOtherApps(_ enabled: Bool) {
+        guard mixWithOtherApps != enabled else { return }
+        mixWithOtherApps = enabled
+        #if os(iOS)
+        applyAudioSessionCategory()
+        #endif
+    }
+
+    public func setCacheWhilePlayingEnabled(_ enabled: Bool) {
+        cacheWhilePlayingEnabled = enabled
     }
 
     #if os(iOS)

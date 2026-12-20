@@ -162,6 +162,7 @@ public enum EntityDetailAggregator {
         var relatedMatches: [Track] = []
 
         let targetLower = query.name.lowercased()
+        let targetCompact = targetLower.replacingOccurrences(of: " ", with: "")
 
         for track in tracks {
             let key = "\(track.sourceId)::\(track.id)"
@@ -169,7 +170,10 @@ public enum EntityDetailAggregator {
             if trackMatches(track, query: query) {
                 exactMatches.append(track)
             } else {
-                let artistHit = track.artist.lowercased().contains(targetLower)
+                let artistLower = track.artist.lowercased()
+                let artistCompact = artistLower.replacingOccurrences(of: " ", with: "")
+                let artistHit = artistLower.contains(targetLower)
+                    || (!targetCompact.isEmpty && artistCompact.contains(targetCompact))
                 let albumHit = track.album?.lowercased().contains(targetLower) ?? false
                 let titleHit = query.kind == .album && track.title.lowercased().contains(targetLower)
                 if artistHit || albumHit || titleHit {

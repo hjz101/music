@@ -66,9 +66,28 @@ final class AppEnvironment {
     static let nextTrackPreloadKey = "com.hjz101.music.nextTrackPreloadEnabled"
     static let spectrumVisualizerKey = "com.hjz101.music.spectrumVisualizerEnabled"
     static let dynamicArtworkThemeKey = "com.hjz101.music.dynamicArtworkThemeEnabled"
+    static let allowMixWithOtherAppsKey = "com.hjz101.music.allowMixWithOtherApps"
+    static let cacheWhilePlayingKey = "com.hjz101.music.cacheWhilePlayingEnabled"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
+        }
+    }
+    var skinTheme: AppSkinTheme {
+        didSet {
+            UserDefaults.standard.set(skinTheme.rawValue, forKey: AppSkinTheme.storageKey)
+        }
+    }
+    var allowMixWithOtherApps: Bool {
+        didSet {
+            UserDefaults.standard.set(allowMixWithOtherApps, forKey: Self.allowMixWithOtherAppsKey)
+            playerService.allowMixWithOtherApps = allowMixWithOtherApps
+        }
+    }
+    var cacheWhilePlayingEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(cacheWhilePlayingEnabled, forKey: Self.cacheWhilePlayingKey)
+            playerService.cacheWhilePlayingEnabled = cacheWhilePlayingEnabled
         }
     }
     var equalizerSettings: EqualizerSettings {
@@ -278,8 +297,16 @@ final class AppEnvironment {
             }
         )
 
-        let savedModeRaw = UserDefaults.standard.string(forKey: Self.appearanceModeKey) ?? AppAppearanceMode.light.rawValue
-        self.appearanceMode = AppAppearanceMode(rawValue: savedModeRaw) ?? .light
+        let savedModeRaw = UserDefaults.standard.string(forKey: Self.appearanceModeKey) ?? AppAppearanceMode.system.rawValue
+        self.appearanceMode = AppAppearanceMode(rawValue: savedModeRaw) ?? .system
+        let savedSkinRaw = UserDefaults.standard.string(forKey: AppSkinTheme.storageKey) ?? AppSkinTheme.aurora.rawValue
+        self.skinTheme = AppSkinTheme(rawValue: savedSkinRaw) ?? .aurora
+        self.allowMixWithOtherApps = UserDefaults.standard.bool(forKey: Self.allowMixWithOtherAppsKey)
+        if UserDefaults.standard.object(forKey: Self.cacheWhilePlayingKey) != nil {
+            self.cacheWhilePlayingEnabled = UserDefaults.standard.bool(forKey: Self.cacheWhilePlayingKey)
+        } else {
+            self.cacheWhilePlayingEnabled = true
+        }
         let activeOutput = Self.resolveActiveAudioOutputName()
         self.currentAudioOutputName = activeOutput
         let autoSwitch = deviceEQProfileStore.isAutoSwitchEnabled
@@ -406,6 +433,8 @@ final class AppEnvironment {
         self.playerService.sleepTimerFadeOutSeconds = self.sleepTimerFadeOutEnabled ? 15.0 : 0.0
         self.playerService.sleepTimerFinishCurrentTrack = self.sleepTimerFinishCurrentTrack
         self.playerService.nextTrackPreloadEnabled = self.nextTrackPreloadEnabled
+        self.playerService.allowMixWithOtherApps = self.allowMixWithOtherApps
+        self.playerService.cacheWhilePlayingEnabled = self.cacheWhilePlayingEnabled
         self.playerService.spectrumVisualizerEnabled = false
         self.playerService.onNowPlayingPresentationChanged = { [weak self] in
             guard let self else { return }

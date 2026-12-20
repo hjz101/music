@@ -16,7 +16,10 @@ struct SourcesView: View {
     @State private var showAddRemoteSource = false
     @State private var showEqualizer = false
     @State private var showAppearanceSheet = false
+    @State private var showSleepTimerSheet = false
     @State private var isPlaybackDrawerExpanded = false
+    @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
+    @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
     @State private var isSystemDrawerExpanded = false
     @State private var isBatchHealthChecking = false
     @State private var cacheUsageBytes: Int64 = 0
@@ -91,14 +94,38 @@ struct SourcesView: View {
 
     private var playbackSummaryText: String {
         var tags: [String] = []
+        if env.allowMixWithOtherApps { tags.append("多应用混音") }
+        if env.cacheWhilePlayingEnabled { tags.append("边听边存") }
         if env.crossfadeDuration > 0 {
             tags.append("淡入 \(String(format: "%.1fs", env.crossfadeDuration))")
         }
         if env.nextTrackPreloadEnabled { tags.append("预加载") }
         if env.spectrumVisualizerEnabled { tags.append("频谱") }
-        if env.shakeToSkipEnabled { tags.append("摇一摇") }
-        if env.keepScreenAwakeOnNowPlaying { tags.append("常亮") }
         return tags.isEmpty ? "默认播放行为" : tags.prefix(3).joined(separator: " · ")
+    }
+
+    private var sleepTimerSummaryText: String {
+        let player = env.playerService
+        switch player.sleepTimerMode {
+        case .off:
+            return "未开启"
+        case .endOfTrack:
+            return "播完本曲暂停"
+        case .countdown:
+            let rem = max(0, Int((player.sleepTimerRemaining ?? 0).rounded(.up)))
+            if rem >= 3600 {
+                return String(format: "%d:%02d:%02d 后暂停", rem / 3600, (rem % 3600) / 60, rem % 60)
+            }
+            return String(format: "%02d:%02d 后暂停", rem / 60, rem % 60)
+        }
+    }
+
+    private var activePlayerSkin: PlayerVisualStyle {
+        PlayerVisualStyle(rawValue: playerVisualStyleRaw) ?? .frostedCover
+    }
+
+    private var activeVisualizerStyle: AudioVisualizerStyle {
+        AudioVisualizerStyle(rawValue: visualizerStyleRaw) ?? .spectrum
     }
 
     private var systemSummaryText: String {
@@ -119,6 +146,8 @@ struct SourcesView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
                         bentoDashboardGrid
+
+                        quickCoreSettingsCard
 
                         sourcesSummaryStrip
 
@@ -217,6 +246,11 @@ struct SourcesView: View {
                 appearanceAndIconSheet
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showSleepTimerSheet) {
+                SleepTimerSheet()
+                    .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
             .onAppear {
@@ -498,6 +532,15 @@ struct SourcesView: View {
             : "\(cacheCapMB) MB"
 
         return Menu {
+            Button {
+                env.cacheWhilePlayingEnabled.toggle()
+            } label: {
+                Label(
+                    env.cacheWhilePlayingEnabled ? "关闭边听边存" : "开启边听边存",
+                    systemImage: env.cacheWhilePlayingEnabled ? "internaldrive.fill" : "internaldrive"
+                )
+            }
+            Divider()
             Section("流媒体缓存上限") {
                 Button {
                     updateCacheCap(500)
@@ -564,13 +607,13 @@ struct SourcesView: View {
 
                 Spacer(minLength: 10)
 
-                Text("上限 \(capLabel) · 离线 \(env.downloadManager.downloadedRecords.count) 首")
+                Text("边听边存\(env.cacheWhilePlayingEnabled ? "开" : "关") · 上限 \(capLabel)")
                     .font(.caption2)
                     .foregroundStyle(AppTheme.textTertiary)
                     .lineLimit(1)
                     .padding(.bottom, 6)
 
-                Text("缓存与离线")
+                Text("缓存与离线（\(env.downloadManager.downloadedRecords.count) 首）")
                     .font(.caption)
                     .foregroundStyle(AppTheme.textSecondary)
                 Text(formatByteSize(cacheUsageBytes))
@@ -636,19 +679,211 @@ struct SourcesView: View {
                 }
                 .padding(.bottom, 6)
 
-                Text("主题与图标")
+                Text("皮肤与外观")
                     .font(.caption)
                     .foregroundStyle(AppTheme.textSecondary)
-                Text("\(env.appearanceMode.displayName) · \(currentIconChoice.title)")
+                Text("\(env.skinTheme.displayName) · \(env.appearanceMode.displayName)")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
             }
             .padding(14)
             .frame(maxWidth: .infinity, minHeight: 146, alignment: .leading)
-            .glassCard(cornerRadius: 22, tint: AppTheme.accentRose)
+            .glassCard(cornerRadius: 22, tint: env.skinTheme.primaryColor)
         }
         .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    // MARK: - Core Settings Card (Timer / Skin / Mix Audio / Cache While Playing / Auto Appearance)
+
+    private var quickCoreSettingsCard: some View {
+        let isAutoAppearance = env.appearanceMode == .system
+        let timerActive = env.playerService.sleepTimerMode.isActive
+
+        return VStack(spacing: 14) {
+            // 1. 定时播放
+            Button {
+                showSleepTimerSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(AppTheme.accentPrimary.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: timerActive ? "moon.zzz.fill" : "timer")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("定时播放")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("设置倒计时或播完当前歌曲后自动暂停")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Text(sleepTimerSummaryText)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(timerActive ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 2. 皮肤中心
+            Button {
+                showAppearanceSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: env.skinTheme.previewColors,
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "paintpalette.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("个性皮肤与播放样式")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("\(env.skinTheme.displayName) · \(activePlayerSkin.displayName) · \(activeVisualizerStyle.displayName)")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 3. 允许多应用同时播放
+            Toggle(
+                isOn: Binding(
+                    get: { env.allowMixWithOtherApps },
+                    set: { env.allowMixWithOtherApps = $0 }
+                )
+            ) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(AppTheme.accentMint.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "speaker.wave.2.bubble.left.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentMint)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("允许多应用同时播放")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("开启后可与视频、导航、游戏等其他应用同时出声")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 4. 边听边存
+            Toggle(
+                isOn: Binding(
+                    get: { env.cacheWhilePlayingEnabled },
+                    set: { env.cacheWhilePlayingEnabled = $0 }
+                )
+            ) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(AppTheme.accentSecondary.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "arrow.down.to.line.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentSecondary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("边听边存")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text(env.cacheWhilePlayingEnabled ? "播完自动缓存音频，重听与离线保存免重复耗流" : "已关闭，在线播歌不写入本地流媒体缓存")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 5. 自动适应深浅色外观
+            VStack(spacing: 10) {
+                Toggle(
+                    isOn: Binding(
+                        get: { isAutoAppearance },
+                        set: { auto in
+                            env.appearanceMode = auto ? .system : .light
+                        }
+                    )
+                ) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(AppTheme.accentLavender.opacity(0.16))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "circle.lefthalf.filled")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentLavender)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动适应深浅色外观")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text(isAutoAppearance ? "跟随系统日夜模式自动切换雾白 / 暗夜" : "当前手动锁定为「\(env.appearanceMode.displayName)」")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                }
+                .tint(AppTheme.accentPrimary)
+
+                if !isAutoAppearance {
+                    Picker(
+                        "手动外观",
+                        selection: Binding(
+                            get: { env.appearanceMode == .dark ? AppAppearanceMode.dark : AppAppearanceMode.light },
+                            set: { env.appearanceMode = $0 }
+                        )
+                    ) {
+                        Text("雾白浅色").tag(AppAppearanceMode.light)
+                        Text("暗夜深色").tag(AppAppearanceMode.dark)
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 22)
     }
 
     // MARK: - Middle Full-Width Sources Strip
@@ -1317,27 +1552,203 @@ struct SourcesView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
+                        // 1. Auto Light/Dark Appearance + Manual Mode
                         VStack(alignment: .leading, spacing: 10) {
+                            Toggle(
+                                isOn: Binding(
+                                    get: { env.appearanceMode == .system },
+                                    set: { env.appearanceMode = $0 ? .system : .light }
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("自动适应深浅色外观")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("随系统深浅色自动切换雾白玻璃 / 暗夜极光")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .tint(AppTheme.accentPrimary)
+
+                            if env.appearanceMode != .system {
+                                Picker(
+                                    "主题",
+                                    selection: Binding(
+                                        get: { env.appearanceMode == .dark ? AppAppearanceMode.dark : AppAppearanceMode.light },
+                                        set: { env.appearanceMode = $0 }
+                                    )
+                                ) {
+                                    Text("雾白").tag(AppAppearanceMode.light)
+                                    Text("暗夜").tag(AppAppearanceMode.dark)
+                                }
+                                .pickerStyle(.segmented)
+                            }
+                        }
+                        .padding(14)
+                        .glassCard(cornerRadius: 20)
+
+                        // 2. App Global Skin Theme Palette
+                        VStack(alignment: .leading, spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("界面主题")
+                                Text("应用主题皮肤")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.textPrimary)
-                                Text("雾白玻璃 / 暗夜极光 / 跟随系统")
+                                Text("自定义全局极光氛围背景与主题主色调")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.textSecondary)
                             }
-                            Picker(
-                                "主题",
-                                selection: Binding(
-                                    get: { env.appearanceMode },
-                                    set: { env.appearanceMode = $0 }
-                                )
-                            ) {
-                                ForEach(AppAppearanceMode.allCases) { mode in
-                                    Text(mode.displayName).tag(mode)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 10) {
+                                    ForEach(AppSkinTheme.allCases) { skin in
+                                        let isSelected = env.skinTheme == skin
+                                        Button {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                                                env.skinTheme = skin
+                                            }
+                                        } label: {
+                                            VStack(spacing: 6) {
+                                                ZStack {
+                                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                        .fill(
+                                                            LinearGradient(
+                                                                colors: skin.previewColors,
+                                                                startPoint: .topLeading,
+                                                                endPoint: .bottomTrailing
+                                                            )
+                                                        )
+                                                        .frame(width: 60, height: 48)
+                                                        .overlay(
+                                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                                .strokeBorder(
+                                                                    isSelected ? AppTheme.textPrimary : Color.white.opacity(0.4),
+                                                                    lineWidth: isSelected ? 2.2 : 0.8
+                                                                )
+                                                        )
+                                                    if isSelected {
+                                                        Image(systemName: "checkmark.circle.fill")
+                                                            .font(.subheadline.weight(.bold))
+                                                            .foregroundStyle(.white)
+                                                    }
+                                                }
+                                                Text(skin.displayName)
+                                                    .font(.caption2.weight(isSelected ? .bold : .medium))
+                                                    .foregroundStyle(isSelected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                                                    .lineLimit(1)
+                                            }
+                                            .frame(width: 66)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        .padding(14)
+                        .glassCard(cornerRadius: 20)
+
+                        // 3. Player Stage Skins (All 6 including 星轨光球)
+                        VStack(alignment: .leading, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("播放器皮肤样式")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Text("同步应用到播放页中央舞台（含星轨光球）")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                                ForEach(PlayerVisualStyle.allCases) { style in
+                                    let selected = activePlayerSkin == style
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        playerVisualStyleRaw = style.rawValue
+                                    } label: {
+                                        VStack(spacing: 6) {
+                                            Image(systemName: style.systemImage)
+                                                .font(.system(size: 18, weight: .semibold))
+                                                .foregroundStyle(selected ? env.skinTheme.primaryColor : AppTheme.textSecondary)
+                                            Text(style.displayName)
+                                                .font(.caption2.weight(selected ? .bold : .medium))
+                                                .foregroundStyle(selected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(
+                                            selected ? env.skinTheme.primaryColor.opacity(0.16) : AppTheme.surfaceSubtle,
+                                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                .strokeBorder(
+                                                    selected ? env.skinTheme.primaryColor.opacity(0.7) : Color.clear,
+                                                    lineWidth: 1.2
+                                                )
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                            .pickerStyle(.segmented)
+                        }
+                        .padding(14)
+                        .glassCard(cornerRadius: 20)
+
+                        // 4. 360° Surround Visualizer Styles
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("360° 环绕律动")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("选择围绕封面播放的实时音频动效")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                Spacer()
+                                Toggle(
+                                    "",
+                                    isOn: Binding(
+                                        get: { env.spectrumVisualizerEnabled },
+                                        set: { env.spectrumVisualizerEnabled = $0 }
+                                    )
+                                )
+                                .labelsHidden()
+                                .tint(AppTheme.accentPrimary)
+                            }
+
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                                ForEach(AudioVisualizerStyle.allCases) { style in
+                                    let selected = env.spectrumVisualizerEnabled && activeVisualizerStyle == style
+                                    Button {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        if !env.spectrumVisualizerEnabled {
+                                            env.spectrumVisualizerEnabled = true
+                                        }
+                                        visualizerStyleRaw = style.rawValue
+                                    } label: {
+                                        VStack(spacing: 4) {
+                                            Image(systemName: style.systemImage)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(selected ? env.skinTheme.primaryColor : AppTheme.textSecondary)
+                                            Text(style.displayName)
+                                                .font(.system(size: 11, weight: selected ? .bold : .medium))
+                                                .foregroundStyle(selected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            selected ? env.skinTheme.primaryColor.opacity(0.16) : AppTheme.surfaceSubtle,
+                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                         .padding(14)
                         .glassCard(cornerRadius: 20)
@@ -1430,7 +1841,7 @@ struct SourcesView: View {
                     .padding(18)
                 }
             }
-            .navigationTitle("主题与图标")
+            .navigationTitle("皮肤与外观")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

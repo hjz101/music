@@ -10,6 +10,9 @@ struct EntityDetailView: View {
 
     @State private var rawOnlineTracks: [Track] = []
     @State private var isLoadingOnline = false
+    @State private var isLoadingMoreOnline = false
+    @State private var currentOnlinePage = 1
+    @State private var hasMoreOnline = false
     @State private var loadedQueryId: String?
     @State private var searchGeneration: UInt64 = 0
     @State private var onlineError: String?
@@ -258,7 +261,7 @@ struct EntityDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             GlassSectionHeader(
                 title: "全网音源聚合",
-                subtitle: "并行检索已启用的搜索插件与 OpenSubsonic 曲库",
+                subtitle: "聚合官方 6 大曲库与已启用搜索源",
                 actionTitle: isLoadingOnline ? nil : "刷新",
                 action: {
                     Task { await loadOnlineTracks(force: true) }
@@ -287,8 +290,33 @@ struct EntityDetailView: View {
                     }
                 }
                 .glassCard(cornerRadius: 22)
+
+                if hasMoreOnline {
+                    Button {
+                        Task { await loadMoreOnlineTracks() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isLoadingMoreOnline {
+                                ProgressView()
+                                    .scaleEffect(0.8)
+                                    .tint(AppTheme.accentPrimary)
+                                Text("正在加载更多歌曲...")
+                            } else {
+                                Image(systemName: "arrow.down.circle")
+                                Text("加载更多歌曲")
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .glassCard(cornerRadius: 16)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLoadingMoreOnline)
+                }
             } else {
-                Text(onlineError ?? "未在已启用的在线插件中找到更多匹配曲目。")
+                Text(onlineError ?? "未在全网曲库中找到更多匹配曲目。")
                     .font(.footnote)
                     .foregroundStyle(AppTheme.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -341,17 +369,8 @@ struct EntityDetailView: View {
         guard EntityDetailAggregator.isMeaningfulName(query.name) else {
             loadedQueryId = query.id
             isLoadingOnline = false
+            hasMoreOnline = false
             onlineError = "该条目名称无效，暂不支持在线检索。"
-            return
-        }
-
-        let providers: [any MusicSourceProvider] = env.pluginManager.enabledCatalogProviders()
-            .filter { $0.capabilities.contains(.search) }
-            + env.remoteLibraryManager.enabledSearchProviders()
-        guard !providers.isEmpty else {
-            loadedQueryId = query.id
-            isLoadingOnline = false
-            onlineError = "暂未启用在线搜索插件或 OpenSubsonic 曲库。"
             return
         }
 
@@ -361,6 +380,8 @@ struct EntityDetailView: View {
         searchGeneration &+= 1
         let generation = searchGeneration
         let currentQuery = query
+        currentOnlinePage = 1
+        hasMoreOnline = false
         isLoadingOnline = true
         onlineError = nil
 
@@ -370,31 +391,87 @@ struct EntityDetailView: View {
             }
         }
 
-        var aggregated: [Track] = []
-        await withTaskGroup(of: [Track].self) { group in
-            for provider in providers.prefix(6) {
-                group.addTask {
-                    do {
-                        let page = try await provider.search(query: searchTerm, page: 1, type: .music)
-                        return Array(page.tracks.prefix(20))
-                    } catch {
-                        return []
-                    }
-                }
-            }
-            for await batch in group {
-                if Task.isCancelled { break }
-                aggregated.append(contentsOf: batch)
-            }
-        }
-
+        let (batch, anyMore) = await fetchOnlineBatch(searchTerm: searchTerm, page: 1)
         guard !Task.isCancelled, searchGeneration == generation else { return }
+
         rawOnlineTracks = EntityDetailAggregator.filterAndDeduplicateOnlineTracks(
-            aggregated,
+            batch,
             for: currentQuery,
             excluding: []
         )
+        hasMoreOnline = anyMore && !rawOnlineTracks.isEmpty
         loadedQueryId = currentQuery.id
+    }
+
+    private func loadMoreOnlineTracks() async {
+        guard !isLoadingMoreOnline, hasMoreOnline else { return }
+        let searchTerm = EntityDetailAggregator.onlineSearchQuery(for: query)
+        guard !searchTerm.isEmpty else { return }
+
+        let nextPage = currentOnlinePage + 1
+        let generation = searchGeneration
+        let currentQuery = query
+        isLoadingMoreOnline = true
+        defer { isLoadingMoreOnline = false }
+
+        let (batch, anyMore) = await fetchOnlineBatch(searchTerm: searchTerm, page: nextPage)
+        guard !Task.isCancelled, searchGeneration == generation else { return }
+
+        let existingKeys = Set(rawOnlineTracks.map(Self.trackIdentity))
+        let newlyMatched = EntityDetailAggregator.filterAndDeduplicateOnlineTracks(
+            batch,
+            for: currentQuery,
+            excluding: existingKeys
+        )
+        currentOnlinePage = nextPage
+        rawOnlineTracks.append(contentsOf: newlyMatched)
+        hasMoreOnline = anyMore && !newlyMatched.isEmpty
+    }
+
+    private func fetchOnlineBatch(searchTerm: String, page: Int) async -> (tracks: [Track], hasMore: Bool) {
+        let platforms: [PlatformCode] = [.kg, .tx, .wy, .kw, .mg, .qs]
+        let pluginProvidersByPlatform: [PlatformCode: [any MusicSourceProvider]] = Dictionary(
+            uniqueKeysWithValues: platforms.map { plat in
+                (plat, env.pluginManager.catalogProviders(forPlatform: plat, preferredSourceId: nil))
+            }
+        )
+        let extraProviders: [any MusicSourceProvider] = env.remoteLibraryManager.enabledSearchProviders()
+
+        var aggregated: [Track] = []
+        var anyHasMore = false
+
+        await withTaskGroup(of: ([Track], Bool).self) { group in
+            for platform in platforms {
+                let fallback = pluginProvidersByPlatform[platform] ?? []
+                group.addTask {
+                    guard let res = await OfficialCatalogService.shared.search(
+                        platform: platform,
+                        query: searchTerm,
+                        page: page,
+                        pluginProviders: fallback
+                    ) else {
+                        return ([], false)
+                    }
+                    return (Array(res.value.tracks.prefix(30)), !res.value.isEnd)
+                }
+            }
+            for provider in extraProviders.prefix(4) {
+                group.addTask {
+                    do {
+                        let res = try await provider.search(query: searchTerm, page: page, type: .music)
+                        return (Array(res.tracks.prefix(30)), !res.isEnd)
+                    } catch {
+                        return ([], false)
+                    }
+                }
+            }
+            for await (tracks, more) in group {
+                if Task.isCancelled { break }
+                aggregated.append(contentsOf: tracks)
+                if more { anyHasMore = true }
+            }
+        }
+        return (aggregated, anyHasMore)
     }
 
     private static func trackIdentity(_ track: Track) -> String {

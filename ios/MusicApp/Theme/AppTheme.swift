@@ -26,6 +26,87 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum AppSkinTheme: String, CaseIterable, Identifiable {
+    case aurora
+    case sakura
+    case champagne
+    case emerald
+    case violet
+
+    static let storageKey = "com.hjz101.music.appSkinTheme"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .aurora: return "极光靛蓝"
+        case .sakura: return "绯樱粉霞"
+        case .champagne: return "香槟流金"
+        case .emerald: return "森语翡翠"
+        case .violet: return "星海紫罗兰"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .aurora: return "通透云蓝"
+        case .sakura: return "温柔霞光"
+        case .champagne: return "轻奢暖金"
+        case .emerald: return "清新薄荷"
+        case .violet: return "梦幻霓虹"
+        }
+    }
+
+    var primaryColor: Color {
+        switch self {
+        case .aurora: return Color(red: 0.45, green: 0.48, blue: 0.96)
+        case .sakura: return Color(red: 0.96, green: 0.38, blue: 0.54)
+        case .champagne: return Color(red: 0.88, green: 0.68, blue: 0.30)
+        case .emerald: return Color(red: 0.16, green: 0.74, blue: 0.62)
+        case .violet: return Color(red: 0.60, green: 0.38, blue: 0.96)
+        }
+    }
+
+    var secondaryColor: Color {
+        switch self {
+        case .aurora: return Color(red: 0.25, green: 0.63, blue: 0.98)
+        case .sakura: return Color(red: 0.99, green: 0.62, blue: 0.56)
+        case .champagne: return Color(red: 0.96, green: 0.82, blue: 0.50)
+        case .emerald: return Color(red: 0.24, green: 0.82, blue: 0.84)
+        case .violet: return Color(red: 0.88, green: 0.42, blue: 0.82)
+        }
+    }
+
+    var previewColors: [Color] {
+        [primaryColor, secondaryColor]
+    }
+
+    func ambientOrbs(isDark: Bool) -> (Color, Color, Color) {
+        switch self {
+        case .aurora:
+            return isDark
+                ? (Color(red: 0.42, green: 0.36, blue: 0.95), Color(red: 0.14, green: 0.55, blue: 0.92), Color(red: 0.74, green: 0.28, blue: 0.62))
+                : (Color(red: 1.0, green: 0.74, blue: 0.66), Color(red: 0.62, green: 0.84, blue: 1.0), Color(red: 0.80, green: 0.73, blue: 1.0))
+        case .sakura:
+            return isDark
+                ? (Color(red: 0.84, green: 0.26, blue: 0.46), Color(red: 0.68, green: 0.30, blue: 0.72), Color(red: 0.92, green: 0.44, blue: 0.40))
+                : (Color(red: 1.0, green: 0.72, blue: 0.80), Color(red: 1.0, green: 0.82, blue: 0.72), Color(red: 0.92, green: 0.74, blue: 0.98))
+        case .champagne:
+            return isDark
+                ? (Color(red: 0.78, green: 0.58, blue: 0.22), Color(red: 0.54, green: 0.38, blue: 0.16), Color(red: 0.90, green: 0.74, blue: 0.38))
+                : (Color(red: 1.0, green: 0.88, blue: 0.64), Color(red: 0.98, green: 0.80, blue: 0.66), Color(red: 0.96, green: 0.90, blue: 0.74))
+        case .emerald:
+            return isDark
+                ? (Color(red: 0.10, green: 0.64, blue: 0.52), Color(red: 0.12, green: 0.54, blue: 0.78), Color(red: 0.24, green: 0.76, blue: 0.60))
+                : (Color(red: 0.64, green: 0.94, blue: 0.84), Color(red: 0.64, green: 0.88, blue: 0.98), Color(red: 0.76, green: 0.96, blue: 0.78))
+        case .violet:
+            return isDark
+                ? (Color(red: 0.52, green: 0.26, blue: 0.92), Color(red: 0.80, green: 0.28, blue: 0.68), Color(red: 0.30, green: 0.38, blue: 0.94))
+                : (Color(red: 0.82, green: 0.72, blue: 1.0), Color(red: 0.98, green: 0.74, blue: 0.92), Color(red: 0.70, green: 0.82, blue: 1.0))
+        }
+    }
+}
+
 enum AppTheme {
     private static func adaptive(light: UIColor, dark: UIColor) -> Color {
         Color(uiColor: UIColor { traits in
@@ -184,12 +265,17 @@ struct TactileScaleButtonStyle: ButtonStyle {
 /// Adaptive liquid-glass canvas: Concept C airy pastel pearl in Light Mode, Aurora obsidian in Dark Mode.
 struct PastelMeshBackground: View {
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AppSkinTheme.storageKey) private var skinRaw: String = AppSkinTheme.aurora.rawValue
     var artworkURL: URL? = nil
     var artworkOpacity: Double = 0.26
     var isNowPlaying: Bool = false
     var accentPrimary: Color? = nil
     var accentSecondary: Color? = nil
     var animateFluid: Bool = false
+
+    private var activeSkin: AppSkinTheme {
+        AppSkinTheme(rawValue: skinRaw) ?? .aurora
+    }
 
     @State private var loadedArtwork: UIImage?
     @State private var loadedArtworkURL: URL?
@@ -272,9 +358,10 @@ struct PastelMeshBackground: View {
 
     @ViewBuilder
     private func fluidAmbientLayer(isDark: Bool, size: CGSize) -> some View {
-        let primary = accentPrimary ?? (isDark ? Color(red: 0.42, green: 0.36, blue: 0.95) : Color(red: 1.0, green: 0.74, blue: 0.66))
-        let secondary = accentSecondary ?? (isDark ? Color(red: 0.14, green: 0.55, blue: 0.92) : Color(red: 0.62, green: 0.84, blue: 1.0))
-        let tertiary = isDark ? Color(red: 0.74, green: 0.28, blue: 0.62) : Color(red: 0.80, green: 0.73, blue: 1.0)
+        let skinOrbs = activeSkin.ambientOrbs(isDark: isDark)
+        let primary = accentPrimary ?? skinOrbs.0
+        let secondary = accentSecondary ?? skinOrbs.1
+        let tertiary = skinOrbs.2
 
         TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: !animateFluid)) { timeline in
             let t = animateFluid ? timeline.date.timeIntervalSinceReferenceDate * 0.24 : 0.0
@@ -335,33 +422,22 @@ struct PastelMeshBackground: View {
     }
 
     private func staticAmbientOrbs(isDark: Bool, size: CGSize) -> some View {
-        ZStack {
+        let orbs = activeSkin.ambientOrbs(isDark: isDark)
+        return ZStack {
             Circle()
-                .fill(
-                    isDark
-                        ? Color(red: 0.42, green: 0.36, blue: 0.95).opacity(0.26)
-                        : Color(red: 1.0, green: 0.74, blue: 0.66).opacity(0.48)
-                )
+                .fill(orbs.0.opacity(isDark ? 0.26 : 0.48))
                 .frame(width: size.width * 0.96, height: size.width * 0.96)
                 .blur(radius: 82)
                 .offset(x: -size.width * 0.26, y: -size.height * 0.14)
 
             Circle()
-                .fill(
-                    isDark
-                        ? Color(red: 0.14, green: 0.55, blue: 0.92).opacity(0.24)
-                        : Color(red: 0.62, green: 0.84, blue: 1.0).opacity(0.52)
-                )
+                .fill(orbs.1.opacity(isDark ? 0.24 : 0.52))
                 .frame(width: size.width * 0.92, height: size.width * 0.92)
                 .blur(radius: 82)
                 .offset(x: size.width * 0.34, y: -size.height * 0.04)
 
             Circle()
-                .fill(
-                    isDark
-                        ? Color(red: 0.74, green: 0.28, blue: 0.62).opacity(0.18)
-                        : Color(red: 0.80, green: 0.73, blue: 1.0).opacity(0.34)
-                )
+                .fill(orbs.2.opacity(isDark ? 0.18 : 0.34))
                 .frame(width: size.width * 0.84, height: size.width * 0.84)
                 .blur(radius: 90)
                 .offset(x: -size.width * 0.08, y: size.height * 0.22)

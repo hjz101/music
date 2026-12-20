@@ -54,14 +54,14 @@ struct NowPlayingView: View {
         if env.dynamicArtworkThemeEnabled, let palette = env.artworkPaletteStore.activePalette {
             return palette.primary.swiftUIColor
         }
-        return AppTheme.accentPrimary
+        return env.skinTheme.primaryColor
     }
 
     private var dynamicAccentSecondary: Color {
         if env.dynamicArtworkThemeEnabled, let palette = env.artworkPaletteStore.activePalette {
             return palette.secondary.swiftUIColor
         }
-        return AppTheme.accentSecondary
+        return env.skinTheme.secondaryColor
     }
 
     var body: some View {
@@ -176,6 +176,9 @@ struct NowPlayingView: View {
             QueueSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
         }
         .sheet(isPresented: $showAppearanceSheet) {
             PlayerAppearanceSheet(

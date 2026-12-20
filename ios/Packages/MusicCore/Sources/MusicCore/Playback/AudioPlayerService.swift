@@ -361,6 +361,18 @@ public final class AudioPlayerService {
         }
     }
 
+    public var allowMixWithOtherApps: Bool = false {
+        didSet {
+            backend.setMixWithOtherApps(allowMixWithOtherApps)
+        }
+    }
+
+    public var cacheWhilePlayingEnabled: Bool = true {
+        didSet {
+            backend.setCacheWhilePlayingEnabled(cacheWhilePlayingEnabled)
+        }
+    }
+
     private let backend: any AudioPlayerBackend
     private var playbackResolver: PlaybackResolver
     private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
