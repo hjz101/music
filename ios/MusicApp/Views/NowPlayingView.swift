@@ -34,6 +34,7 @@ struct NowPlayingView: View {
     @State private var showDLNACastSheet = false
     @State private var showSyncRoomSheet = false
     @State private var showLayoutCustomizationSheet = false
+    @State private var showKaraokeSheet = false
     @State private var showRecognitionSheet = false
     @State private var showLyricSourcePicker = false
     @State private var selectedEntityQuery: MusicEntityQuery?
@@ -267,6 +268,11 @@ struct NowPlayingView: View {
         }
         .sheet(isPresented: $showLayoutCustomizationSheet) {
             UILayoutCustomizationSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showKaraokeSheet) {
+            KaraokeSingAlongSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
@@ -1283,6 +1289,22 @@ struct NowPlayingView: View {
                                     showSyncRoomSheet = true
                                 }
                             }
+                        }
+
+                        if layout.isPlayerToolVisible(.karaoke) {
+                            moreToolTile(
+                                icon: "music.mic",
+                                title: "伴奏跟唱",
+                                subtitle: track != nil ? "去人声+实时音高" : "无曲目",
+                                isActive: false
+                            ) {
+                                guard track != nil else { return }
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showKaraokeSheet = true
+                                }
+                            }
+                            .opacity(track == nil ? 0.45 : 1.0)
                         }
 
                         if layout.isPlayerToolVisible(.toggleLyrics) {

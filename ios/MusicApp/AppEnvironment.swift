@@ -32,6 +32,7 @@ final class AppEnvironment {
     let syncRoomService: SyncRoomService
     let uiLayoutStore: UILayoutCustomizationStore
     let playlistOfflineSyncStore: PlaylistOfflineSyncStore
+    let customThemeStore: CustomThemeStore
     let customFontManager: CustomFontManager
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
@@ -430,6 +431,7 @@ final class AppEnvironment {
         self.syncRoomService = SyncRoomService()
         self.uiLayoutStore = UILayoutCustomizationStore()
         self.playlistOfflineSyncStore = PlaylistOfflineSyncStore()
+        self.customThemeStore = CustomThemeStore()
         self.customFontManager = fontManager
         self.networkMonitor = netMonitor
         final class WeakEnvBox { weak var env: AppEnvironment? }

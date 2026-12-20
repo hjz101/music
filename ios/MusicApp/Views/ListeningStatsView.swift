@@ -8,6 +8,7 @@ struct ListeningStatsView: View {
     @State private var heatmap: ListeningHeatmapSummary?
     @State private var selectedHeatmapCell: ListeningHeatmapCell?
     @State private var showRecapPoster = false
+    @State private var showWrappedStory = false
     @State private var showFilmstripDiary = false
 
     var body: some View {
@@ -88,6 +89,14 @@ struct ListeningStatsView: View {
                 .accessibilityLabel(showFilmstripDiary ? "查看听歌统计" : "查看声音胶片时间轴")
 
                 Button {
+                    showWrappedStory = true
+                } label: {
+                    Label("互动报告", systemImage: "sparkles.tv")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .disabled((stats?.totalPlays ?? 0) == 0)
+
+                Button {
                     showRecapPoster = true
                 } label: {
                     Label("回顾海报", systemImage: "square.and.arrow.up")
@@ -100,6 +109,10 @@ struct ListeningStatsView: View {
             ListeningRecapPosterView(initialPeriod: selectedPeriod)
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .fullScreenCover(isPresented: $showWrappedStory) {
+            ListeningWrappedStoryView(initialPeriod: selectedPeriod)
+                .environment(env)
         }
         .task {
             reloadStats()

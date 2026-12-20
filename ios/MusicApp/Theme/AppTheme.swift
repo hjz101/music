@@ -265,6 +265,7 @@ struct TactileScaleButtonStyle: ButtonStyle {
 /// Adaptive liquid-glass canvas: Concept C airy pastel pearl in Light Mode, Aurora obsidian in Dark Mode.
 struct PastelMeshBackground: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppEnvironment.self) private var env: AppEnvironment?
     @AppStorage(AppSkinTheme.storageKey) private var skinRaw: String = AppSkinTheme.aurora.rawValue
     var artworkURL: URL? = nil
     var artworkOpacity: Double = 0.26
@@ -304,6 +305,31 @@ struct PastelMeshBackground: View {
                     fluidAmbientLayer(isDark: isDark, size: geo.size)
                 } else {
                     staticAmbientOrbs(isDark: isDark, size: geo.size)
+                }
+
+                if let themeStore = env?.customThemeStore, themeStore.config.isEnabled {
+                    let _ = themeStore.revision
+                    let cfg = themeStore.config
+                    let c1 = Color(customHex: cfg.primaryHex) ?? AppTheme.accentPrimary
+                    let c2 = Color(customHex: cfg.secondaryHex) ?? AppTheme.accentMint
+                    LinearGradient(
+                        colors: [c1.opacity(cfg.glassTintStrength), c2.opacity(cfg.glassTintStrength * 0.85)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .allowsHitTesting(false)
+
+                    if let wpURL = themeStore.customWallpaperFileURL,
+                       let wpImage = UIImage(contentsOfFile: wpURL.path) {
+                        Image(uiImage: wpImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .blur(radius: cfg.backgroundBlurRadius)
+                            .opacity(cfg.backgroundImageOpacity)
+                            .allowsHitTesting(false)
+                    }
                 }
 
                 if let image = activeArtwork {
