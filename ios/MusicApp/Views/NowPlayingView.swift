@@ -834,61 +834,63 @@ struct NowPlayingView: View {
 
         Menu {
             if let track, track.sourceKind != .local {
-                Section("更换播放音源\(routeDisplay.map { "（当前：\($0.shortLabel)）" } ?? "")") {
+                Menu {
                     Button {
                         player.reloadCurrentWithResolver(nil)
                     } label: {
+                        let autoTitle = routeDisplay.map { "自动选择（当前：\($0.shortLabel)）" } ?? "自动选择（推荐）"
                         if preferredId == nil {
-                            Label("自动选择（推荐）", systemImage: "checkmark")
+                            Label(autoTitle, systemImage: "checkmark")
                         } else {
                             Label("自动选择（推荐）", systemImage: "sparkles")
                         }
                     }
 
                     if supportsOfficialDirect, let plat = currentPlatform {
-                        let isOfficialSelected = preferredId == "official_account"
-                            || (preferredId == nil && activeId?.hasPrefix("official_account") == true)
+                        let isPreferred = preferredId == "official_account"
+                        let isActive = activeId?.hasPrefix("official_account") == true
                         Button {
                             player.reloadCurrentWithResolver("official_account")
                         } label: {
                             let title = hasOfficialSession
                                 ? "官方直链（\(plat.displayName)）"
                                 : "官方直链（\(plat.displayName) · 未登录）"
-                            if isOfficialSelected {
+                            if isPreferred {
                                 Label(title, systemImage: "checkmark")
                             } else {
-                                Label(title, systemImage: "checkmark.seal")
+                                Label(title, systemImage: isActive ? "checkmark.seal.fill" : "checkmark.seal")
                             }
                         }
                         .disabled(!hasOfficialSession)
                     }
 
                     ForEach(availablePluginResolvers, id: \.id) { resolver in
-                        let isSelected = preferredId == resolver.id
-                            || (preferredId == nil && activeId == resolver.id)
+                        let isPreferred = preferredId == resolver.id
+                        let isActive = activeId == resolver.id
                         Button {
                             player.reloadCurrentWithResolver(resolver.id)
                         } label: {
-                            if isSelected {
+                            if isPreferred {
                                 Label("JS · \(resolver.name)", systemImage: "checkmark")
                             } else {
-                                Label("JS · \(resolver.name)", systemImage: "puzzlepiece.extension")
+                                Label(
+                                    "JS · \(resolver.name)",
+                                    systemImage: isActive ? "puzzlepiece.extension.fill" : "puzzlepiece.extension"
+                                )
                             }
                         }
                     }
-
-                    Button {
-                        showInspector = true
-                    } label: {
-                        Label("跨平台换曲 / 音频详情...", systemImage: "arrow.triangle.2.circlepath")
-                    }
+                } label: {
+                    Label(
+                        "更换音源（\(routeDisplay?.shortLabel ?? "自动")）",
+                        systemImage: routeDisplay?.icon ?? "waveform"
+                    )
                 }
             } else if let routeDisplay {
-                Section("当前播放通道") {
-                    Label(routeDisplay.detailLabel, systemImage: routeDisplay.icon)
-                }
+                Label("通道：\(routeDisplay.detailLabel)", systemImage: routeDisplay.icon)
             }
-            Section("切换音质") {
+
+            Menu {
                 ForEach(AudioQuality.allCases, id: \.self) { quality in
                     Button {
                         player.reloadCurrentWithQuality(quality)
@@ -900,8 +902,11 @@ struct NowPlayingView: View {
                         }
                     }
                 }
+            } label: {
+                Label("切换音质（\(displayedQuality.displayName)）", systemImage: "hifispeaker")
             }
-            Section("全局播放倍速") {
+
+            Menu {
                 ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as [Float], id: \.self) { rate in
                     Button {
                         env.playbackRate = rate
@@ -914,10 +919,13 @@ struct NowPlayingView: View {
                         }
                     }
                 }
+            } label: {
+                Label("全局倍速（\(formatPlaybackRate(env.playbackRate))）", systemImage: "gauge.with.needle")
             }
+
             if let track {
                 let customRate = env.longAudioBookmarkStore.customPlaybackRate(for: track)
-                Menu("本曲独立倍速\(customRate.map { "（\(formatPlaybackRate($0))）" } ?? "")") {
+                Menu {
                     Button {
                         env.longAudioBookmarkStore.setCustomPlaybackRate(nil, for: track)
                         player.refreshCurrentTrackPlaybackRate()
@@ -940,6 +948,19 @@ struct NowPlayingView: View {
                             }
                         }
                     }
+                } label: {
+                    Label(
+                        "本曲倍速（\(customRate.map { formatPlaybackRate($0) } ?? "跟随全局")）",
+                        systemImage: "timer"
+                    )
+                }
+
+                Divider()
+
+                Button {
+                    showInspector = true
+                } label: {
+                    Label("跨平台换曲 / 音频详情...", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
         } label: {
