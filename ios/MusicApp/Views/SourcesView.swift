@@ -115,22 +115,6 @@ struct SourcesView: View {
         return tags.isEmpty ? "默认播放行为" : tags.prefix(3).joined(separator: " · ")
     }
 
-    private var sleepTimerSummaryText: String {
-        let player = env.playerService
-        switch player.sleepTimerMode {
-        case .off:
-            return "未开启"
-        case .endOfTrack:
-            return "播完本曲暂停"
-        case .countdown:
-            let rem = max(0, Int((player.sleepTimerRemaining ?? 0).rounded(.up)))
-            if rem >= 3600 {
-                return String(format: "%d:%02d:%02d 后暂停", rem / 3600, (rem % 3600) / 60, rem % 60)
-            }
-            return String(format: "%02d:%02d 后暂停", rem / 60, rem % 60)
-        }
-    }
-
     private var activePlayerSkin: PlayerVisualStyle {
         PlayerVisualStyle(rawValue: playerVisualStyleRaw) ?? .frostedCover
     }
@@ -149,44 +133,43 @@ struct SourcesView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                PastelMeshBackground(
-                    artworkURL: env.playerService.currentTrack?.artworkURL,
-                    artworkOpacity: 0.14
-                )
+                SettingsBackdropView()
 
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
+                    LazyVStack(alignment: .leading, spacing: 16) {
                         bentoDashboardGrid
 
-                        quickCoreSettingsCard
+                        accountAndAppearanceCard
+
+                        ecosystemExtensionsCard
+
+                        playbackQuickTogglesCard
 
                         sourcesSummaryStrip
 
-                        VStack(spacing: 12) {
-                            CollapsibleBentoDrawer(
-                                title: "播放与设备交互",
-                                subtitle: playbackSummaryText,
-                                systemImage: "waveform.and.person.filled",
-                                tint: AppTheme.accentLavender,
-                                isExpanded: $isPlaybackDrawerExpanded
-                            ) {
-                                playbackInteractionDrawerContent
-                            }
+                        CollapsibleBentoDrawer(
+                            title: "播放与设备交互",
+                            subtitle: playbackSummaryText,
+                            systemImage: "waveform.and.person.filled",
+                            tint: AppTheme.accentLavender,
+                            isExpanded: $isPlaybackDrawerExpanded
+                        ) {
+                            playbackInteractionDrawerContent
+                        }
 
-                            CollapsibleBentoDrawer(
-                                title: "网络、备份与系统",
-                                subtitle: systemSummaryText,
-                                systemImage: "externaldrive.badge.icloud",
-                                tint: AppTheme.accentMint,
-                                isExpanded: $isSystemDrawerExpanded
-                            ) {
-                                networkBackupSystemDrawerContent
-                            }
+                        CollapsibleBentoDrawer(
+                            title: "网络、备份与系统",
+                            subtitle: systemSummaryText,
+                            systemImage: "externaldrive.badge.icloud",
+                            tint: AppTheme.accentMint,
+                            isExpanded: $isSystemDrawerExpanded
+                        ) {
+                            networkBackupSystemDrawerContent
                         }
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 10)
-                    .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+                    .padding(.bottom, 156)
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     importFeedbackBanner
@@ -754,11 +737,10 @@ struct SourcesView: View {
         .buttonStyle(TactileScaleButtonStyle())
     }
 
-    // MARK: - Core Settings Card (Timer / Skin / Mix Audio / Cache While Playing / Auto Appearance)
+    // MARK: - Split Core Settings Cards (Compact Cards inside LazyVStack for 120fps Scrolling)
 
-    private var quickCoreSettingsCard: some View {
+    private var accountAndAppearanceCard: some View {
         let isAutoAppearance = env.appearanceMode == .system
-        let timerActive = env.playerService.sleepTimerMode.isActive
 
         return VStack(spacing: 14) {
             // 0. 平台账号与官方播放
@@ -799,7 +781,7 @@ struct SourcesView: View {
 
             Divider().overlay(AppTheme.surfaceSubtle)
 
-            // 0a-7. 自定义主题编辑器与主题码分享
+            // 自定义主题编辑器与主题码分享
             Button {
                 showCustomThemeSheet = true
             } label: {
@@ -807,8 +789,8 @@ struct SourcesView: View {
                     Image(systemName: "paintpalette.fill")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(AppTheme.accentPrimary)
-                        .frame(width: 28, height: 28)
-                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 34, height: 34)
+                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("自定义主题编辑器与主题码")
                             .font(.subheadline.weight(.semibold))
@@ -816,10 +798,11 @@ struct SourcesView: View {
                         Text(env.customThemeStore.config.isEnabled ? "已启用：\(env.customThemeStore.config.name)" : "自由调色、上传背景壁纸、导出/导入主题码")
                             .font(.caption)
                             .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.bold())
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())
@@ -828,7 +811,7 @@ struct SourcesView: View {
 
             Divider().overlay(AppTheme.surfaceSubtle)
 
-            // 0a-6. 首页与播放页布局定制
+            // 首页与播放页布局定制
             Button {
                 showLayoutCustomizationSheet = true
             } label: {
@@ -836,8 +819,8 @@ struct SourcesView: View {
                     Image(systemName: "slider.horizontal.2.rectangle.and.arrow.trianglehead.2.clockwise.rotate.90")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(AppTheme.accentPrimary)
-                        .frame(width: 28, height: 28)
-                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 34, height: 34)
+                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("首页与播放页模块定制")
                             .font(.subheadline.weight(.semibold))
@@ -845,10 +828,11 @@ struct SourcesView: View {
                         Text("自由排序/隐藏发现页卡片与播放页工具，一键精简界面")
                             .font(.caption)
                             .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.bold())
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())
@@ -857,7 +841,130 @@ struct SourcesView: View {
 
             Divider().overlay(AppTheme.surfaceSubtle)
 
-            // 0a-4. AI 场景智能歌单
+            // 全局字体与歌词样式
+            Button {
+                showFontAndLyricSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(AppTheme.accentPrimary.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "textformat")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("全局字体与歌词样式")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("当前字体：\(env.globalFontChoice.displayName(customFonts: env.customFontManager.importedFonts)) · 支持自定义 .ttf/.otf 与歌词改色")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 皮肤中心
+            Button {
+                showAppearanceSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: env.skinTheme.previewColors,
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "paintpalette.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("个性皮肤与播放样式")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("\(env.skinTheme.displayName) · \(activePlayerSkin.displayName) · \(activeVisualizerStyle.displayName)")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 自动适应深浅色外观
+            VStack(spacing: 10) {
+                Toggle(
+                    isOn: Binding(
+                        get: { isAutoAppearance },
+                        set: { auto in
+                            env.appearanceMode = auto ? .system : .light
+                        }
+                    )
+                ) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(AppTheme.accentLavender.opacity(0.16))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "circle.lefthalf.filled")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentLavender)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动适应深浅色外观")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text(isAutoAppearance ? "跟随系统日夜模式自动切换雾白 / 暗夜" : "当前手动锁定为「\(env.appearanceMode.displayName)」")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                }
+                .tint(AppTheme.accentPrimary)
+
+                if !isAutoAppearance {
+                    Picker(
+                        "手动外观",
+                        selection: Binding(
+                            get: { env.appearanceMode == .dark ? AppAppearanceMode.dark : AppAppearanceMode.light },
+                            set: { env.appearanceMode = $0 }
+                        )
+                    ) {
+                        Text("雾白浅色").tag(AppAppearanceMode.light)
+                        Text("暗夜深色").tag(AppAppearanceMode.dark)
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 22)
+    }
+
+    private var ecosystemExtensionsCard: some View {
+        VStack(spacing: 14) {
             Button {
                 showSmartPromptSheet = true
             } label: {
@@ -865,8 +972,8 @@ struct SourcesView: View {
                     Image(systemName: "wand.and.stars")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(AppTheme.accentPrimary)
-                        .frame(width: 28, height: 28)
-                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 34, height: 34)
+                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("AI 场景智能歌单")
                             .font(.subheadline.weight(.semibold))
@@ -874,10 +981,11 @@ struct SourcesView: View {
                         Text("自然语言描述心情/场景一键生成歌单（开箱可用 + 可选大模型）")
                             .font(.caption)
                             .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.bold())
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())
@@ -886,7 +994,6 @@ struct SourcesView: View {
 
             Divider().overlay(AppTheme.surfaceSubtle)
 
-            // 0a-5. 一起听（Sync Room）
             Button {
                 showSyncRoomSheet = true
             } label: {
@@ -894,8 +1001,8 @@ struct SourcesView: View {
                     Image(systemName: "person.2.wave.2.fill")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(AppTheme.accentMint)
-                        .frame(width: 28, height: 28)
-                        .background(AppTheme.accentMint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 34, height: 34)
+                        .background(AppTheme.accentMint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("一起听房间（Sync Room）")
                             .font(.subheadline.weight(.semibold))
@@ -903,10 +1010,11 @@ struct SourcesView: View {
                         Text(env.syncRoomService.isActive ? "已加入 #\(env.syncRoomService.roomCode)（\(env.syncRoomService.connectedPeerNames.count + 1) 人）" : "同 Wi-Fi / 近场蓝牙零配置同步听歌，支持自定义异地中继")
                             .font(.caption)
                             .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.bold())
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())
@@ -915,7 +1023,6 @@ struct SourcesView: View {
 
             Divider().overlay(AppTheme.surfaceSubtle)
 
-            // 0a-3. JS 音源订阅仓库与批量测速排序
             Button {
                 showPluginSubscriptionHub = true
             } label: {
@@ -923,8 +1030,8 @@ struct SourcesView: View {
                     Image(systemName: "gauge.with.dots.needle.67percent")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(AppTheme.accentMint)
-                        .frame(width: 28, height: 28)
-                        .background(AppTheme.accentMint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 34, height: 34)
+                        .background(AppTheme.accentMint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("音源订阅仓库与测速排序")
                             .font(.subheadline.weight(.semibold))
@@ -932,10 +1039,11 @@ struct SourcesView: View {
                         Text("管理 \(env.pluginManager.subscriptions.count) 个订阅 · 一键更新与按延迟自动排序")
                             .font(.caption)
                             .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.bold())
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())
@@ -944,7 +1052,6 @@ struct SourcesView: View {
 
             Divider().overlay(AppTheme.surfaceSubtle)
 
-            // 0a-2. 播客 RSS 与网络广播电台
             Button {
                 showPodcastRadioSheet = true
             } label: {
@@ -952,8 +1059,8 @@ struct SourcesView: View {
                     Image(systemName: "antenna.radiowaves.left.and.right")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(AppTheme.accentPrimary)
-                        .frame(width: 28, height: 28)
-                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 34, height: 34)
+                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("播客 RSS 与网络广播")
                             .font(.subheadline.weight(.semibold))
@@ -961,10 +1068,11 @@ struct SourcesView: View {
                         Text("订阅播客 RSS、收听内置/自建网络电台（自动断点记忆）")
                             .font(.caption)
                             .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.bold())
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())
@@ -973,7 +1081,6 @@ struct SourcesView: View {
 
             Divider().overlay(AppTheme.surfaceSubtle)
 
-            // 0a. 听歌打卡（ListenBrainz / Last.fm）
             Button {
                 showScrobbleSheet = true
             } label: {
@@ -1012,114 +1119,17 @@ struct SourcesView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 22)
+    }
 
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            // 0b. 全局字体与歌词样式
-            Button {
-                showFontAndLyricSheet = true
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(AppTheme.accentPrimary.opacity(0.16))
-                            .frame(width: 34, height: 34)
-                        Image(systemName: "textformat")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.accentPrimary)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("全局字体与歌词样式")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text("当前字体：\(env.globalFontChoice.displayName(customFonts: env.customFontManager.importedFonts)) · 支持自定义 .ttf/.otf 与歌词改色")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.bold())
-                        .foregroundStyle(AppTheme.textTertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            // 1. 定时播放
-            Button {
+    private var playbackQuickTogglesCard: some View {
+        VStack(spacing: 14) {
+            // 1. 定时播放（独立子视图隔离倒计时每秒刷新，避免整页重绘）
+            SettingsSleepTimerRow {
                 showSleepTimerSheet = true
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(AppTheme.accentPrimary.opacity(0.16))
-                            .frame(width: 34, height: 34)
-                        Image(systemName: timerActive ? "moon.zzz.fill" : "timer")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.accentPrimary)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("定时播放")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text("设置倒计时或播完当前歌曲后自动暂停")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    Text(sleepTimerSummaryText)
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(timerActive ? AppTheme.accentPrimary : AppTheme.textTertiary)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.bold())
-                        .foregroundStyle(AppTheme.textTertiary)
-                }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            // 2. 皮肤中心
-            Button {
-                showAppearanceSheet = true
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: env.skinTheme.previewColors,
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 34, height: 34)
-                        Image(systemName: "paintpalette.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("个性皮肤与播放样式")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text("\(env.skinTheme.displayName) · \(activePlayerSkin.displayName) · \(activeVisualizerStyle.displayName)")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.bold())
-                        .foregroundStyle(AppTheme.textTertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
             Divider().overlay(AppTheme.surfaceSubtle)
 
@@ -1180,54 +1190,6 @@ struct SourcesView: View {
                 }
             }
             .tint(AppTheme.accentPrimary)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            // 5. 自动适应深浅色外观
-            VStack(spacing: 10) {
-                Toggle(
-                    isOn: Binding(
-                        get: { isAutoAppearance },
-                        set: { auto in
-                            env.appearanceMode = auto ? .system : .light
-                        }
-                    )
-                ) {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(AppTheme.accentLavender.opacity(0.16))
-                                .frame(width: 34, height: 34)
-                            Image(systemName: "circle.lefthalf.filled")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.accentLavender)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("自动适应深浅色外观")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.textPrimary)
-                            Text(isAutoAppearance ? "跟随系统日夜模式自动切换雾白 / 暗夜" : "当前手动锁定为「\(env.appearanceMode.displayName)」")
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.textSecondary)
-                        }
-                    }
-                }
-                .tint(AppTheme.accentPrimary)
-
-                if !isAutoAppearance {
-                    Picker(
-                        "手动外观",
-                        selection: Binding(
-                            get: { env.appearanceMode == .dark ? AppAppearanceMode.dark : AppAppearanceMode.light },
-                            set: { env.appearanceMode = $0 }
-                        )
-                    ) {
-                        Text("雾白浅色").tag(AppAppearanceMode.light)
-                        Text("暗夜深色").tag(AppAppearanceMode.dark)
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
         }
         .padding(14)
         .glassCard(cornerRadius: 22)
@@ -3238,5 +3200,73 @@ private struct CollapsibleBentoDrawer<Content: View>: View {
         }
         .padding(15)
         .glassCard(cornerRadius: 22, tint: isExpanded ? tint : .clear)
+    }
+}
+
+/// Isolated backdrop view so track switches do not invalidate SourcesView's entire scroll hierarchy.
+private struct SettingsBackdropView: View {
+    @Environment(AppEnvironment.self) private var env
+
+    var body: some View {
+        PastelMeshBackground(
+            artworkURL: env.playerService.currentTrack?.artworkURL,
+            artworkOpacity: 0.14
+        )
+    }
+}
+
+/// Isolated sleep-timer row so per-second countdown ticks only redraw this single row.
+private struct SettingsSleepTimerRow: View {
+    @Environment(AppEnvironment.self) private var env
+    let onTap: () -> Void
+
+    private var summaryText: String {
+        let player = env.playerService
+        switch player.sleepTimerMode {
+        case .off:
+            return "未开启"
+        case .endOfTrack:
+            return "播完本曲暂停"
+        case .countdown:
+            let rem = max(0, Int((player.sleepTimerRemaining ?? 0).rounded(.up)))
+            if rem >= 3600 {
+                return String(format: "%d:%02d:%02d 后暂停", rem / 3600, (rem % 3600) / 60, rem % 60)
+            }
+            return String(format: "%02d:%02d 后暂停", rem / 60, rem % 60)
+        }
+    }
+
+    var body: some View {
+        let timerActive = env.playerService.sleepTimerMode.isActive
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AppTheme.accentPrimary.opacity(0.16))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: timerActive ? "moon.zzz.fill" : "timer")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("定时播放")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("设置倒计时或播完当前歌曲后自动暂停")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Text(summaryText)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(timerActive ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.bold())
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

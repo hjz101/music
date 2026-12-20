@@ -280,6 +280,7 @@ struct PastelMeshBackground: View {
 
     @State private var loadedArtwork: UIImage?
     @State private var loadedArtworkURL: URL?
+    @State private var loadedCustomWallpaper: UIImage?
 
     private static let backdropMaxPixels = 160
 
@@ -319,8 +320,7 @@ struct PastelMeshBackground: View {
                     )
                     .allowsHitTesting(false)
 
-                    if let wpURL = themeStore.customWallpaperFileURL,
-                       let wpImage = UIImage(contentsOfFile: wpURL.path) {
+                    if let wpImage = loadedCustomWallpaper {
                         Image(uiImage: wpImage)
                             .resizable()
                             .scaledToFill()
@@ -360,9 +360,22 @@ struct PastelMeshBackground: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
+            .drawingGroup(opaque: true)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
+        .task(id: env?.customThemeStore.revision ?? -1) {
+            guard let wpURL = env?.customThemeStore.customWallpaperFileURL else {
+                loadedCustomWallpaper = nil
+                return
+            }
+            let img = await Task.detached(priority: .utility) {
+                UIImage(contentsOfFile: wpURL.path)
+            }.value
+            if !Task.isCancelled {
+                loadedCustomWallpaper = img
+            }
+        }
         .task(id: artworkURL) {
             guard let artworkURL else {
                 loadedArtwork = nil
@@ -476,33 +489,49 @@ struct GlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 22
     var fillOpacity: Double = 0.56
     var tint: Color = .clear
+    var liveBlur: Bool = false
 
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
         content
             .background {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(isDark ? Color.white.opacity(0.06) : Color.white.opacity(fillOpacity))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(tint.opacity(isDark ? 0.09 : 0.055))
-                    )
+                if liveBlur {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(isDark ? Color.white.opacity(0.06) : Color.white.opacity(fillOpacity))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(tint.opacity(isDark ? 0.09 : 0.055))
+                        )
+                } else {
+                    // Composited frosted card over already-blurred backdrop: avoids per-frame CABackdropLayer
+                    // offscreen blur passes that cause scrolling jank on multi-card pages.
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(
+                            isDark
+                                ? Color(red: 0.11, green: 0.12, blue: 0.17).opacity(0.84)
+                                : Color.white.opacity(min(0.92, max(0.76, fillOpacity + 0.22)))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(tint.opacity(isDark ? 0.11 : 0.065))
+                        )
+                }
             }
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(AppTheme.cardBorderGradient, lineWidth: 1.0)
+                    .strokeBorder(AppTheme.cardBorderGradient, lineWidth: 0.9)
             }
-            .shadow(color: AppTheme.softShadow, radius: 18, y: 8)
+            .shadow(color: AppTheme.softShadow.opacity(0.75), radius: liveBlur ? 18 : 8, y: liveBlur ? 8 : 3)
     }
 }
 
 extension View {
-    func glassCard(cornerRadius: CGFloat = 22, fillOpacity: Double = 0.56, tint: Color = .clear) -> some View {
-        modifier(GlassCardModifier(cornerRadius: cornerRadius, fillOpacity: fillOpacity, tint: tint))
+    func glassCard(cornerRadius: CGFloat = 22, fillOpacity: Double = 0.56, tint: Color = .clear, liveBlur: Bool = false) -> some View {
+        modifier(GlassCardModifier(cornerRadius: cornerRadius, fillOpacity: fillOpacity, tint: tint, liveBlur: liveBlur))
     }
 }
 
