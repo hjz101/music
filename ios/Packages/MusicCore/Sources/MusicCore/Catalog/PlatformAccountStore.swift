@@ -57,6 +57,46 @@ public final class PlatformCookieVault: @unchecked Sendable {
         }
         return nil
     }
+
+    public static func cookieDomains(for platform: PlatformCode) -> [String] {
+        switch platform {
+        case .wy: return ["163.com", "music.163.com"]
+        case .tx: return ["qq.com", "y.qq.com"]
+        case .kg: return ["kugou.com"]
+        case .kw: return ["kuwo.cn"]
+        case .mg: return ["migu.cn"]
+        case .qs: return ["qishui.com", "douyin.com", "qishui"]
+        case .custom: return []
+        }
+    }
+
+    /// Distinguishes genuine logged-in session cookies from anonymous visitor/tracking cookies.
+    public static func hasAuthenticatedCookie(in cookieHeader: String, for platform: PlatformCode) -> Bool {
+        func hasNonEmpty(_ names: [String]) -> Bool {
+            names.contains { name in
+                guard let val = extractCookieValue(named: name, from: cookieHeader) else { return false }
+                let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !trimmed.isEmpty && trimmed != "0" && trimmed.lowercased() != "null"
+            }
+        }
+        switch platform {
+        case .wy:
+            return hasNonEmpty(["MUSIC_U"])
+        case .tx:
+            return hasNonEmpty(["qqmusic_key", "qm_keyst", "p_skey", "skey"])
+                && hasNonEmpty(["uin", "p_uin", "wxuin", "euin"])
+        case .kg:
+            return hasNonEmpty(["KugooID", "t", "kuGoo", "userid"])
+        case .kw:
+            return hasNonEmpty(["userid", "websid", "uid"])
+        case .mg:
+            return hasNonEmpty(["migu_music_status", "migumusic_token", "SESSION", "userId", "migu_cookie_id"])
+        case .qs:
+            return hasNonEmpty(["sessionid", "sessionid_ss", "sid_tt", "uid_tt", "passport_auth_status"])
+        case .custom:
+            return !cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
 }
 
 public struct PlatformAccountSession: Codable, Equatable, Identifiable, Sendable {

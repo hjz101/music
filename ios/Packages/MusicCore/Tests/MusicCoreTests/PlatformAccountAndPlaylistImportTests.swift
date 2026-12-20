@@ -130,4 +130,26 @@ struct PlatformAccountAndPlaylistImportTests {
         #expect(resolved.quality == .flac)
         #expect(resolved.resolverId == "official_account::wy")
     }
+
+    @Test func distinguishesAuthenticatedCookiesFromVisitorCookies() {
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "NMTID=visitor_only", for: .wy) == false)
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "MUSIC_U=token123; __csrf=abc", for: .wy) == true)
+
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "pgv_pvid=12345; ts_uid=999", for: .tx) == false)
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "uin=o123456; qqmusic_key=Q_H_L_63abc", for: .tx) == true)
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "wxuin=987654; qm_keyst=W_X_63xyz", for: .tx) == true)
+
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "kg_mid=anon_id", for: .kg) == false)
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "kg_mid=anon; KugooID=10086; t=abcdef", for: .kg) == true)
+
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "kw_token=csrf_only", for: .kw) == false)
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "kw_token=csrf; userid=889900; websid=xyz", for: .kw) == true)
+
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "mg_anon=1", for: .mg) == false)
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "migu_music_status=true; SESSION=abc", for: .mg) == true)
+
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "ttwid=anon_visitor", for: .qs) == false)
+        #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "sessionid=abc123; uid_tt=999", for: .qs) == true)
+        #expect(PlatformCookieVault.cookieDomains(for: .qs).contains("qishui.com"))
+    }
 }
