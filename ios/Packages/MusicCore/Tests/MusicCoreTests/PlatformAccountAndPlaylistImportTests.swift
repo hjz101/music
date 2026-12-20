@@ -215,4 +215,14 @@ struct PlatformAccountAndPlaylistImportTests {
         )
         #expect(fallbackHit.resolverId == "plugin_a")
     }
+
+    @Test func qqSessionProvidesFallbackAvatarURLFromNumericUin() async {
+        let failingClient = StubHTTPClient { _ in
+            throw OfficialCatalogError.httpError(statusCode: 500, platform: .tx)
+        }
+        let service = OfficialAccountService(httpClient: failingClient, vault: PlatformCookieVault())
+        let session = await service.verifySession(platform: .tx, cookieHeader: "uin=o10086123; qqmusic_key=abc")
+        #expect(session.userId == "10086123")
+        #expect(session.avatarURL?.absoluteString == "https://q1.qlogo.cn/g?b=qq&nk=10086123&s=140")
+    }
 }

@@ -44,6 +44,7 @@ public struct OfficialAccountService: Sendable {
                 platform: .tx,
                 userId: numericUin?.isEmpty == false ? numericUin : rawUin,
                 nickname: (numericUin?.isEmpty == false) ? "QQ音乐 (\(numericUin!))" : "QQ 音乐账号",
+                avatarURL: Self.qqFallbackAvatarURL(uin: numericUin),
                 isVIPHint: false
             )
         case .kg:
@@ -229,7 +230,12 @@ public struct OfficialAccountService: Sendable {
             return nil
         }
         let nick = stringVal(creator["nick"]) ?? "QQ音乐 (\(uin))"
-        let avatar = stringVal(creator["headpic"]).flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://")) }
+        let avatar = stringVal(creator["headpic"])
+            .flatMap { raw -> URL? in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return URL(string: trimmed.replacingOccurrences(of: "http://", with: "https://"))
+            } ?? Self.qqFallbackAvatarURL(uin: uin)
         let vip = (intVal(creator["ifpic"]) ?? 0) > 0
         return PlatformAccountSession(
             platform: .tx,
@@ -238,6 +244,11 @@ public struct OfficialAccountService: Sendable {
             avatarURL: avatar,
             isVIPHint: vip
         )
+    }
+
+    public static func qqFallbackAvatarURL(uin: String?) -> URL? {
+        guard let digits = uin?.filter(\.isNumber), digits.count >= 5 else { return nil }
+        return URL(string: "https://q1.qlogo.cn/g?b=qq&nk=\(digits)&s=140")
     }
 
     private func fetchQQUserPlaylists(userId: String?, cookie: String) async throws -> [RemotePlaylist] {

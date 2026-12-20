@@ -33,6 +33,7 @@ struct DiscoverHomeFeedView: View {
     @State private var showAlbumsSheetMode: AlbumSheetMode?
     @State private var trackListSheetMode: TrackListSheetMode?
     @State private var showAllPlaylistsSheet = false
+    @State private var showPlatformAccountsSheet = false
     @State private var trackForPlaylist: Track?
 
     private enum AlbumSheetMode: String, Identifiable {
@@ -329,6 +330,14 @@ struct DiscoverHomeFeedView: View {
             .task(id: "\(selectedPlatformCode)|\(matchingProviders.map(\.sourceId).joined(separator: ","))") {
                 await loadFeed(forceRefresh: false)
             }
+            .task(id: activePlatform.code) {
+                await hydrateActiveAccountAvatarIfNeeded()
+            }
+            .sheet(isPresented: $showPlatformAccountsSheet) {
+                PlatformAccountsView()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
             .sheet(isPresented: $showAllChartsSheet) {
                 allChartsSheet
                     .environment(env)
@@ -371,42 +380,118 @@ struct DiscoverHomeFeedView: View {
     // MARK: - Sticky Top Bar (Platform Switcher + Search Pill + Quick Platform Strip)
 
     private var stickyPlatformSearchHeader: some View {
-        VStack(spacing: 8) {
+        let activeSession = env.platformAccountStore.session(for: activePlatform)
+        let resolvedAvatarURL: URL? = activeSession?.avatarURL
+            ?? (activePlatform == .tx ? OfficialAccountService.qqFallbackAvatarURL(uin: activeSession?.userId) : nil)
+
+        return VStack(spacing: 8) {
             HStack(spacing: 10) {
                 Menu {
-                    ForEach(Self.platformChoices) { choice in
+                    Section("平台账号") {
                         Button {
-                            guard selectedPlatformCode != choice.code.code else { return }
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            selectedPlatformCode = choice.code.code
+                            showPlatformAccountsSheet = true
                         } label: {
-                            if choice.code.code == selectedPlatformCode {
-                                Label(choice.title, systemImage: "checkmark")
+                            if let activeSession {
+                                Label("已登录：\(activeSession.nickname)（管理账号）", systemImage: "person.crop.circle.badge.checkmark")
                             } else {
-                                Text(choice.title)
+                                Label("登录 \(activePlatformChoice.title) / 管理平台账号", systemImage: "person.crop.circle.badge.plus")
+                            }
+                        }
+                    }
+
+                    Section("切换发现平台") {
+                        ForEach(Self.platformChoices) { choice in
+                            let choiceLoggedIn = env.platformAccountStore.session(for: choice.code) != nil
+                            let rowTitle = choiceLoggedIn ? "\(choice.title) · 已登录" : choice.title
+                            Button {
+                                guard selectedPlatformCode != choice.code.code else { return }
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                selectedPlatformCode = choice.code.code
+                            } label: {
+                                if choice.code.code == selectedPlatformCode {
+                                    Label(rowTitle, systemImage: "checkmark")
+                                } else {
+                                    Text(rowTitle)
+                                }
                             }
                         }
                     }
                 } label: {
-                    ZStack {
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: activePlatformChoice.gradient,
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
+                    ZStack(alignment: .bottomTrailing) {
+                        if let resolvedAvatarURL {
+                            ArtworkView(
+                                url: resolvedAvatarURL,
+                                seed: activeSession?.nickname ?? activePlatformChoice.shortMark,
+                                cornerRadius: 20,
+                                icon: "person.fill",
+                                iconSize: 18
                             )
                             .frame(width: 40, height: 40)
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 1))
-                            .shadow(color: activePlatformChoice.gradient[0].opacity(0.38), radius: 8, y: 3)
+                            .clipShape(Circle())
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: activePlatformChoice.gradient,
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 1.8
+                                    )
+                            )
+                            .shadow(color: activePlatformChoice.gradient[0].opacity(0.32), radius: 7, y: 2.5)
 
-                        Text(activePlatformChoice.shortMark)
-                            .font(.system(size: 16, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
+                            // Small platform mark badge at bottom-right so active platform stays clear
+                            ZStack {
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: activePlatformChoice.gradient,
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .frame(width: 15, height: 15)
+                                    .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.2))
+                                Text(activePlatformChoice.shortMark)
+                                    .font(.system(size: 8.5, weight: .black, design: .rounded))
+                                    .foregroundStyle(.white)
+                            }
+                            .offset(x: 2, y: 2)
+                        } else {
+                            ZStack {
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: activePlatformChoice.gradient,
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .frame(width: 40, height: 40)
+                                    .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 1))
+                                    .shadow(color: activePlatformChoice.gradient[0].opacity(0.38), radius: 8, y: 3)
+
+                                Text(activePlatformChoice.shortMark)
+                                    .font(.system(size: 16, weight: .black, design: .rounded))
+                                    .foregroundStyle(.white)
+                            }
+
+                            if activeSession != nil {
+                                Circle()
+                                    .fill(AppTheme.accentMint)
+                                    .frame(width: 11, height: 11)
+                                    .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.5))
+                                    .offset(x: 1, y: 1)
+                            }
+                        }
                     }
+                    .frame(width: 40, height: 40)
                 }
-                .accessibilityLabel("切换发现平台（当前：\(activePlatformChoice.title)）")
+                .accessibilityLabel(
+                    activeSession.map { "\(activePlatformChoice.title) 已登录账号 \($0.nickname)，点击切换平台或管理账号" }
+                        ?? "切换发现平台（当前：\(activePlatformChoice.title)）"
+                )
 
                 Button {
                     env.openSearchTab()
@@ -1460,5 +1545,20 @@ struct DiscoverHomeFeedView: View {
     private func formatDuration(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds.rounded()))
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    /// Backfills avatar URL for previously saved sessions whose profile image was not yet fetched.
+    private func hydrateActiveAccountAvatarIfNeeded() async {
+        let platform = activePlatform
+        guard let session = env.platformAccountStore.session(for: platform),
+              session.avatarURL == nil,
+              let cookie = env.platformAccountStore.cookieHeader(for: platform),
+              !cookie.isEmpty else {
+            return
+        }
+        let refreshed = await OfficialAccountService().verifySession(platform: platform, cookieHeader: cookie)
+        if refreshed.avatarURL != nil || refreshed.nickname != session.nickname {
+            try? env.platformAccountStore.saveAccount(session: refreshed, cookieHeader: cookie)
+        }
     }
 }
