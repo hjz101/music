@@ -436,7 +436,9 @@ struct NowPlayingRecommendPage: View {
 
     private func audioSpecSummary(_ track: Track) -> String {
         var parts: [String] = []
-        if let plat = track.platformCode {
+        if let resolverId = player.activeResolverId {
+            parts.append(env.playbackRouteDisplay(for: resolverId).shortLabel)
+        } else if let plat = track.platformCode {
             parts.append(plat.displayName)
         } else if track.sourceKind == .local {
             parts.append("本地曲库")

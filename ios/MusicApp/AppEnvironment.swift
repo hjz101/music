@@ -1263,4 +1263,69 @@ final class AppEnvironment {
             libraryStore.updateTrackMetadata(localTrack)
         }
     }
+
+    struct PlaybackRouteDisplay {
+        let shortLabel: String
+        let detailLabel: String
+        let icon: String
+        let isOfficial: Bool
+    }
+
+    /// Formats `AudioPlayerService.activeResolverId` into a human-readable channel label so the user
+    /// can immediately tell official API streams, JS plugin resolvers, local files, and caches apart.
+    func playbackRouteDisplay(for resolverId: String) -> PlaybackRouteDisplay {
+        if resolverId == "local" {
+            return PlaybackRouteDisplay(shortLabel: "本地文件", detailLabel: "本地文件", icon: "internaldrive", isOfficial: false)
+        }
+        if resolverId == "offline" {
+            return PlaybackRouteDisplay(shortLabel: "本地离线", detailLabel: "本地离线下载", icon: "arrow.down.circle.fill", isOfficial: false)
+        }
+        if resolverId == "cache" {
+            return PlaybackRouteDisplay(shortLabel: "本地缓存", detailLabel: "本地边听边存缓存", icon: "bolt.circle.fill", isOfficial: false)
+        }
+        if resolverId == "official_account" || resolverId.hasPrefix("official_account::") {
+            let suffix = resolverId.hasPrefix("official_account::")
+                ? String(resolverId.dropFirst("official_account::".count))
+                : ""
+            let platform = suffix.isEmpty ? nil : PlatformCode.normalize(suffix)
+            let shortPlatform: String? = {
+                switch platform {
+                case .wy: return "网易云"
+                case .tx: return "QQ"
+                case .kg: return "酷狗"
+                case .kw: return "酷我"
+                case .mg: return "咪咕"
+                case .qs: return "汽水"
+                default: return nil
+                }
+            }()
+            let short = shortPlatform.map { "官方直链 · \($0)" } ?? "官方直链"
+            let detail = platform.map { "官方直链（\($0.displayName)）" } ?? "官方账号直链"
+            return PlaybackRouteDisplay(shortLabel: short, detailLabel: detail, icon: "checkmark.seal.fill", isOfficial: true)
+        }
+        if resolverId.hasPrefix("webdav.") {
+            let id = String(resolverId.dropFirst("webdav.".count))
+            let name = remoteLibraryManager.sources.first(where: { $0.sourceId == id })?.name ?? "WebDAV"
+            return PlaybackRouteDisplay(shortLabel: name, detailLabel: "WebDAV（\(name)）", icon: "server.rack", isOfficial: false)
+        }
+        if resolverId.hasPrefix("opensubsonic.") {
+            let id = String(resolverId.dropFirst("opensubsonic.".count))
+            let name = remoteLibraryManager.sources.first(where: { $0.sourceId == id })?.name ?? "OpenSubsonic"
+            return PlaybackRouteDisplay(shortLabel: name, detailLabel: "OpenSubsonic（\(name)）", icon: "server.rack", isOfficial: false)
+        }
+        let pluginName = pluginManager.installedPlugins.first(where: { $0.pluginId == resolverId })?.name ?? resolverId
+        let trimmedName: String = {
+            if let idx = pluginName.firstIndex(where: { $0 == "(" || $0 == "（" }) {
+                let head = pluginName[..<idx].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !head.isEmpty { return head }
+            }
+            return pluginName
+        }()
+        return PlaybackRouteDisplay(
+            shortLabel: "JS · \(trimmedName)",
+            detailLabel: "JS 音源（\(pluginName)）",
+            icon: "puzzlepiece.extension.fill",
+            isOfficial: false
+        )
+    }
 }

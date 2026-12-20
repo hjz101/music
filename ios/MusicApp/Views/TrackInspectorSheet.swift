@@ -218,7 +218,8 @@ struct TrackInspectorSheet: View {
                             infoRow("平台标识", value: platform.code.uppercased())
                         }
                         if let resolverId = activeResolverId {
-                            infoRow("播放解析器", value: resolverId)
+                            let route = env.playbackRouteDisplay(for: resolverId)
+                            infoRow("播放通道", value: route.detailLabel)
                         }
                         if let quality = activeQuality {
                             infoRow("当前音质档位", value: quality.displayName)

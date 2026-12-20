@@ -801,10 +801,11 @@ struct NowPlayingView: View {
             }
             return player.qualityVerified ? "\(qualityShort) ✓" : qualityShort
         }()
+        let routeDisplay = player.activeResolverId.map { env.playbackRouteDisplay(for: $0) }
         let pillTitle: String = {
             var parts: [String] = []
-            if let resolverId = player.activeResolverId {
-                parts.append(shortSourceLabel(for: resolverId))
+            if let routeDisplay {
+                parts.append(routeDisplay.shortLabel)
             }
             parts.append(qualityText)
             if abs(activeRate - 1.0) > 0.01 {
@@ -814,6 +815,11 @@ struct NowPlayingView: View {
         }()
 
         Menu {
+            if let routeDisplay {
+                Section("当前播放通道") {
+                    Label(routeDisplay.detailLabel, systemImage: routeDisplay.icon)
+                }
+            }
             Section("切换音质") {
                 ForEach(AudioQuality.allCases, id: \.self) { quality in
                     Button {
@@ -870,6 +876,11 @@ struct NowPlayingView: View {
             }
         } label: {
             HStack(spacing: 5) {
+                if let routeDisplay {
+                    Image(systemName: routeDisplay.icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(routeDisplay.isOfficial ? AppTheme.accentMint : dynamicAccentPrimary)
+                }
                 Text(pillTitle)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.textPrimary)
@@ -1098,16 +1109,6 @@ struct NowPlayingView: View {
         }
     }
 
-    private func shortSourceLabel(for resolverId: String) -> String {
-        let full = sourceLabel(for: resolverId)
-        // Strip trailing parenthetical promo suffixes like "(赞助版)" so the center pill stays crisp.
-        if let idx = full.firstIndex(where: { $0 == "(" || $0 == "（" }) {
-            let trimmed = full[..<idx].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return full
-    }
-
     private func formatPlaybackRate(_ rate: Float) -> String {
         if abs(rate - Float(Int(rate))) < 0.001 {
             return String(format: "%.1fx", rate)
@@ -1138,21 +1139,6 @@ struct NowPlayingView: View {
         case .master: return "MASTER"
         default: return quality.rawValue.uppercased()
         }
-    }
-
-    private func sourceLabel(for resolverId: String) -> String {
-        if resolverId == "local" { return "本地文件" }
-        if resolverId == "offline" { return "本地离线" }
-        if resolverId == "cache" { return "本地缓存" }
-        if resolverId.hasPrefix("webdav.") {
-            let id = String(resolverId.dropFirst("webdav.".count))
-            return env.remoteLibraryManager.sources.first(where: { $0.sourceId == id })?.name ?? "WebDAV"
-        }
-        if resolverId.hasPrefix("opensubsonic.") {
-            let id = String(resolverId.dropFirst("opensubsonic.".count))
-            return env.remoteLibraryManager.sources.first(where: { $0.sourceId == id })?.name ?? "OpenSubsonic"
-        }
-        return env.pluginManager.installedPlugins.first(where: { $0.pluginId == resolverId })?.name ?? resolverId
     }
 
     private func beginTemporaryFastForward() {
