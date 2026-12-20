@@ -13,6 +13,8 @@ struct NowPlayingRecommendPage: View {
     let accentPrimary: Color
     let onSelectEntity: (MusicEntityQuery) -> Void
     let onOpenInspector: () -> Void
+    var onOpenComments: (() -> Void)? = nil
+    var onOpenMV: (() -> Void)? = nil
 
     @State private var artistTracks: [Track] = []
     @State private var albumTracks: [Track] = []
@@ -182,6 +184,18 @@ struct NowPlayingRecommendPage: View {
                                     artworkURL: track.artworkURL
                                 )
                             )
+                        }
+                    }
+
+                    if let onOpenComments {
+                        quickMetaPill(icon: "text.bubble.fill", title: "精彩热评") {
+                            onOpenComments()
+                        }
+                    }
+
+                    if let onOpenMV {
+                        quickMetaPill(icon: "play.rectangle.fill", title: "官方 MV") {
+                            onOpenMV()
                         }
                     }
 

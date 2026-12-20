@@ -34,6 +34,7 @@ struct DiscoverHomeFeedView: View {
     @State private var trackListSheetMode: TrackListSheetMode?
     @State private var showAllPlaylistsSheet = false
     @State private var showPlatformAccountsSheet = false
+    @State private var showSongRecognitionSheet = false
     @State private var trackForPlaylist: Track?
 
     private enum AlbumSheetMode: String, Identifiable {
@@ -338,6 +339,13 @@ struct DiscoverHomeFeedView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+            .sheet(isPresented: $showSongRecognitionSheet) {
+                SongRecognitionSheet()
+                    .environment(env)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
             .sheet(isPresented: $showAllChartsSheet) {
                 allChartsSheet
                     .environment(env)
@@ -525,6 +533,20 @@ struct DiscoverHomeFeedView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("打开搜索")
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showSongRecognitionSheet = true
+                } label: {
+                    Image(systemName: "shazam.logo.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                        .frame(width: 40, height: 40)
+                        .background(AppTheme.surfacePill, in: Circle())
+                        .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("听歌识曲")
             }
             .padding(.horizontal, 16)
 
