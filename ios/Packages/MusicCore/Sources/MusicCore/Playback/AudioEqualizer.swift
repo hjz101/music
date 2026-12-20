@@ -98,6 +98,37 @@ public enum HeadphoneEQProfile: String, Codable, CaseIterable, Identifiable, Sen
     }
 }
 
+/// Spatial room reverb presets for real-time Schroeder comb-filter ambience.
+public enum ReverbPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off
+    case studio
+    case concertHall
+    case cathedral
+    case stadium
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "关闭"
+        case .studio: return "录音棚"
+        case .concertHall: return "音乐厅"
+        case .cathedral: return "教堂"
+        case .stadium: return "体育场"
+        }
+    }
+
+    var params: (wet: Float, feedback: Float, damp: Float) {
+        switch self {
+        case .off: return (0, 0, 0)
+        case .studio: return (0.14, 0.42, 0.35)
+        case .concertHall: return (0.24, 0.62, 0.28)
+        case .cathedral: return (0.34, 0.76, 0.20)
+        case .stadium: return (0.30, 0.70, 0.42)
+        }
+    }
+}
+
 public struct EqualizerSettings: Codable, Equatable, Sendable {
     public static let bandFrequenciesHz: [Double] = [60, 230, 910, 3600, 14000]
     public static let bandLabels: [String] = ["60Hz", "230Hz", "910Hz", "3.6k", "14k"]
@@ -122,6 +153,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     public var balance: Double
     public var stereoWidth: Double
     public var vocalRemovalEnabled: Bool
+    public var vocalBoostEnabled: Bool
+    public var bassBoostLevel: Double
+    public var reverbPreset: ReverbPreset
     public var crossfeedEnabled: Bool
     public var loudnessNormalizationEnabled: Bool
     public var replayGainEnabled: Bool
@@ -139,6 +173,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         headphoneProfile: HeadphoneEQProfile = .none,
         stereoWidth: Double = 1.0,
         vocalRemovalEnabled: Bool = false,
+        vocalBoostEnabled: Bool = false,
+        bassBoostLevel: Double = 0,
+        reverbPreset: ReverbPreset = .off,
         crossfeedEnabled: Bool = false,
         replayGainEnabled: Bool = false,
         silenceSkipEnabled: Bool = false
@@ -153,6 +190,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.balance = Self.normalizedBalance(balance)
         self.stereoWidth = Self.normalizedStereoWidth(stereoWidth)
         self.vocalRemovalEnabled = vocalRemovalEnabled
+        self.vocalBoostEnabled = vocalBoostEnabled && !vocalRemovalEnabled
+        self.bassBoostLevel = Self.normalizedUnit(bassBoostLevel)
+        self.reverbPreset = reverbPreset
         self.crossfeedEnabled = crossfeedEnabled
         self.loudnessNormalizationEnabled = loudnessNormalizationEnabled
         self.replayGainEnabled = replayGainEnabled
@@ -175,7 +215,13 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.balance = Self.normalizedBalance(rawBalance)
         let rawWidth = try container.decodeIfPresent(Double.self, forKey: .stereoWidth) ?? 1.0
         self.stereoWidth = Self.normalizedStereoWidth(rawWidth)
-        self.vocalRemovalEnabled = try container.decodeIfPresent(Bool.self, forKey: .vocalRemovalEnabled) ?? false
+        let vocalRem = try container.decodeIfPresent(Bool.self, forKey: .vocalRemovalEnabled) ?? false
+        self.vocalRemovalEnabled = vocalRem
+        let vocalBoost = try container.decodeIfPresent(Bool.self, forKey: .vocalBoostEnabled) ?? false
+        self.vocalBoostEnabled = vocalBoost && !vocalRem
+        let rawBass = try container.decodeIfPresent(Double.self, forKey: .bassBoostLevel) ?? 0
+        self.bassBoostLevel = Self.normalizedUnit(rawBass)
+        self.reverbPreset = try container.decodeIfPresent(ReverbPreset.self, forKey: .reverbPreset) ?? .off
         self.crossfeedEnabled = try container.decodeIfPresent(Bool.self, forKey: .crossfeedEnabled) ?? false
         self.loudnessNormalizationEnabled = try container.decodeIfPresent(Bool.self, forKey: .loudnessNormalizationEnabled) ?? false
         self.replayGainEnabled = try container.decodeIfPresent(Bool.self, forKey: .replayGainEnabled) ?? false
@@ -183,10 +229,11 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     }
 
     public var hasNonFlatBands: Bool {
+        let extraCurve = bassBoostLevel >= 0.02 || vocalBoostEnabled || headphoneProfile != .none
         if use10BandMode {
-            return tenBandGainsDB.contains { abs($0) >= 0.05 } || headphoneProfile != .none
+            return tenBandGainsDB.contains { abs($0) >= 0.05 } || extraCurve
         }
-        return bandGainsDB.contains { abs($0) >= 0.05 } || headphoneProfile != .none
+        return bandGainsDB.contains { abs($0) >= 0.05 } || extraCurve
     }
 
     public var isEffectivelyActive: Bool {
@@ -195,6 +242,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
             || abs(balance) >= 0.01
             || abs(stereoWidth - 1.0) >= 0.01
             || vocalRemovalEnabled
+            || vocalBoostEnabled
+            || bassBoostLevel >= 0.02
+            || reverbPreset != .off
             || crossfeedEnabled
             || loudnessNormalizationEnabled
             || replayGainEnabled
@@ -256,6 +306,11 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         return min(maxBalance, max(minBalance, value))
     }
 
+    public static func normalizedUnit(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(1.0, max(0.0, value))
+    }
+
     public static func normalizedStereoWidth(_ value: Double) -> Double {
         guard value.isFinite else { return 1.0 }
         return min(maxStereoWidth, max(minStereoWidth, value))
@@ -308,6 +363,9 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
     let rightGain: Float
     let stereoWidth: Float
     let vocalRemovalEnabled: Bool
+    let reverbWet: Float
+    let reverbFeedback: Float
+    let reverbDamp: Float
     let crossfeedEnabled: Bool
     let loudnessNormalizationEnabled: Bool
     let isBypass: Bool
@@ -325,6 +383,10 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
         self.rightGain = clampedBalance < -0.01 ? Float(1.0 + clampedBalance) : 1.0
         self.stereoWidth = Float(EqualizerSettings.normalizedStereoWidth(settings.stereoWidth))
         self.vocalRemovalEnabled = settings.isEnabled && settings.vocalRemovalEnabled
+        let rp = settings.isEnabled ? settings.reverbPreset.params : (wet: Float(0), feedback: Float(0), damp: Float(0))
+        self.reverbWet = rp.wet
+        self.reverbFeedback = rp.feedback
+        self.reverbDamp = rp.damp
         self.crossfeedEnabled = settings.isEnabled && settings.crossfeedEnabled
         self.loudnessNormalizationEnabled = settings.isEnabled && settings.loudnessNormalizationEnabled
 
@@ -336,14 +398,25 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
             return
         }
 
-        let useTenBand = settings.use10BandMode || settings.headphoneProfile != .none
+        let bassLevel = EqualizerSettings.normalizedUnit(settings.bassBoostLevel)
+        let vocalBoost = settings.vocalBoostEnabled && !settings.vocalRemovalEnabled
+        let useTenBand = settings.use10BandMode
+            || settings.headphoneProfile != .none
+            || bassLevel >= 0.02
+            || vocalBoost
         if useTenBand {
             let baseTen = settings.use10BandMode
                 ? EqualizerSettings.normalizedTenBandGains(settings.tenBandGainsDB)
                 : EqualizerSettings.interpolate5To10Bands(settings.bandGainsDB)
             let comp = settings.headphoneProfile.tenBandCompensationDB
+            let bassCurve: [Double] = [7.5, 6.0, 3.2, 1.0, 0, 0, 0, 0, 0, 0]
+            let vocalCurve: [Double] = [-1.0, -0.5, 0, 0.5, 1.5, 3.5, 4.0, 2.5, 0.5, 0]
             let combined = (0..<10).map { idx in
-                max(EqualizerSettings.minGainDB, min(EqualizerSettings.maxGainDB, baseTen[idx] + comp[idx]))
+                let raw = baseTen[idx]
+                    + comp[idx]
+                    + (bassLevel >= 0.02 ? bassCurve[idx] * bassLevel : 0)
+                    + (vocalBoost ? vocalCurve[idx] : 0)
+                return max(EqualizerSettings.minGainDB, min(EqualizerSettings.maxGainDB, raw))
             }
             if combined.contains(where: { abs($0) >= 0.05 }) {
                 var coefficients: [Double] = []
@@ -389,6 +462,7 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
             || abs(self.rightGain - 1.0) >= 0.001
             || abs(self.stereoWidth - 1.0) >= 0.01
             || self.vocalRemovalEnabled
+            || self.reverbWet >= 0.01
             || self.crossfeedEnabled
             || self.loudnessNormalizationEnabled
         self.isBypass = (self.setup == nil && !hasGainOrStereoStage)
@@ -416,6 +490,20 @@ public final class EqualizerDSP: @unchecked Sendable {
     private var crossfeedLPStateL: Float = 0
     private var crossfeedLPStateR: Float = 0
 
+    // Pre-allocated Schroeder stereo comb-filter reverb ring buffers (zero heap allocation on render thread).
+    private var reverbBufL0: [Float]
+    private var reverbBufL1: [Float]
+    private var reverbBufR0: [Float]
+    private var reverbBufR1: [Float]
+    private var reverbIdxL0: Int = 0
+    private var reverbIdxL1: Int = 0
+    private var reverbIdxR0: Int = 0
+    private var reverbIdxR1: Int = 0
+    private var reverbDampL0: Float = 0
+    private var reverbDampL1: Float = 0
+    private var reverbDampR0: Float = 0
+    private var reverbDampR1: Float = 0
+
     // Real-time slow-RMS loudness normalizer state (linked across all active channels).
     private static let targetRMS: Float = 0.1585      // ~ -16 dBFS
     private static let silenceFloorRMS: Float = 0.0056 // ~ -45 dBFS
@@ -442,6 +530,11 @@ public final class EqualizerDSP: @unchecked Sendable {
         self.channelScratch = (0..<safeChannels).map { _ in Array(repeating: 0, count: safeFrames) }
         self.vocalBassAlpha = Float(1.0 - exp(-2.0 * Double.pi * 180.0 / self.sampleRate))
         self.crossfeedAlpha = Float(1.0 - exp(-2.0 * Double.pi * 700.0 / self.sampleRate))
+        let scale = self.sampleRate / 44100.0
+        self.reverbBufL0 = Array(repeating: 0, count: max(64, Int((1307.0 * scale).rounded())))
+        self.reverbBufL1 = Array(repeating: 0, count: max(64, Int((1619.0 * scale).rounded())))
+        self.reverbBufR0 = Array(repeating: 0, count: max(64, Int((1361.0 * scale).rounded())))
+        self.reverbBufR1 = Array(repeating: 0, count: max(64, Int((1693.0 * scale).rounded())))
     }
 
     public func configure(settings: EqualizerSettings, trackReplayGainDB: Double = 0) {
@@ -467,6 +560,13 @@ public final class EqualizerDSP: @unchecked Sendable {
         if !nextPlan.crossfeedEnabled || !previous.crossfeedEnabled {
             crossfeedLPStateL = 0
             crossfeedLPStateR = 0
+        }
+        if nextPlan.reverbWet < 0.01 || previous.reverbWet < 0.01 {
+            for i in reverbBufL0.indices { reverbBufL0[i] = 0 }
+            for i in reverbBufL1.indices { reverbBufL1[i] = 0 }
+            for i in reverbBufR0.indices { reverbBufR0[i] = 0 }
+            for i in reverbBufR1.indices { reverbBufR1[i] = 0 }
+            reverbDampL0 = 0; reverbDampL1 = 0; reverbDampR0 = 0; reverbDampR1 = 0
         }
         if !nextPlan.loudnessNormalizationEnabled || previous.isBypass {
             smoothedRMS = Self.targetRMS
@@ -518,6 +618,59 @@ public final class EqualizerDSP: @unchecked Sendable {
             }
             crossfeedLPStateL = lpL.isFinite ? lpL : 0
             crossfeedLPStateR = lpR.isFinite ? lpR : 0
+        }
+        if plan.reverbWet >= 0.01 {
+            let wet = plan.reverbWet
+            let dry = max(0.65, 1.0 - wet * 0.45)
+            let fb = plan.reverbFeedback
+            let damp = plan.reverbDamp
+            let oneMinusDamp = 1.0 - damp
+            let nL0 = reverbBufL0.count
+            let nL1 = reverbBufL1.count
+            let nR0 = reverbBufR0.count
+            let nR1 = reverbBufR1.count
+            var iL0 = reverbIdxL0
+            var iL1 = reverbIdxL1
+            var iR0 = reverbIdxR0
+            var iR1 = reverbIdxR1
+            var dL0 = reverbDampL0
+            var dL1 = reverbDampL1
+            var dR0 = reverbDampR0
+            var dR1 = reverbDampR1
+
+            for i in 0..<count {
+                let inL = left[i]
+                let inR = right[i]
+                let outL0 = reverbBufL0[iL0]
+                let outL1 = reverbBufL1[iL1]
+                let outR0 = reverbBufR0[iR0]
+                let outR1 = reverbBufR1[iR1]
+
+                dL0 = outL0 * oneMinusDamp + dL0 * damp
+                dL1 = outL1 * oneMinusDamp + dL1 * damp
+                dR0 = outR0 * oneMinusDamp + dR0 * damp
+                dR1 = outR1 * oneMinusDamp + dR1 * damp
+
+                reverbBufL0[iL0] = inL + dL0 * fb
+                reverbBufL1[iL1] = inL + dL1 * fb
+                reverbBufR0[iR0] = inR + dR0 * fb
+                reverbBufR1[iR1] = inR + dR1 * fb
+
+                iL0 = (iL0 + 1) % nL0
+                iL1 = (iL1 + 1) % nL1
+                iR0 = (iR0 + 1) % nR0
+                iR1 = (iR1 + 1) % nR1
+
+                let wetL = 0.5 * (outL0 + outL1)
+                let wetR = 0.5 * (outR0 + outR1)
+                left[i] = inL * dry + wetL * wet
+                right[i] = inR * dry + wetR * wet
+            }
+            reverbIdxL0 = iL0; reverbIdxL1 = iL1; reverbIdxR0 = iR0; reverbIdxR1 = iR1
+            reverbDampL0 = dL0.isFinite ? dL0 : 0
+            reverbDampL1 = dL1.isFinite ? dL1 : 0
+            reverbDampR0 = dR0.isFinite ? dR0 : 0
+            reverbDampR1 = dR1.isFinite ? dR1 : 0
         }
     }
 

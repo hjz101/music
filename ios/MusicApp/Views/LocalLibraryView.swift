@@ -23,6 +23,8 @@ struct LocalLibraryView: View {
     @State private var selectedIds: Set<String> = []
     @State private var showBatchPlaylistSheet = false
     @State private var showFilenameTagSheet = false
+    @State private var showAutoScraperSheet = false
+    @State private var showCueSheetPlayer = false
     @State private var showWiFiTransfer = false
     @State private var showLosslessTranscoder = false
 
@@ -335,6 +337,16 @@ struct LocalLibraryView: View {
                     }
                     Divider()
                     Button {
+                        showAutoScraperSheet = true
+                    } label: {
+                        Label("联网自动刮削封面与标签", systemImage: "sparkles.rectangle.stack")
+                    }
+                    Button {
+                        showCueSheetPlayer = true
+                    } label: {
+                        Label("导入 .cue 整轨分轨", systemImage: "opticaldisc")
+                    }
+                    Button {
                         showFilenameTagSheet = true
                     } label: {
                         Label("文件名智能反推标签", systemImage: "wand.and.stars")
@@ -361,6 +373,16 @@ struct LocalLibraryView: View {
         }
         .sheet(isPresented: $showFilenameTagSheet) {
             BatchFilenameTagSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showAutoScraperSheet) {
+            LocalAutoScraperSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showCueSheetPlayer) {
+            LocalCueSheetPlayerView()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }

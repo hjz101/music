@@ -236,13 +236,16 @@ struct EqualizerSheet: View {
                                     set: { enabled in
                                         var next = env.equalizerSettings
                                         next.vocalRemovalEnabled = enabled
-                                        if enabled { next.isEnabled = true }
+                                        if enabled {
+                                            next.vocalBoostEnabled = false
+                                            next.isEnabled = true
+                                        }
                                         env.equalizerSettings = next
                                     }
                                 )
                             ) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("人声消除（伴奏模式）")
+                                    Text("人声消除（KTV 伴奏模式）")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(AppTheme.textPrimary)
                                     Text("衰减居中人声频段同时保留 180Hz 以下低频鼓点")
@@ -251,6 +254,98 @@ struct EqualizerSheet: View {
                                 }
                             }
                             .tint(AppTheme.accentPrimary)
+
+                            Divider().opacity(0.35)
+
+                            Toggle(
+                                isOn: Binding(
+                                    get: { env.equalizerSettings.vocalBoostEnabled },
+                                    set: { enabled in
+                                        var next = env.equalizerSettings
+                                        next.vocalBoostEnabled = enabled
+                                        if enabled {
+                                            next.vocalRemovalEnabled = false
+                                            next.isEnabled = true
+                                        }
+                                        env.equalizerSettings = next
+                                    }
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("清晰人声增强")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("提亮 1k–4kHz 人声频段，流行与有声书对白更通透")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .tint(AppTheme.accentPrimary)
+
+                            Divider().opacity(0.35)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("独立低音增强（Bass Boost）")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                        Text("叠加 31–125Hz 低频搁架增强，不覆盖自定义 EQ 曲线")
+                                            .font(.caption2)
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                    }
+                                    Spacer()
+                                    Text("\(Int((settings.bassBoostLevel * 100).rounded()))%")
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(settings.bassBoostLevel >= 0.02 ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { env.equalizerSettings.bassBoostLevel },
+                                        set: { newVal in
+                                            var next = env.equalizerSettings
+                                            let snapped = (newVal * 20).rounded() / 20
+                                            next.bassBoostLevel = snapped < 0.03 ? 0 : snapped
+                                            if next.bassBoostLevel >= 0.02 { next.isEnabled = true }
+                                            env.equalizerSettings = next
+                                        }
+                                    ),
+                                    in: 0...1
+                                )
+                                .tint(AppTheme.accentPrimary)
+                            }
+
+                            Divider().opacity(0.35)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("空间混响（3D 声场）")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(ReverbPreset.allCases) { room in
+                                            let selected = settings.reverbPreset == room
+                                            Button {
+                                                var next = env.equalizerSettings
+                                                next.reverbPreset = room
+                                                if room != .off { next.isEnabled = true }
+                                                env.equalizerSettings = next
+                                            } label: {
+                                                Text(room.displayName)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(selected ? AppTheme.accentInkForeground : AppTheme.textSecondary)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 6)
+                                                    .background(
+                                                        selected ? AppTheme.accentInk : AppTheme.surfaceSubtle,
+                                                        in: Capsule()
+                                                    )
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
 
                             Divider().opacity(0.35)
 
