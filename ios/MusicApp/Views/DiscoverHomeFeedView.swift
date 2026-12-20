@@ -233,32 +233,8 @@ struct DiscoverHomeFeedView: View {
 
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 24) {
-                            if !featuredCharts.isEmpty {
-                                featuredChartsGrid
-                            } else if isLoading {
-                                featuredLoadingPlaceholders
-                            }
-
-                            quickEntryPillsRow
-
-                            if !dailyTracks.isEmpty || !freshTracks.isEmpty || !env.libraryStore.favorites.isEmpty {
-                                DiscoverDailyRoamRow(
-                                    dailyTracks: dailyTracks,
-                                    platformShortTitle: activePlatformChoice.shortTitle,
-                                    hasPersonalLibrary: !env.libraryStore.favorites.isEmpty || !env.allCuratableTracks.isEmpty,
-                                    onOpenDaily30: {
-                                        if !dailyTracks.isEmpty {
-                                            trackListSheetMode = .daily30
-                                        }
-                                    },
-                                    onPlayDaily30: {
-                                        guard !dailyTracks.isEmpty else { return }
-                                        env.playerService.play(tracks: dailyTracks, startIndex: 0)
-                                    },
-                                    onStartRoam: {
-                                        startDiscoverRoamRadio()
-                                    }
-                                )
+                            ForEach(env.uiLayoutStore.visibleDiscoverSections) { section in
+                                discoverSectionView(for: section)
                             }
 
                             if let roamToastMessage {
@@ -288,35 +264,6 @@ struct DiscoverHomeFeedView: View {
                             } else if hasCompletedInitialLoad && !isLoading && isFeedCompletelyEmpty {
                                 emptyStateCard
                             }
-
-                            if !freshTrackPages.isEmpty {
-                                freshTracksSection
-                            }
-
-                            if !recommendSheets.isEmpty || selectedPlaylistTag != "推荐" {
-                                discoverPlaylistsSection
-                            }
-
-                            if !rankedHorizontalCharts.isEmpty {
-                                horizontalTopChartsSection
-                            }
-
-                            if !newAlbums.isEmpty {
-                                albumChartsSection
-                            }
-
-                            if !hotArtists.isEmpty {
-                                hotArtistsSection
-                            }
-
-                            if !trendingSearchTerms.isEmpty {
-                                DiscoverHotSearchSection(terms: trendingSearchTerms) { term in
-                                    env.pendingSearchQuery = term
-                                    env.openSearchTab()
-                                }
-                            }
-
-                            SmartPlaylistsSection()
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 10)
@@ -783,6 +730,69 @@ struct DiscoverHomeFeedView: View {
     }
 
     // MARK: - 3. Fresh Picks Today (今天，听点新鲜的 · 3-Row Paged + Shuffle)
+
+    @ViewBuilder
+    private func discoverSectionView(for section: DiscoverSectionKind) -> some View {
+        switch section {
+        case .featuredCharts:
+            if !featuredCharts.isEmpty {
+                featuredChartsGrid
+            } else if isLoading {
+                featuredLoadingPlaceholders
+            }
+        case .quickPills:
+            quickEntryPillsRow
+        case .dailyRoam:
+            if !dailyTracks.isEmpty || !freshTracks.isEmpty || !env.libraryStore.favorites.isEmpty {
+                DiscoverDailyRoamRow(
+                    dailyTracks: dailyTracks,
+                    platformShortTitle: activePlatformChoice.shortTitle,
+                    hasPersonalLibrary: !env.libraryStore.favorites.isEmpty || !env.allCuratableTracks.isEmpty,
+                    onOpenDaily30: {
+                        if !dailyTracks.isEmpty {
+                            trackListSheetMode = .daily30
+                        }
+                    },
+                    onPlayDaily30: {
+                        guard !dailyTracks.isEmpty else { return }
+                        env.playerService.play(tracks: dailyTracks, startIndex: 0)
+                    },
+                    onStartRoam: {
+                        startDiscoverRoamRadio()
+                    }
+                )
+            }
+        case .freshTracks:
+            if !freshTrackPages.isEmpty {
+                freshTracksSection
+            }
+        case .discoverPlaylists:
+            if !recommendSheets.isEmpty || selectedPlaylistTag != "推荐" {
+                discoverPlaylistsSection
+            }
+        case .horizontalCharts:
+            if !rankedHorizontalCharts.isEmpty {
+                horizontalTopChartsSection
+            }
+        case .newAlbums:
+            if !newAlbums.isEmpty {
+                albumChartsSection
+            }
+        case .hotArtists:
+            if !hotArtists.isEmpty {
+                hotArtistsSection
+            }
+        case .hotSearch:
+            if !trendingSearchTerms.isEmpty {
+                DiscoverHotSearchSection(terms: trendingSearchTerms) { term in
+                    env.pendingSearchQuery = term
+                    env.openSearchTab()
+                }
+            }
+        case .smartPlaylists:
+            SmartPlaylistsSection()
+        }
+    }
 
     private var freshTracksSection: some View {
         let queue = rotatedFreshTracks

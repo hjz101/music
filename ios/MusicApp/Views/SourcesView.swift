@@ -24,6 +24,7 @@ struct SourcesView: View {
     @State private var showPluginSubscriptionHub = false
     @State private var showSmartPromptSheet = false
     @State private var showSyncRoomSheet = false
+    @State private var showLayoutCustomizationSheet = false
     @State private var isPlaybackDrawerExpanded = false
     @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
@@ -296,6 +297,11 @@ struct SourcesView: View {
             }
             .sheet(isPresented: $showSyncRoomSheet) {
                 SyncRoomSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showLayoutCustomizationSheet) {
+                UILayoutCustomizationSheet()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -777,6 +783,35 @@ struct SourcesView: View {
                     Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
                         .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 0a-6. 首页与播放页布局定制
+            Button {
+                showLayoutCustomizationSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "slider.horizontal.2.rectangle.and.arrow.trianglehead.2.clockwise.rotate.90")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                        .frame(width: 28, height: 28)
+                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("首页与播放页模块定制")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("自由排序/隐藏发现页卡片与播放页工具，一键精简界面")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())

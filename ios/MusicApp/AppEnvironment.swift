@@ -30,6 +30,7 @@ final class AppEnvironment {
     let scrobbleService: ScrobbleService
     let dlnaService: DLNACastingService
     let syncRoomService: SyncRoomService
+    let uiLayoutStore: UILayoutCustomizationStore
     let customFontManager: CustomFontManager
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
@@ -426,6 +427,7 @@ final class AppEnvironment {
         self.scrobbleService = scrobbler
         self.dlnaService = DLNACastingService()
         self.syncRoomService = SyncRoomService()
+        self.uiLayoutStore = UILayoutCustomizationStore()
         self.customFontManager = fontManager
         self.networkMonitor = netMonitor
         final class WeakEnvBox { weak var env: AppEnvironment? }

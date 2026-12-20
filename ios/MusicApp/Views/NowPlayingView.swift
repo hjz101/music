@@ -33,6 +33,7 @@ struct NowPlayingView: View {
     @State private var showClipExportSheet = false
     @State private var showDLNACastSheet = false
     @State private var showSyncRoomSheet = false
+    @State private var showLayoutCustomizationSheet = false
     @State private var showRecognitionSheet = false
     @State private var showLyricSourcePicker = false
     @State private var selectedEntityQuery: MusicEntityQuery?
@@ -262,6 +263,11 @@ struct NowPlayingView: View {
                 .environment(env)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showLayoutCustomizationSheet) {
+            UILayoutCustomizationSheet()
+                .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
         .sheet(isPresented: $showRecognitionSheet) {
@@ -1115,155 +1121,181 @@ struct NowPlayingView: View {
         return NavigationStack {
             ZStack {
                 PastelMeshBackground()
+                ScrollView(showsIndicators: false) {
                 VStack(spacing: 16) {
+                    let layout = env.uiLayoutStore
                     LazyVGrid(columns: columns, spacing: 12) {
-                        moreToolTile(
-                            icon: player.sleepTimerMode.isActive ? "moon.zzz.fill" : "moon.zzz",
-                            title: "定时关闭",
-                            subtitle: sleepTimerBadge(player: player) ?? "未开启",
-                            isActive: player.sleepTimerMode.isActive
-                        ) {
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                showSleepTimer = true
+                        if layout.isPlayerToolVisible(.sleepTimer) {
+                            moreToolTile(
+                                icon: player.sleepTimerMode.isActive ? "moon.zzz.fill" : "moon.zzz",
+                                title: "定时关闭",
+                                subtitle: sleepTimerBadge(player: player) ?? "未开启",
+                                isActive: player.sleepTimerMode.isActive
+                            ) {
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showSleepTimer = true
+                                }
                             }
                         }
 
-                        moreToolTile(
-                            icon: "slider.vertical.3",
-                            title: "均衡器",
-                            subtitle: env.equalizerSettings.isEffectivelyActive ? "已开启" : "直通",
-                            isActive: env.equalizerSettings.isEffectivelyActive
-                        ) {
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                showEqualizer = true
+                        if layout.isPlayerToolVisible(.equalizer) {
+                            moreToolTile(
+                                icon: "slider.vertical.3",
+                                title: "均衡器",
+                                subtitle: env.equalizerSettings.isEffectivelyActive ? "已开启" : "直通",
+                                isActive: env.equalizerSettings.isEffectivelyActive
+                            ) {
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showEqualizer = true
+                                }
                             }
                         }
 
-                        moreToolTile(
-                            icon: "repeat",
-                            title: "A-B 复读",
-                            subtitle: player.abLoop != nil ? abLoopLabel(player.abLoop) : "设置起点",
-                            isActive: player.abLoop != nil
-                        ) {
-                            player.cycleABLoop()
-                            showMoreTools = false
-                        }
-
-                        moreToolTile(
-                            icon: "car.fill",
-                            title: "驾驶模式",
-                            subtitle: "大按钮防息屏",
-                            isActive: false
-                        ) {
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                env.openDrivingMode()
+                        if layout.isPlayerToolVisible(.abLoop) {
+                            moreToolTile(
+                                icon: "repeat",
+                                title: "A-B 复读",
+                                subtitle: player.abLoop != nil ? abLoopLabel(player.abLoop) : "设置起点",
+                                isActive: player.abLoop != nil
+                            ) {
+                                player.cycleABLoop()
+                                showMoreTools = false
                             }
                         }
 
-                        moreToolTile(
-                            icon: "info.circle",
-                            title: "歌曲详情",
-                            subtitle: track != nil ? "音源与参数" : "无曲目",
-                            isActive: false
-                        ) {
-                            guard track != nil else { return }
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                showInspector = true
-                            }
-                        }
-                        .opacity(track == nil ? 0.45 : 1.0)
-
-                        moreToolTile(
-                            icon: "text.bubble.fill",
-                            title: "精彩热评",
-                            subtitle: track != nil ? "看乐迷神评" : "无曲目",
-                            isActive: false
-                        ) {
-                            guard track != nil else { return }
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                showCommentsSheet = true
-                            }
-                        }
-                        .opacity(track == nil ? 0.45 : 1.0)
-
-                        moreToolTile(
-                            icon: "play.rectangle.fill",
-                            title: "观看 MV",
-                            subtitle: track != nil ? "官方高清视频" : "无曲目",
-                            isActive: false
-                        ) {
-                            guard track != nil else { return }
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                showMVPlayerSheet = true
-                            }
-                        }
-                        .opacity(track == nil ? 0.45 : 1.0)
-
-                        moreToolTile(
-                            icon: "shazam.logo.fill",
-                            title: "听歌识曲",
-                            subtitle: "麦克风识别",
-                            isActive: false
-                        ) {
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                showRecognitionSheet = true
+                        if layout.isPlayerToolVisible(.driving) {
+                            moreToolTile(
+                                icon: "car.fill",
+                                title: "驾驶模式",
+                                subtitle: "大按钮防息屏",
+                                isActive: false
+                            ) {
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    env.openDrivingMode()
+                                }
                             }
                         }
 
-                        moreToolTile(
-                            icon: "scissors",
-                            title: "裁剪 / 视频",
-                            subtitle: track != nil ? "铃声与歌词视频" : "无曲目",
-                            isActive: false
-                        ) {
-                            guard track != nil else { return }
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                showClipExportSheet = true
+                        if layout.isPlayerToolVisible(.inspector) {
+                            moreToolTile(
+                                icon: "info.circle",
+                                title: "歌曲详情",
+                                subtitle: track != nil ? "音源与参数" : "无曲目",
+                                isActive: false
+                            ) {
+                                guard track != nil else { return }
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showInspector = true
+                                }
                             }
-                        }
-                        .opacity(track == nil ? 0.45 : 1.0)
-
-                        moreToolTile(
-                            icon: "tv.and.hifispeaker.fill",
-                            title: "DLNA 投屏",
-                            subtitle: env.dlnaService.activeDevice?.name ?? "局域网音箱/电视",
-                            isActive: env.dlnaService.activeDevice != nil
-                        ) {
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                showDLNACastSheet = true
-                            }
+                            .opacity(track == nil ? 0.45 : 1.0)
                         }
 
-                        moreToolTile(
-                            icon: "person.2.wave.2.fill",
-                            title: "一起听",
-                            subtitle: env.syncRoomService.isActive ? "房间 #\(env.syncRoomService.roomCode)" : "近场/异地同步",
-                            isActive: env.syncRoomService.isActive
-                        ) {
-                            showMoreTools = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                showSyncRoomSheet = true
+                        if layout.isPlayerToolVisible(.comments) {
+                            moreToolTile(
+                                icon: "text.bubble.fill",
+                                title: "精彩热评",
+                                subtitle: track != nil ? "看乐迷神评" : "无曲目",
+                                isActive: false
+                            ) {
+                                guard track != nil else { return }
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showCommentsSheet = true
+                                }
+                            }
+                            .opacity(track == nil ? 0.45 : 1.0)
+                        }
+
+                        if layout.isPlayerToolVisible(.mv) {
+                            moreToolTile(
+                                icon: "play.rectangle.fill",
+                                title: "观看 MV",
+                                subtitle: track != nil ? "官方高清视频" : "无曲目",
+                                isActive: false
+                            ) {
+                                guard track != nil else { return }
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showMVPlayerSheet = true
+                                }
+                            }
+                            .opacity(track == nil ? 0.45 : 1.0)
+                        }
+
+                        if layout.isPlayerToolVisible(.recognition) {
+                            moreToolTile(
+                                icon: "shazam.logo.fill",
+                                title: "听歌识曲",
+                                subtitle: "麦克风识别",
+                                isActive: false
+                            ) {
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showRecognitionSheet = true
+                                }
                             }
                         }
 
-                        moreToolTile(
-                            icon: activePage == .lyrics ? "opticaldisc" : "quote.bubble",
-                            title: activePage == .lyrics ? "切回歌曲" : "查看歌词",
-                            subtitle: activePage == .lyrics ? visualStyle.displayName : "全屏滚动",
-                            isActive: activePage == .lyrics
-                        ) {
-                            showMoreTools = false
-                            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                                activePage = (activePage == .lyrics) ? .song : .lyrics
+                        if layout.isPlayerToolVisible(.clipExport) {
+                            moreToolTile(
+                                icon: "scissors",
+                                title: "裁剪 / 视频",
+                                subtitle: track != nil ? "铃声与歌词视频" : "无曲目",
+                                isActive: false
+                            ) {
+                                guard track != nil else { return }
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showClipExportSheet = true
+                                }
+                            }
+                            .opacity(track == nil ? 0.45 : 1.0)
+                        }
+
+                        if layout.isPlayerToolVisible(.dlna) {
+                            moreToolTile(
+                                icon: "tv.and.hifispeaker.fill",
+                                title: "DLNA 投屏",
+                                subtitle: env.dlnaService.activeDevice?.name ?? "局域网音箱/电视",
+                                isActive: env.dlnaService.activeDevice != nil
+                            ) {
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showDLNACastSheet = true
+                                }
+                            }
+                        }
+
+                        if layout.isPlayerToolVisible(.syncRoom) {
+                            moreToolTile(
+                                icon: "person.2.wave.2.fill",
+                                title: "一起听",
+                                subtitle: env.syncRoomService.isActive ? "房间 #\(env.syncRoomService.roomCode)" : "近场/异地同步",
+                                isActive: env.syncRoomService.isActive
+                            ) {
+                                showMoreTools = false
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    showSyncRoomSheet = true
+                                }
+                            }
+                        }
+
+                        if layout.isPlayerToolVisible(.toggleLyrics) {
+                            moreToolTile(
+                                icon: activePage == .lyrics ? "opticaldisc" : "quote.bubble",
+                                title: activePage == .lyrics ? "切回歌曲" : "查看歌词",
+                                subtitle: activePage == .lyrics ? visualStyle.displayName : "全屏滚动",
+                                isActive: activePage == .lyrics
+                            ) {
+                                showMoreTools = false
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                    activePage = (activePage == .lyrics) ? .song : .lyrics
+                                }
                             }
                         }
                     }
@@ -1283,10 +1315,19 @@ struct NowPlayingView: View {
                     }
                 }
                 .padding(20)
+                }
             }
             .navigationTitle("播放工具")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("定制") {
+                        showMoreTools = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                            showLayoutCustomizationSheet = true
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { showMoreTools = false }
                         .fontWeight(.semibold)
