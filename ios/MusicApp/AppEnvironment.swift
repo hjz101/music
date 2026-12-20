@@ -28,6 +28,7 @@ final class AppEnvironment {
     let playlistCoverStore: PlaylistCoverStore
     let platformAccountStore: PlatformAccountStore
     let scrobbleService: ScrobbleService
+    let dlnaService: DLNACastingService
     let customFontManager: CustomFontManager
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
@@ -288,6 +289,9 @@ final class AppEnvironment {
             if let remote = remoteManager.provider(forSourceId: sourceId) {
                 return remote
             }
+            if sourceId == PodcastAndRadioService.sourceId {
+                return PodcastRadioSourceProvider()
+            }
             if let officialPlatform = OfficialCatalogProvider.platform(forOfficialSourceId: sourceId) {
                 return OfficialCatalogProvider(platform: officialPlatform)
             }
@@ -419,6 +423,7 @@ final class AppEnvironment {
         self.playlistCoverStore = coverStore
         self.platformAccountStore = accountStore
         self.scrobbleService = scrobbler
+        self.dlnaService = DLNACastingService()
         self.customFontManager = fontManager
         self.networkMonitor = netMonitor
         final class WeakEnvBox { weak var env: AppEnvironment? }
@@ -672,11 +677,15 @@ final class AppEnvironment {
     func toggleFavorite(_ track: Track) {
         libraryStore.toggleFavorite(track)
         let isNowFav = libraryStore.isFavorite(track)
-        if platformAccountStore.syncLikesBackToOfficialAccount,
-           track.platformCode == .wy,
-           platformAccountStore.session(for: .wy) != nil {
-            Task {
-                await OfficialAccountService().syncNeteaseLike(track: track, like: isNowFav)
+        if platformAccountStore.syncLikesBackToOfficialAccount {
+            if track.platformCode == .wy, platformAccountStore.session(for: .wy) != nil {
+                Task {
+                    await OfficialAccountService().syncNeteaseLike(track: track, like: isNowFav)
+                }
+            } else if track.platformCode == .tx, platformAccountStore.session(for: .tx) != nil {
+                Task {
+                    await OfficialAccountService().syncQQLike(track: track, like: isNowFav)
+                }
             }
         }
         guard track.sourceKind == .opensubsonic,
@@ -1334,6 +1343,9 @@ final class AppEnvironment {
     /// Formats `AudioPlayerService.activeResolverId` into a human-readable channel label so the user
     /// can immediately tell official API streams, JS plugin resolvers, local files, and caches apart.
     func playbackRouteDisplay(for resolverId: String) -> PlaybackRouteDisplay {
+        if resolverId == PodcastAndRadioService.sourceId {
+            return PlaybackRouteDisplay(shortLabel: "播客/广播", detailLabel: "播客 RSS / 网络电台", icon: "antenna.radiowaves.left.and.right", isOfficial: false)
+        }
         if resolverId == "local" {
             return PlaybackRouteDisplay(shortLabel: "本地文件", detailLabel: "本地文件", icon: "internaldrive", isOfficial: false)
         }

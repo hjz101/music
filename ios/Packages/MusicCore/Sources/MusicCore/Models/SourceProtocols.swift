@@ -162,11 +162,17 @@ public enum BrowseItem: Equatable, Hashable, Identifiable, Sendable {
 public enum RemoteSourceKind: String, Codable, CaseIterable, Sendable {
     case webdav
     case opensubsonic
+    case jellyfin
+    case emby
+    case plex
 
     public var displayName: String {
         switch self {
         case .webdav: return "WebDAV"
         case .opensubsonic: return "OpenSubsonic"
+        case .jellyfin: return "Jellyfin"
+        case .emby: return "Emby"
+        case .plex: return "Plex"
         }
     }
 }

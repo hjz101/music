@@ -407,9 +407,9 @@ public enum TrackSourceMigrator {
         remoteSourceIds: Set<String>
     ) -> Bool {
         switch track.sourceKind {
-        case .local:
+        case .local, .podcast:
             return false
-        case .webdav, .opensubsonic:
+        case .webdav, .opensubsonic, .jellyfin, .plex:
             return !remoteSourceIds.contains(track.sourceId)
         case .plugin:
             return !enabledPluginIds.contains(track.sourceId)

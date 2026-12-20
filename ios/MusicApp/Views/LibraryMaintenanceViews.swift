@@ -174,6 +174,9 @@ struct DuplicateScannerView: View {
         case .local: return "本地音频"
         case .webdav: return "WebDAV"
         case .opensubsonic: return "Subsonic"
+        case .jellyfin: return "Jellyfin/Emby"
+        case .plex: return "Plex"
+        case .podcast: return "播客/广播"
         case .plugin: return track.platformCode?.displayName ?? track.sourceId
         }
     }

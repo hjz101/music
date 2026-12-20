@@ -31,6 +31,7 @@ struct NowPlayingView: View {
     @State private var showCommentsSheet = false
     @State private var showMVPlayerSheet = false
     @State private var showClipExportSheet = false
+    @State private var showDLNACastSheet = false
     @State private var showRecognitionSheet = false
     @State private var showLyricSourcePicker = false
     @State private var selectedEntityQuery: MusicEntityQuery?
@@ -247,6 +248,13 @@ struct NowPlayingView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+        }
+        .sheet(isPresented: $showDLNACastSheet) {
+            DLNACastSheet()
+                .environment(env)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
         }
         .sheet(isPresented: $showRecognitionSheet) {
             SongRecognitionSheet()
@@ -1214,6 +1222,18 @@ struct NowPlayingView: View {
                             }
                         }
                         .opacity(track == nil ? 0.45 : 1.0)
+
+                        moreToolTile(
+                            icon: "tv.and.hifispeaker.fill",
+                            title: "DLNA 投屏",
+                            subtitle: env.dlnaService.activeDevice?.name ?? "局域网音箱/电视",
+                            isActive: env.dlnaService.activeDevice != nil
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showDLNACastSheet = true
+                            }
+                        }
 
                         moreToolTile(
                             icon: activePage == .lyrics ? "opticaldisc" : "quote.bubble",

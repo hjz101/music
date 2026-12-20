@@ -354,6 +354,147 @@ public struct OfficialAccountService: Sendable {
         return URL(string: "https://q1.qlogo.cn/g?b=qq&nk=\(digits)&s=140")
     }
 
+    /// Standard QQ Music g_tk hash computed from p_skey / skey / qqmusic_key cookie.
+    public static func qqGTK(from cookie: String) -> Int {
+        let key = PlatformCookieVault.extractCookieValue(named: "p_skey", from: cookie)
+            ?? PlatformCookieVault.extractCookieValue(named: "skey", from: cookie)
+            ?? PlatformCookieVault.extractCookieValue(named: "qqmusic_key", from: cookie)
+            ?? ""
+        var hash: Int64 = 5381
+        for scalar in key.unicodeScalars {
+            hash = ((hash << 5) &+ hash &+ Int64(scalar.value)) & 0x7fffffff
+        }
+        return Int(hash & 0x7fffffff)
+    }
+
+    /// Fetches QQ Music personalized daily recommendation tracks using the logged-in cookie.
+    public func fetchQQDailyRecommend() async throws -> [Track] {
+        guard let cookie = vault.cookieHeader(for: .tx), !cookie.isEmpty else {
+            throw PluginError.executionFailed("请先登录 QQ 音乐账号")
+        }
+        let gtk = Self.qqGTK(from: cookie)
+        let uin = PlatformCookieVault.extractCookieValue(named: "uin", from: cookie)?.filter(\.isNumber)
+            ?? PlatformCookieVault.extractCookieValue(named: "p_uin", from: cookie)?.filter(\.isNumber)
+            ?? "0"
+        let payload: [String: Any] = [
+            "comm": ["ct": 24, "cv": 0, "uin": uin, "g_tk": gtk],
+            "daily": [
+                "module": "music.recommend.RecommendFeedServer",
+                "method": "get_recommend_feed",
+                "param": ["direction": 0, "page": 1, "v_cache": [], "v_uniq": []]
+            ]
+        ]
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: payload),
+              let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg?g_tk=\(gtk)") else {
+            throw OfficialCatalogError.invalidResponse(platform: .tx)
+        }
+        let resp = try await httpClient.send(
+            HTTPBridgeRequest(
+                url: url,
+                method: "POST",
+                headers: [
+                    "Referer": "https://y.qq.com/",
+                    "Origin": "https://y.qq.com",
+                    "Cookie": cookie,
+                    "Content-Type": "application/json",
+                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15"
+                ],
+                body: payloadData
+            )
+        )
+        var parsed: [Track] = []
+        if (200..<300).contains(resp.statusCode),
+           let root = try? JSONSerialization.jsonObject(with: Data(resp.body.utf8)) as? [String: Any],
+           let dailyData = (root["daily"] as? [String: Any])?["data"] as? [String: Any],
+           let shelves = dailyData["v_shelf"] as? [[String: Any]] {
+            var seen = Set<String>()
+            for shelf in shelves {
+                let cards = (shelf["v_niche"] as? [[String: Any]])?.flatMap { $0["v_card"] as? [[String: Any]] ?? [] } ?? []
+                for card in cards {
+                    if let t = parseQQCardTrack(card), seen.insert(t.id).inserted {
+                        parsed.append(t)
+                    }
+                }
+            }
+        }
+        if !parsed.isEmpty {
+            return parsed
+        }
+        // Fallback: fetch first "我喜欢" / user playlist tracks from official QQ playlists
+        let playlists = try await fetchQQUserPlaylists(userId: uin, cookie: cookie)
+        if let first = playlists.first,
+           let detail = await OfficialCatalogService.shared.fetchPlaylistDetail(platform: .tx, sheet: first, page: 1, pluginProviders: []),
+           !detail.value.tracks.isEmpty {
+            return detail.value.tracks
+        }
+        throw OfficialCatalogError.emptyResult(platform: .tx)
+    }
+
+    /// Syncs a like/unlike action back to QQ Music's "我喜欢" (dirid 201) when logged in.
+    @discardableResult
+    public func syncQQLike(track: Track, like: Bool) async -> Bool {
+        guard track.platformCode == .tx,
+              let cookie = vault.cookieHeader(for: .tx), !cookie.isEmpty else {
+            return false
+        }
+        let mid = (track.rawPayload?["songmid"]?.stringValue
+            ?? track.rawPayload?["mid"]?.stringValue
+            ?? track.resolverSongId).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !mid.isEmpty else { return false }
+        let gtk = Self.qqGTK(from: cookie)
+        let uin = PlatformCookieVault.extractCookieValue(named: "uin", from: cookie)?.filter(\.isNumber)
+            ?? PlatformCookieVault.extractCookieValue(named: "p_uin", from: cookie)?.filter(\.isNumber)
+            ?? "0"
+        let endpoint = like
+            ? "https://c.y.qq.com/splcloud/fcgi-bin/fcg_music_add2songdir.fcg?g_tk=\(gtk)"
+            : "https://c.y.qq.com/qzone/fcg-bin/fcg_music_del_song_from_dir.fcg?g_tk=\(gtk)"
+        let formBody = like
+            ? "loginUin=\(uin)&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&dirid=201&midlist=\(mid)&typelist=13&r2=0&r3=1&utf8=1"
+            : "loginUin=\(uin)&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&dirid=201&ids=\(mid)&types=3"
+        guard let endpointURL = URL(string: endpoint) else { return false }
+        let resp = try? await httpClient.send(
+            HTTPBridgeRequest(
+                url: endpointURL,
+                method: "POST",
+                headers: [
+                    "Referer": "https://y.qq.com/",
+                    "Origin": "https://y.qq.com",
+                    "Cookie": cookie,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15"
+                ],
+                body: Data(formBody.utf8)
+            )
+        )
+        guard let resp, (200..<300).contains(resp.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: Data(resp.body.utf8)) as? [String: Any] else {
+            return false
+        }
+        return (intVal(json["code"]) ?? -1) == 0
+    }
+
+    private func parseQQCardTrack(_ card: [String: Any]) -> Track? {
+        let mid = stringVal(card["songmid"]) ?? stringVal(card["mid"]) ?? stringVal(card["id"])
+        guard let mid, !mid.isEmpty,
+              let title = stringVal(card["title"]) ?? stringVal(card["name"]), !title.isEmpty else {
+            return nil
+        }
+        let artist = stringVal(card["sub_title"]) ?? stringVal(card["singer"]) ?? "QQ 音乐"
+        let cover = stringVal(card["cover"]).flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://")) }
+        return Track(
+            id: mid,
+            sourceId: "\(OfficialCatalogProvider.sourceIdPrefix)tx",
+            sourceKind: .plugin,
+            platformCode: .tx,
+            title: title,
+            artist: artist,
+            album: nil,
+            artworkURL: cover,
+            duration: nil,
+            rawPayload: ["songmid": .string(mid)]
+        )
+    }
+
     private func fetchQQUserPlaylists(userId: String?, cookie: String) async throws -> [RemotePlaylist] {
         let uin = userId?.filter(\.isNumber)
             ?? PlatformCookieVault.extractCookieValue(named: "uin", from: cookie)?.filter(\.isNumber)

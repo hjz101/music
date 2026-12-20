@@ -5,6 +5,9 @@ public enum SourceKind: String, Codable, Hashable, Sendable {
     case local
     case webdav
     case opensubsonic
+    case jellyfin
+    case plex
+    case podcast
 }
 
 public struct Track: Codable, Hashable, Identifiable, Sendable {

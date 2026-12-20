@@ -100,6 +100,12 @@ public final class RemoteLibraryManager {
         case .opensubsonic:
             let provider = OpenSubsonicProvider(config: config, secretStore: tempSecrets, httpClient: httpClient)
             try await provider.testConnection()
+        case .jellyfin, .emby:
+            let provider = JellyfinEmbyProvider(config: config, secretStore: tempSecrets, httpClient: httpClient)
+            try await provider.testConnection()
+        case .plex:
+            let provider = PlexProvider(config: config, secretStore: tempSecrets, httpClient: httpClient)
+            try await provider.testConnection()
         }
     }
 
@@ -132,6 +138,10 @@ public final class RemoteLibraryManager {
                 try await webdav.testConnection()
             } else if let subsonic = provider as? OpenSubsonicProvider {
                 try await subsonic.testConnection()
+            } else if let jf = provider as? JellyfinEmbyProvider {
+                try await jf.testConnection()
+            } else if let plex = provider as? PlexProvider {
+                try await plex.testConnection()
             }
             let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
             return SourceHealthResult(isHealthy: true, latencyMs: ms, message: "连接正常")
@@ -194,6 +204,18 @@ public final class RemoteLibraryManager {
                 )
             case .opensubsonic:
                 rebuilt[record.sourceId] = OpenSubsonicProvider(
+                    config: config,
+                    secretStore: secretStore,
+                    httpClient: httpClient
+                )
+            case .jellyfin, .emby:
+                rebuilt[record.sourceId] = JellyfinEmbyProvider(
+                    config: config,
+                    secretStore: secretStore,
+                    httpClient: httpClient
+                )
+            case .plex:
+                rebuilt[record.sourceId] = PlexProvider(
                     config: config,
                     secretStore: secretStore,
                     httpClient: httpClient

@@ -39,7 +39,7 @@ struct AddRemoteSourceSheet: View {
                             Text(item.displayName).tag(item)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                 }
 
                 if kind == .webdav {
@@ -59,12 +59,31 @@ struct AddRemoteSourceSheet: View {
                     } footer: {
                         Text("提示：如需直连局域网 SMB 共享文件夹（Windows/Mac/NAS），可先在系统「文件」App 连接 smb:// 服务器，再到本 App「本地曲库 -> 关联文件夹」直接选择该共享目录即可零转码串流。")
                     }
+                } else if kind == .jellyfin || kind == .emby {
+                    Section {
+                        Text("支持用户名 + 密码登录，也可留空用户名并在下方直接填写 Jellyfin / Emby API Key。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                } else if kind == .plex {
+                    Section {
+                        Text("请填写 Plex 服务器地址（默认端口 32400）及你的 X-Plex-Token（留空用户名即可）。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
                 }
 
                 Section("连接信息") {
                     TextField("显示名称（可选）", text: $name)
                     TextField(
-                        kind == .webdav ? "https://nas.example.com" : "https://navidrome.example.com",
+                        {
+                            switch kind {
+                            case .webdav: return "https://nas.example.com"
+                            case .opensubsonic: return "https://navidrome.example.com"
+                            case .jellyfin, .emby: return "http://192.168.1.10:8096"
+                            case .plex: return "http://192.168.1.10:32400"
+                            }
+                        }(),
                         text: $baseURLString
                     )
                     .textInputAutocapitalization(.never)
@@ -78,11 +97,16 @@ struct AddRemoteSourceSheet: View {
                     }
                 }
 
-                Section("认证（密码仅存入系统 Keychain）") {
-                    TextField("用户名", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("密码", text: $password)
+                Section("认证（凭据仅存入系统 Keychain）") {
+                    if kind != .plex {
+                        TextField(kind == .jellyfin || kind == .emby ? "用户名（留空则使用 API Key）" : "用户名", text: $username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    SecureField(
+                        kind == .plex ? "X-Plex-Token" : (kind == .jellyfin || kind == .emby ? "密码 或 API Key" : "密码"),
+                        text: $password
+                    )
                 }
 
                 Section {

@@ -419,6 +419,9 @@ struct TrackInspectorSheet: View {
         case .local: return "本地文件"
         case .webdav: return "WebDAV"
         case .opensubsonic: return "OpenSubsonic"
+        case .jellyfin: return "Jellyfin / Emby"
+        case .plex: return "Plex"
+        case .podcast: return "播客 / 网络广播"
         }
     }
 

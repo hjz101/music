@@ -46,7 +46,7 @@ public final class StreamCacheManager: @unchecked Sendable {
     public func cacheKey(for track: Track, quality: AudioQuality) -> String {
         let qualityTag: String
         switch track.sourceKind {
-        case .webdav, .opensubsonic:
+        case .webdav, .opensubsonic, .jellyfin, .plex, .podcast:
             qualityTag = "native"
         case .plugin, .local:
             qualityTag = quality.rawValue

@@ -20,6 +20,7 @@ struct SourcesView: View {
     @State private var showFontAndLyricSheet = false
     @State private var showPlatformAccountsSheet = false
     @State private var showScrobbleSheet = false
+    @State private var showPodcastRadioSheet = false
     @State private var isPlaybackDrawerExpanded = false
     @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
@@ -272,6 +273,11 @@ struct SourcesView: View {
             }
             .sheet(isPresented: $showScrobbleSheet) {
                 ScrobbleSettingsSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showPodcastRadioSheet) {
+                PodcastRadioView()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -753,6 +759,35 @@ struct SourcesView: View {
                     Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
                         .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 0a-2. 播客 RSS 与网络广播电台
+            Button {
+                showPodcastRadioSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                        .frame(width: 28, height: 28)
+                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("播客 RSS 与网络广播")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("订阅播客 RSS、收听内置/自建网络电台（自动断点记忆）")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())

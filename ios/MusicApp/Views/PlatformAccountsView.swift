@@ -295,7 +295,7 @@ struct PlatformAccountsView: View {
 
             if session != nil && platform == .wy {
                 HStack(spacing: 8) {
-                    ForEach(NeteaseAccountFeedKind.allCases) { kind in
+                    ForEach([NeteaseAccountFeedKind.dailyRecommend, .personalFM, .cloudDrive]) { kind in
                         Button {
                             neteaseFeedKind = kind
                         } label: {
@@ -308,6 +308,21 @@ struct PlatformAccountsView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    Spacer()
+                }
+            } else if session != nil && platform == .tx {
+                HStack(spacing: 8) {
+                    Button {
+                        neteaseFeedKind = .qqDailyRecommend
+                    } label: {
+                        Label("QQ 官方日推", systemImage: "sparkles")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentMint)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.accentMint.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                     Spacer()
                 }
             }
@@ -966,14 +981,15 @@ private struct PlatformAccountPlaylistsSheet: View {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundStyle(AppTheme.accentMint)
                                 } else {
-                                    Button("导入") {
+                                    let existsLocally = env.libraryStore.playlists.contains(where: { $0.name == sheet.title })
+                                    Button(existsLocally ? "增量同步" : "导入") {
                                         Task { await importSinglePlaylist(sheet) }
                                     }
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(AppTheme.accentInkForeground)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(AppTheme.accentInk, in: Capsule())
+                                    .background(existsLocally ? AppTheme.accentMint : AppTheme.accentInk, in: Capsule())
                                     .buttonStyle(.plain)
                                 }
                             }
@@ -1034,9 +1050,27 @@ private struct PlatformAccountPlaylistsSheet: View {
             errorMessage = "未获取到「\(sheet.title)」的歌曲列表"
             return
         }
-        env.libraryStore.importPlaylist(name: sheet.title, tracks: allTracks)
-        importedIds.insert(sheet.id)
-        onImported("已导入「\(sheet.title)」（共 \(allTracks.count) 首）")
+        if let existing = env.libraryStore.playlists.first(where: { $0.name == sheet.title }) {
+            let existingTracks = existing.decodedTracks()
+            let existingKeys = Set(existingTracks.map { "\($0.sourceId)::\($0.id)" })
+            let existingNames = Set(existingTracks.map {
+                "\(TrackNormalization.normalizeTitle($0.title))|\($0.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+            })
+            let newTracks = allTracks.filter { t in
+                let k = "\(t.sourceId)::\(t.id)"
+                let n = "\(TrackNormalization.normalizeTitle(t.title))|\(t.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+                return !existingKeys.contains(k) && !existingNames.contains(n)
+            }
+            if !newTracks.isEmpty {
+                env.libraryStore.addTracks(newTracks, toPlaylist: existing.playlistId)
+            }
+            importedIds.insert(sheet.id)
+            onImported("增量同步「\(sheet.title)」：新增 \(newTracks.count) 首（跳过 \(allTracks.count - newTracks.count) 首已存在）")
+        } else {
+            env.libraryStore.importPlaylist(name: sheet.title, tracks: allTracks)
+            importedIds.insert(sheet.id)
+            onImported("已导入「\(sheet.title)」（共 \(allTracks.count) 首）")
+        }
     }
 }
 
@@ -1046,6 +1080,7 @@ private enum NeteaseAccountFeedKind: String, CaseIterable, Identifiable {
     case dailyRecommend
     case personalFM
     case cloudDrive
+    case qqDailyRecommend
 
     var id: String { rawValue }
 
@@ -1054,12 +1089,13 @@ private enum NeteaseAccountFeedKind: String, CaseIterable, Identifiable {
         case .dailyRecommend: return "官方日推"
         case .personalFM: return "私人 FM"
         case .cloudDrive: return "音乐云盘"
+        case .qqDailyRecommend: return "QQ 官方日推"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .dailyRecommend: return "sparkles"
+        case .dailyRecommend, .qqDailyRecommend: return "sparkles"
         case .personalFM: return "dot.radiowaves.left.and.right"
         case .cloudDrive: return "icloud.and.arrow.down"
         }
@@ -1152,6 +1188,8 @@ private struct NeteasePersonalFeedSheet: View {
                 tracks = try await accountService.fetchNeteasePersonalFM()
             case .cloudDrive:
                 tracks = try await accountService.fetchNeteaseCloudDrive()
+            case .qqDailyRecommend:
+                tracks = try await accountService.fetchQQDailyRecommend()
             }
         } catch {
             errorMessage = LogRedactor.redact(error.localizedDescription)
