@@ -33,11 +33,18 @@ struct NowPlayingView: View {
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
     @State private var isScrubbing = false
+    @State private var lastScrubEndDate: Date = .distantPast
     @State private var dismissDragY: CGFloat = 0
     @State private var showHeartBurst = false
     @State private var isHeartBurstFavorited = true
     @State private var heartBurstTask: Task<Void, Never>?
     @State private var isFastForwarding2x = false
+    @State private var coverTapBursts: [CoverTapBurst] = []
+    @State private var coverTapImpulseDate: Date?
+    @State private var coverTiltX: Double = 0
+    @State private var coverTiltY: Double = 0
+    @State private var coverBounceScale: CGFloat = 1.0
+    @State private var coverTiltTask: Task<Void, Never>?
 
     private var visualStyle: PlayerVisualStyle {
         PlayerVisualStyle(rawValue: visualStyleRaw) ?? .frostedCover
@@ -95,6 +102,8 @@ struct NowPlayingView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, isCompactHeight ? 4 : 10)
+                .contentShape(Rectangle())
+                .simultaneousGesture(globalSwipeAndDismissGesture(allowDismiss: true))
 
                 if isCompactHeight {
                     HStack(alignment: .center, spacing: 20) {
@@ -102,40 +111,20 @@ struct NowPlayingView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         controlsCluster(player: player, track: track, isCompact: true)
                             .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                            .simultaneousGesture(globalSwipeAndDismissGesture(allowDismiss: activePage == .song))
                     }
                     .padding(.horizontal, 18)
                     .padding(.bottom, 8)
                 } else {
                     centerPager(player: player, track: track, isCompact: false)
                     controlsCluster(player: player, track: track, isCompact: false)
+                        .contentShape(Rectangle())
+                        .simultaneousGesture(globalSwipeAndDismissGesture(allowDismiss: activePage == .song))
                 }
             }
             .offset(y: max(0, dismissDragY))
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 22)
-                .onChanged { value in
-                    guard activePage == .song, !isScrubbing, !isFastForwarding2x,
-                          value.translation.height > 0,
-                          abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
-                    dismissDragY = value.translation.height * 0.65
-                }
-                .onEnded { value in
-                    let isValidVerticalDismiss = activePage == .song
-                        && !isScrubbing
-                        && !isFastForwarding2x
-                        && value.translation.height > 0
-                        && abs(value.translation.height) > abs(value.translation.width) * 1.5
-                        && dismissDragY > 0
-                    if isValidVerticalDismiss && (dismissDragY > 90 || value.predictedEndTranslation.height > 180) {
-                        dismiss()
-                    } else if dismissDragY > 0 {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                            dismissDragY = 0
-                        }
-                    }
-                }
-        )
         .onChange(of: player.currentTrack.map { "\($0.sourceId)::\($0.id)" }) { _, _ in
             lyricOffsetSeconds = 0
             env.lyricsPiPController.updateLyricOffset(0)
@@ -152,6 +141,11 @@ struct NowPlayingView: View {
         .onChange(of: env.isSceneActive) { _, active in
             if !active {
                 endTemporaryFastForward()
+            }
+        }
+        .onChange(of: isScrubbing) { oldValue, newValue in
+            if oldValue && !newValue {
+                lastScrubEndDate = Date()
             }
         }
         .onChange(of: activePage) { _, newPage in
@@ -172,6 +166,9 @@ struct NowPlayingView: View {
         .onDisappear {
             heartBurstTask?.cancel()
             heartBurstTask = nil
+            coverTiltTask?.cancel()
+            coverTiltTask = nil
+            coverTapBursts.removeAll()
             endTemporaryFastForward()
             env.setNowPlayingVisible(false)
         }
@@ -359,15 +356,27 @@ struct NowPlayingView: View {
     }
 
     private func songCenterStage(player: AudioPlayerService, track: Track?, isCompact: Bool) -> some View {
-        VStack(spacing: isCompact ? 8 : 14) {
+        VStack(spacing: isCompact ? 8 : 12) {
             if !isCompact {
                 topSourceQualityPill(player: player, track: track)
                     .padding(.top, 2)
                 Spacer(minLength: 2)
             }
-            let artSize: CGFloat = isCompact ? 172 : 292
+            let artSize: CGFloat = isCompact ? 156 : 254
 
             ZStack {
+                if env.spectrumVisualizerEnabled {
+                    AudioSurroundVisualizerView(
+                        player: player,
+                        visualStyle: visualStyle,
+                        isActive: player.status == .playing && env.isSceneActive && activePage == .song,
+                        stageSize: artSize,
+                        accentPrimary: dynamicAccentPrimary,
+                        accentSecondary: dynamicAccentSecondary,
+                        tapImpulseDate: coverTapImpulseDate
+                    )
+                }
+
                 PlayerVisualStageView(
                     style: visualStyle,
                     track: track,
@@ -380,31 +389,53 @@ struct NowPlayingView: View {
                     accentSecondary: dynamicAccentSecondary,
                     qualityBadge: polaroidQualityBadge(player: player, track: track)
                 )
+                .scaleEffect(coverBounceScale)
+                .rotation3DEffect(.degrees(coverTiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.55)
+                .rotation3DEffect(.degrees(coverTiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.55)
+                .overlay {
+                    CoverTapInteractionOverlay(bursts: coverTapBursts)
+                }
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    guard let track else { return }
-                    let willFavorite = !env.libraryStore.isFavorite(track)
-                    env.toggleFavorite(track)
-                    isHeartBurstFavorited = willFavorite
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    heartBurstTask?.cancel()
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
-                        showHeartBurst = true
-                    }
-                    heartBurstTask = Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 650_000_000)
-                        guard !Task.isCancelled else { return }
-                        withAnimation(.easeOut(duration: 0.25)) {
-                            showHeartBurst = false
+                .gesture(
+                    SpatialTapGesture(count: 2)
+                        .onEnded { value in
+                            guard let track else { return }
+                            let willFavorite = !env.libraryStore.isFavorite(track)
+                            env.toggleFavorite(track)
+                            isHeartBurstFavorited = willFavorite
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            triggerCoverTapInteraction(
+                                at: value.location,
+                                stageSize: artSize,
+                                isHeart: true,
+                                tint: willFavorite ? AppTheme.accentRose : AppTheme.textSecondary
+                            )
+                            heartBurstTask?.cancel()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
+                                showHeartBurst = true
+                            }
+                            heartBurstTask = Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 650_000_000)
+                                guard !Task.isCancelled else { return }
+                                withAnimation(.easeOut(duration: 0.25)) {
+                                    showHeartBurst = false
+                                }
+                            }
                         }
-                    }
-                }
-                .onTapGesture(count: 1) {
-                    guard !isFastForwarding2x else { return }
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                        activePage = .lyrics
-                    }
-                }
+                )
+                .simultaneousGesture(
+                    SpatialTapGesture(count: 1)
+                        .onEnded { value in
+                            guard !isFastForwarding2x else { return }
+                            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                            triggerCoverTapInteraction(
+                                at: value.location,
+                                stageSize: artSize,
+                                isHeart: false,
+                                tint: dynamicAccentPrimary
+                            )
+                        }
+                )
                 .gesture(
                     // Sequence LongPress -> DragGesture(0) so 2.0x stays active for the full hold and ends on actual finger lift.
                     LongPressGesture(minimumDuration: 0.35, maximumDistance: 18)
@@ -436,31 +467,122 @@ struct NowPlayingView: View {
                         .padding(.vertical, 7)
                         .background(dynamicAccentPrimary.opacity(0.92), in: Capsule())
                         .shadow(color: dynamicAccentPrimary.opacity(0.4), radius: 10, y: 4)
-                        .offset(y: -artSize * 0.42)
+                        .offset(y: -artSize * 0.44)
                         .transition(.opacity.combined(with: .scale(scale: 0.9)))
                         .allowsHitTesting(false)
                 }
             }
 
-            if env.spectrumVisualizerEnabled {
-                AudioSpectrumView(
-                    player: player,
-                    isActive: player.status == .playing && env.isSceneActive && activePage == .song,
-                    barCount: 24,
-                    height: isCompact ? 22 : 36,
-                    luminous: false,
-                    accentColors: [
-                        dynamicAccentPrimary.opacity(0.92),
-                        dynamicAccentSecondary.opacity(0.86)
-                    ]
-                )
-                .frame(maxWidth: artSize)
-                .padding(.horizontal, 8)
-            }
-
             if !isCompact { Spacer(minLength: 2) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .simultaneousGesture(verticalDismissOnlyGesture)
+    }
+
+    private func globalSwipeAndDismissGesture(allowDismiss: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 20)
+            .onChanged { value in
+                guard allowDismiss, !isScrubbing, !isFastForwarding2x,
+                      value.translation.height > 0,
+                      abs(value.translation.height) > abs(value.translation.width) * 1.6 else { return }
+                dismissDragY = value.translation.height * 0.65
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+
+                let recentlyScrubbed = Date().timeIntervalSince(lastScrubEndDate) < 0.28
+                if !isScrubbing, !recentlyScrubbed, !isFastForwarding2x, abs(dx) > abs(dy) * 1.25, abs(dx) > 42 {
+                    stepActivePage(forward: dx < 0)
+                    if dismissDragY > 0 {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { dismissDragY = 0 }
+                    }
+                    return
+                }
+
+                if allowDismiss, !isScrubbing, !isFastForwarding2x,
+                   dy > 0, abs(dy) > abs(dx) * 1.6, dismissDragY > 0,
+                   (dismissDragY > 90 || value.predictedEndTranslation.height > 180) {
+                    dismiss()
+                } else if dismissDragY > 0 {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                        dismissDragY = 0
+                    }
+                }
+            }
+    }
+
+    private var verticalDismissOnlyGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                guard activePage == .song, !isScrubbing, !isFastForwarding2x,
+                      value.translation.height > 0,
+                      abs(value.translation.height) > abs(value.translation.width) * 1.7 else { return }
+                dismissDragY = value.translation.height * 0.65
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if activePage == .song, !isScrubbing, !isFastForwarding2x,
+                   dy > 0, abs(dy) > abs(dx) * 1.7, dismissDragY > 0,
+                   (dismissDragY > 90 || value.predictedEndTranslation.height > 180) {
+                    dismiss()
+                } else if dismissDragY > 0 {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                        dismissDragY = 0
+                    }
+                }
+            }
+    }
+
+    private func stepActivePage(forward: Bool) {
+        let all = NowPlayingPage.allCases
+        guard let currentIdx = all.firstIndex(of: activePage) else { return }
+        let nextIdx = forward ? min(all.count - 1, currentIdx + 1) : max(0, currentIdx - 1)
+        guard nextIdx != currentIdx else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            activePage = all[nextIdx]
+        }
+    }
+
+    private func triggerCoverTapInteraction(at location: CGPoint, stageSize: CGFloat, isHeart: Bool, tint: Color) {
+        let now = Date()
+        coverTapImpulseDate = now
+
+        let burst = CoverTapBurst(origin: location, createdAt: now, isHeart: isHeart, tint: tint)
+        coverTapBursts.append(burst)
+        if coverTapBursts.count > 8 {
+            coverTapBursts.removeFirst(coverTapBursts.count - 8)
+        }
+
+        let half = max(1, stageSize / 2)
+        let nx = max(-1.0, min(1.0, Double((location.x - half) / half)))
+        let ny = max(-1.0, min(1.0, Double((location.y - half) / half)))
+
+        withAnimation(.spring(response: 0.16, dampingFraction: 0.52)) {
+            coverTiltY = nx * 7.5
+            coverTiltX = -ny * 7.5
+            coverBounceScale = isHeart ? 0.94 : 0.965
+        }
+
+        coverTiltTask?.cancel()
+        coverTiltTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.56)) {
+                coverTiltX = 0
+                coverTiltY = 0
+                coverBounceScale = 1.0
+            }
+        }
+
+        let burstId = burst.id
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(900))
+            coverTapBursts.removeAll { $0.id == burstId }
+        }
     }
 
     private func controlsCluster(player: AudioPlayerService, track: Track?, isCompact: Bool) -> some View {
@@ -642,18 +764,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
 
-            if activePage == .song {
-                InlineLyricsPeek(player: player, lyricOffsetSeconds: lyricOffsetSeconds)
-                    .padding(.horizontal, isCompact ? 4 : 26)
-                    .padding(.bottom, isCompact ? 2 : 12)
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                            activePage = .lyrics
-                        }
-                    }
-            } else {
-                Spacer().frame(height: isCompact ? 2 : 10)
-            }
+            Spacer().frame(height: isCompact ? 4 : 14)
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.88), value: activePage)
     }
@@ -1207,42 +1318,6 @@ private struct PlaybackProgressControls: View {
             }
             .font(.caption2.monospacedDigit())
             .foregroundStyle(AppTheme.textTertiary)
-        }
-    }
-}
-
-private struct InlineLyricsPeek: View {
-    let player: AudioPlayerService
-    let lyricOffsetSeconds: TimeInterval
-    @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
-
-    var body: some View {
-        if let document = player.lyrics, !document.lines.isEmpty {
-            let mode = LyricDisplayMode(rawValue: lyricDisplayModeRaw) ?? .bilingual
-            let idx = document.activeLineIndex(at: player.currentTime, extraOffsetSeconds: lyricOffsetSeconds) ?? 0
-            let currentLine = document.lines[idx]
-            let formatted = mode.formattedLines(for: currentLine)
-            let nextFormatted = document.lines.indices.contains(idx + 1)
-                ? mode.formattedLines(for: document.lines[idx + 1]).primary
-                : nil
-            VStack(spacing: 4) {
-                Text(formatted.primary)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppTheme.textPrimary)
-                    .lineLimit(1)
-                if let second = formatted.secondary ?? nextFormatted, !second.isEmpty {
-                    Text(second)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 40)
-        } else {
-            Text("轻点封面查看歌词")
-                .font(.caption)
-                .foregroundStyle(AppTheme.textTertiary)
-                .frame(maxWidth: .infinity, minHeight: 40)
         }
     }
 }
