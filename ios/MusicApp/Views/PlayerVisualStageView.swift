@@ -7,6 +7,7 @@ enum PlayerVisualStyle: String, CaseIterable, Identifiable {
     case cassette
     case pulseHalo
     case polaroidFilm
+    case goldenOrb
 
     var id: String { rawValue }
 
@@ -17,6 +18,7 @@ enum PlayerVisualStyle: String, CaseIterable, Identifiable {
         case .cassette: return "磁带"
         case .pulseHalo: return "脉冲声环"
         case .polaroidFilm: return "拍立得"
+        case .goldenOrb: return "星轨光球"
         }
     }
 
@@ -27,6 +29,7 @@ enum PlayerVisualStyle: String, CaseIterable, Identifiable {
         case .cassette: return "recordingtape"
         case .pulseHalo: return "circle.dotted.and.circle"
         case .polaroidFilm: return "photo.artframe"
+        case .goldenOrb: return "sparkles"
         }
     }
 
@@ -48,6 +51,7 @@ struct PlayerVisualStageView: View {
     let accentPrimary: Color
     let accentSecondary: Color
     var qualityBadge: String? = nil
+    var tapImpulseDate: Date? = nil
 
     var body: some View {
         switch style {
@@ -87,6 +91,15 @@ struct PlayerVisualStageView: View {
                 accentPrimary: accentPrimary,
                 accentSecondary: accentSecondary,
                 qualityBadge: qualityBadge
+            )
+        case .goldenOrb:
+            GoldenOrbStageView(
+                player: player,
+                isPlaying: isPlaying,
+                isSceneActive: isSceneActive,
+                playbackRate: playbackRate,
+                size: size,
+                tapImpulseDate: tapImpulseDate
             )
         }
     }
@@ -727,5 +740,276 @@ private struct PolaroidFilmStageView: View {
             return badge.uppercased()
         }
         return "HI-FI · STEREO"
+    }
+}
+
+// MARK: - 6. Golden Orbital Tunnel & 3D Spinning Note Stage (星轨光球)
+
+private struct GoldenOrbStageView: View {
+    let player: AudioPlayerService
+    let isPlaying: Bool
+    let isSceneActive: Bool
+    let playbackRate: Float
+    let size: CGFloat
+    let tapImpulseDate: Date?
+
+    private struct BokehParticle {
+        let angle: Double
+        let radiusFactor: Double
+        let size: CGFloat
+        let speed: Double
+        let twinklePhase: Double
+        let isWarmGold: Bool
+    }
+
+    private static let bokehParticles: [BokehParticle] = {
+        var list: [BokehParticle] = []
+        list.reserveCapacity(34)
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func nextUnit() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Double((seed >> 33) & 0x7FFF_FFFF) / Double(0x7FFF_FFFF)
+        }
+        for i in 0..<34 {
+            let baseAngle = (Double(i) / 34.0) * .pi * 2.0 + (nextUnit() - 0.5) * 0.25
+            let radiusFactor = 0.44 + nextUnit() * 0.68
+            let size = CGFloat(1.8 + pow(nextUnit(), 1.6) * 4.4)
+            let speed = (nextUnit() > 0.5 ? 1.0 : -1.0) * (0.08 + nextUnit() * 0.18)
+            let twinklePhase = nextUnit() * .pi * 2.0
+            let isWarmGold = nextUnit() > 0.35
+            list.append(
+                BokehParticle(
+                    angle: baseAngle,
+                    radiusFactor: radiusFactor,
+                    size: size,
+                    speed: speed,
+                    twinklePhase: twinklePhase,
+                    isWarmGold: isWarmGold
+                )
+            )
+        }
+        return list
+    }()
+
+    private static let brightGold = Color(red: 1.0, green: 0.94, blue: 0.74)
+    private static let champagneGold = Color(red: 0.92, green: 0.76, blue: 0.42)
+    private static let deepAmber = Color(red: 0.58, green: 0.43, blue: 0.18)
+
+    var body: some View {
+        let stageDiameter = size * 1.16
+
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isSceneActive)) { timeline in
+            let now = timeline.date
+            let t = now.timeIntervalSinceReferenceDate
+            let snapshot = isPlaying ? player.currentVisualizerSnapshot() : .silent(bandCount: 16)
+            let energy = Double(audioEnergy(from: snapshot))
+            let impulse = tapImpulse(at: now)
+            let totalEnergy = min(1.0, energy + impulse * 0.55)
+            let speedFactor = Double(max(0.5, playbackRate)) * (isPlaying ? 1.0 : 0.68)
+
+            // ~75 deg/sec continuous horizontal Y-axis spin (matches ~2s half-turn in reference video)
+            let noteSpinDegrees = (t * 76.0 * speedFactor + impulse * 110.0).truncatingRemainder(dividingBy: 360.0)
+            let noteFloatY = CGFloat(sin(t * 1.45) * 3.5)
+            let noteScale = CGFloat(1.0 + totalEnergy * 0.085)
+
+            ZStack {
+                Canvas { context, canvasSize in
+                    let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+                    let maxR = min(canvasSize.width, canvasSize.height) * 0.44
+
+                    // 1. Warm radial golden sphere bloom
+                    let bloomR = maxR * (1.28 + CGFloat(totalEnergy) * 0.12)
+                    let bloomRect = CGRect(
+                        x: center.x - bloomR,
+                        y: center.y - bloomR,
+                        width: bloomR * 2,
+                        height: bloomR * 2
+                    )
+                    context.fill(
+                        Path(ellipseIn: bloomRect),
+                        with: .radialGradient(
+                            Gradient(stops: [
+                                .init(color: Self.brightGold.opacity(0.28 + totalEnergy * 0.16), location: 0.0),
+                                .init(color: Self.champagneGold.opacity(0.26 + totalEnergy * 0.12), location: 0.42),
+                                .init(color: Self.deepAmber.opacity(0.14 + totalEnergy * 0.08), location: 0.72),
+                                .init(color: .clear, location: 1.0)
+                            ]),
+                            center: center,
+                            startRadius: 2,
+                            endRadius: bloomR
+                        )
+                    )
+
+                    // Inner soft luminous translucent orb core
+                    let coreR = maxR * (0.94 + CGFloat(sin(t * 1.1)) * 0.02 + CGFloat(totalEnergy) * 0.04)
+                    let coreRect = CGRect(
+                        x: center.x - coreR,
+                        y: center.y - coreR,
+                        width: coreR * 2,
+                        height: coreR * 2
+                    )
+                    context.fill(
+                        Path(ellipseIn: coreRect),
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                Self.brightGold.opacity(0.20 + totalEnergy * 0.10),
+                                Self.champagneGold.opacity(0.10),
+                                Self.deepAmber.opacity(0.05),
+                                .clear
+                            ]),
+                            center: CGPoint(x: center.x - coreR * 0.12, y: center.y - coreR * 0.10),
+                            startRadius: 4,
+                            endRadius: coreR
+                        )
+                    )
+
+                    // 2. 10 Nested 3D Eccentric Golden Orbital Tunnel Rings
+                    let ringCount = 10
+                    let orbitPhase = t * 0.48 * speedFactor
+                    for idx in 0..<ringCount {
+                        let frac = Double(idx) / Double(ringCount - 1) // 0 = innermost, 1 = outermost
+                        let bandIdx = snapshot.bands.isEmpty ? 0 : (idx * snapshot.bands.count / ringCount)
+                        let bandBoost = snapshot.bands.isEmpty ? 0.0 : Double(snapshot.bands[bandIdx]) * 0.055
+
+                        let rx = maxR * CGFloat(0.32 + frac * 0.66 + bandBoost + impulse * 0.05)
+                        let aspect = 0.86 + 0.12 * sin(orbitPhase * 0.9 + frac * 2.4)
+                        let ry = rx * CGFloat(aspect)
+
+                        // Spiral eccentric center precession creates the signature 3D golden conch tunnel
+                        let eccRadius = maxR * CGFloat((1.0 - frac) * 0.14 + 0.025)
+                        let eccAngle = orbitPhase * 0.85 - frac * 1.45 - 0.6
+                        let ringCenter = CGPoint(
+                            x: center.x + CGFloat(cos(eccAngle)) * eccRadius,
+                            y: center.y + CGFloat(sin(eccAngle)) * eccRadius
+                        )
+
+                        let tilt = orbitPhase * (idx % 2 == 0 ? 0.42 : -0.34) + frac * 1.15
+                        var ringPath = Path(ellipseIn: CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
+                        let transform = CGAffineTransform(translationX: ringCenter.x, y: ringCenter.y)
+                            .rotated(by: tilt)
+                        ringPath = ringPath.applying(transform)
+
+                        let highlightAngle = Angle.radians(orbitPhase * 1.2 + frac * 1.8)
+                        let highlightOpacity = (0.44 + (1.0 - frac) * 0.34 + totalEnergy * 0.16)
+                        let ringGradient = Gradient(stops: [
+                            .init(color: Self.brightGold.opacity(min(0.95, highlightOpacity)), location: 0.0),
+                            .init(color: Self.champagneGold.opacity(highlightOpacity * 0.55), location: 0.28),
+                            .init(color: Self.deepAmber.opacity(0.08), location: 0.60),
+                            .init(color: Self.champagneGold.opacity(highlightOpacity * 0.45), location: 0.84),
+                            .init(color: Self.brightGold.opacity(min(0.95, highlightOpacity)), location: 1.0)
+                        ])
+                        let conic = GraphicsContext.Shading.conicGradient(
+                            ringGradient,
+                            center: ringCenter,
+                            angle: highlightAngle
+                        )
+
+                        // Soft golden bloom trail
+                        context.stroke(
+                            ringPath,
+                            with: .color(Self.champagneGold.opacity(0.09 + (1.0 - frac) * 0.06 + totalEnergy * 0.06)),
+                            lineWidth: 5.5
+                        )
+                        // Crisp metallic orbit line
+                        let strokeW = CGFloat(1.0 + (1.0 - frac) * 0.9 + totalEnergy * 0.45)
+                        context.stroke(ringPath, with: conic, lineWidth: strokeW)
+                    }
+
+                    // 3. Soft shimmering bokeh particles drifting around the orb
+                    for particle in Self.bokehParticles {
+                        let a = particle.angle + t * particle.speed * speedFactor
+                        let radialBreath = 1.0 + sin(t * 0.9 + particle.twinklePhase) * 0.045 + totalEnergy * 0.06
+                        let r = maxR * CGFloat(particle.radiusFactor * radialBreath)
+                        let px = center.x + CGFloat(cos(a)) * r
+                        let py = center.y + CGFloat(sin(a)) * r
+
+                        let twinkle = 0.32 + 0.68 * (0.5 + 0.5 * sin(t * 1.7 + particle.twinklePhase))
+                        let alpha = min(1.0, twinkle * (0.68 + totalEnergy * 0.32))
+                        let baseColor = particle.isWarmGold ? Self.brightGold : Color.white
+
+                        let haloSize = particle.size * 2.5
+                        let haloRect = CGRect(x: px - haloSize / 2, y: py - haloSize / 2, width: haloSize, height: haloSize)
+                        context.fill(
+                            Path(ellipseIn: haloRect),
+                            with: .radialGradient(
+                                Gradient(colors: [baseColor.opacity(alpha * 0.52), .clear]),
+                                center: CGPoint(x: px, y: py),
+                                startRadius: 0,
+                                endRadius: haloSize / 2
+                            )
+                        )
+
+                        let coreRect = CGRect(
+                            x: px - particle.size / 2,
+                            y: py - particle.size / 2,
+                            width: particle.size,
+                            height: particle.size
+                        )
+                        context.fill(Path(ellipseIn: coreRect), with: .color(baseColor.opacity(alpha * 0.92)))
+                    }
+                }
+                .frame(width: stageDiameter, height: stageDiameter)
+
+                // 4. Center 3D Y-Axis Rotating Glowing Golden Eighth-Note (♪)
+                ZStack {
+                    // Ambient back-glow behind the spinning note
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    Self.brightGold.opacity(0.32 + totalEnergy * 0.22),
+                                    Self.champagneGold.opacity(0.10),
+                                    .clear
+                                ],
+                                center: .center,
+                                startRadius: 2,
+                                endRadius: size * 0.22
+                            )
+                        )
+                        .frame(width: size * 0.44, height: size * 0.44)
+
+                    Image(systemName: "music.note")
+                        .font(.system(size: size * 0.25, weight: .semibold))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 1.0, green: 0.97, blue: 0.85),
+                                    Self.champagneGold,
+                                    Color(red: 0.74, green: 0.56, blue: 0.24)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .shadow(color: Self.brightGold.opacity(0.72), radius: 12, y: 0)
+                        .shadow(color: Self.champagneGold.opacity(0.45), radius: 22, y: 4)
+                        .rotation3DEffect(
+                            .degrees(noteSpinDegrees),
+                            axis: (x: 0, y: 1, z: 0),
+                            perspective: 0.42
+                        )
+                        .scaleEffect(noteScale)
+                        .offset(y: noteFloatY)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    private func audioEnergy(from snapshot: AudioVisualizerSnapshot) -> Float {
+        let lowCount = min(5, snapshot.bands.count)
+        let bandAvg: Float = lowCount > 0
+            ? snapshot.bands[0..<lowCount].reduce(0, +) / Float(lowCount)
+            : 0
+        let levelAvg = (snapshot.leftLevel + snapshot.rightLevel) * 0.5
+        return min(1.0, max(0.0, max(bandAvg, levelAvg)))
+    }
+
+    private func tapImpulse(at now: Date) -> Double {
+        guard let tapImpulseDate else { return 0 }
+        let elapsed = now.timeIntervalSince(tapImpulseDate)
+        guard elapsed >= 0, elapsed < 0.75 else { return 0 }
+        let t = elapsed / 0.75
+        return pow(1.0 - t, 1.8)
     }
 }

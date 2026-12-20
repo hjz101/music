@@ -44,7 +44,7 @@ struct AudioSurroundVisualizerView: View {
 
     private var contourExponent: Double {
         switch visualStyle {
-        case .vinyl, .pulseHalo: return 2.0
+        case .vinyl, .pulseHalo, .goldenOrb: return 2.0
         case .frostedCover, .polaroidFilm: return 6.0
         case .cassette: return 8.0
         }
@@ -57,6 +57,9 @@ struct AudioSurroundVisualizerView: View {
             return (r, r)
         case .pulseHalo:
             let r = stageSize * 0.44
+            return (r, r)
+        case .goldenOrb:
+            let r = stageSize * 0.54
             return (r, r)
         case .cassette:
             let w = min(stageSize * 1.14, 336)

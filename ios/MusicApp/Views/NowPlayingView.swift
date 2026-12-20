@@ -363,6 +363,12 @@ struct NowPlayingView: View {
                 Spacer(minLength: 2)
             }
             let artSize: CGFloat = isCompact ? 156 : 254
+            let stageAccentPrimary = visualStyle == .goldenOrb
+                ? Color(red: 0.96, green: 0.83, blue: 0.48)
+                : dynamicAccentPrimary
+            let stageAccentSecondary = visualStyle == .goldenOrb
+                ? Color(red: 0.86, green: 0.67, blue: 0.32)
+                : dynamicAccentSecondary
 
             ZStack {
                 if env.spectrumVisualizerEnabled {
@@ -371,8 +377,8 @@ struct NowPlayingView: View {
                         visualStyle: visualStyle,
                         isActive: player.status == .playing && env.isSceneActive && activePage == .song,
                         stageSize: artSize,
-                        accentPrimary: dynamicAccentPrimary,
-                        accentSecondary: dynamicAccentSecondary,
+                        accentPrimary: stageAccentPrimary,
+                        accentSecondary: stageAccentSecondary,
                         tapImpulseDate: coverTapImpulseDate
                     )
                 }
@@ -385,9 +391,10 @@ struct NowPlayingView: View {
                     isSceneActive: env.isSceneActive && activePage == .song,
                     playbackRate: player.effectivePlaybackRate,
                     size: artSize,
-                    accentPrimary: dynamicAccentPrimary,
-                    accentSecondary: dynamicAccentSecondary,
-                    qualityBadge: polaroidQualityBadge(player: player, track: track)
+                    accentPrimary: stageAccentPrimary,
+                    accentSecondary: stageAccentSecondary,
+                    qualityBadge: polaroidQualityBadge(player: player, track: track),
+                    tapImpulseDate: coverTapImpulseDate
                 )
                 .scaleEffect(coverBounceScale)
                 .rotation3DEffect(.degrees(coverTiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.55)
@@ -432,7 +439,7 @@ struct NowPlayingView: View {
                                 at: value.location,
                                 stageSize: artSize,
                                 isHeart: false,
-                                tint: dynamicAccentPrimary
+                                tint: stageAccentPrimary
                             )
                         }
                 )
