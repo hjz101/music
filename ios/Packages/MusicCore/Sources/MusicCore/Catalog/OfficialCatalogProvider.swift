@@ -293,6 +293,9 @@ extension OfficialCatalogProvider {
             let refScheme = url.scheme ?? "https"
             headers["Referer"] = "\(refScheme)://\(refererHost)/"
         }
+        if let savedCookie = PlatformCookieVault.shared.cookieHeader(for: platform), !savedCookie.isEmpty {
+            headers["Cookie"] = savedCookie
+        }
         for (k, v) in extraHeaders {
             headers[k] = v
         }

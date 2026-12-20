@@ -2,6 +2,8 @@ import MusicCore
 import SwiftUI
 
 struct LyricsView: View {
+    @Environment(AppEnvironment.self) private var env
+
     let track: Track?
     let document: LyricDocument?
     let player: AudioPlayerService
@@ -16,12 +18,16 @@ struct LyricsView: View {
     var pipErrorMessage: String? = nil
     var onTogglePiP: (() -> Void)? = nil
 
-    @AppStorage("com.hjz101.music.lyricFontScale") private var fontScale: Double = 1.0
+    @AppStorage(LyricColorPreset.lyricFontScaleStorageKey) private var fontScale: Double = 1.0
+    @AppStorage(LyricColorPreset.lyricFontIdStorageKey) private var lyricFontId: String = AppFontChoice.followGlobalToken
+    @AppStorage(LyricColorPreset.presetStorageKey) private var lyricColorPresetRaw: String = LyricColorPreset.followArtwork.rawValue
+    @AppStorage(LyricColorPreset.customHexStorageKey) private var lyricCustomColorHex: String = "#737AF5"
     @AppStorage("com.hjz101.music.lyricDisplayMode") private var lyricDisplayModeRaw: String = LyricDisplayMode.bilingual.rawValue
     @AppStorage("com.hjz101.music.lyricPronunciationMode") private var pronunciationModeRaw: String = LyricPronunciationMode.off.rawValue
     @State private var showSearchBar = false
     @State private var searchQuery = ""
     @State private var showShareCard = false
+    @State private var showStyleSheet = false
     @State private var showToolsExpanded = false
     @State private var activeLineID: Int?
     @State private var pronunciationCache: [Int: String] = [:]
@@ -35,6 +41,24 @@ struct LyricsView: View {
 
     private var pronunciationMode: LyricPronunciationMode {
         LyricPronunciationMode(rawValue: pronunciationModeRaw) ?? .off
+    }
+
+    private var effectiveLyricFont: AppFontChoice {
+        if lyricFontId == AppFontChoice.followGlobalToken {
+            return env.globalFontChoice
+        }
+        return AppFontChoice(storedId: lyricFontId)
+    }
+
+    private var effectiveLyricAccentColor: Color {
+        let preset = LyricColorPreset(rawValue: lyricColorPresetRaw) ?? .followArtwork
+        let fallback: Color = {
+            if env.dynamicArtworkThemeEnabled, let palette = env.artworkPaletteStore.activePalette {
+                return palette.primary.swiftUIColor
+            }
+            return env.skinTheme.primaryColor
+        }()
+        return preset.resolvedColor(customHex: lyricCustomColorHex, fallback: fallback)
     }
 
     var body: some View {
@@ -366,28 +390,36 @@ struct LyricsView: View {
             ? 0.72
             : max(0.24, 0.50 - Double(min(distanceFromActive, 4)) * 0.06)
 
+        let lyricAccent = effectiveLyricAccentColor
+        let fontChoice = effectiveLyricFont
+
         return VStack(alignment: hAlign, spacing: 4) {
             if let pronunciation, !pronunciation.isEmpty, lyricDisplayMode != .translationOnly {
                 Text(pronunciation)
-                    .font(.system(size: max(10, (isActive ? 12 : 10.5) * clampedScale), weight: .medium))
-                    .foregroundStyle(isActive ? AppTheme.accentPrimary.opacity(0.88) : AppTheme.textTertiary.opacity(0.6))
+                    .font(fontChoice.font(size: max(10, (isActive ? 12 : 10.5) * clampedScale), weight: .medium))
+                    .foregroundStyle(isActive ? lyricAccent.opacity(0.88) : AppTheme.textTertiary.opacity(0.6))
                     .multilineTextAlignment(textAlign)
             }
 
             if showKaraoke {
-                KaraokeText(player: player, segments: karaokeSegments, offset: lyricOffsetSeconds)
-                    .font(.system(size: baseMainSize * clampedScale, weight: .bold))
-                    .multilineTextAlignment(textAlign)
+                KaraokeText(
+                    player: player,
+                    segments: karaokeSegments,
+                    offset: lyricOffsetSeconds,
+                    highlightColor: lyricAccent
+                )
+                .font(fontChoice.font(size: baseMainSize * clampedScale, weight: .bold))
+                .multilineTextAlignment(textAlign)
             } else {
                 Text(formatted.primary)
-                    .font(.system(size: baseMainSize * clampedScale, weight: (isSynced && isActive) ? .bold : .medium))
-                    .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary.opacity(inactiveOpacity))
+                    .font(fontChoice.font(size: baseMainSize * clampedScale, weight: (isSynced && isActive) ? .bold : .medium))
+                    .foregroundStyle(isActive ? lyricAccent : AppTheme.textPrimary.opacity(inactiveOpacity))
                     .multilineTextAlignment(textAlign)
             }
 
             if let trans = formatted.secondary, !trans.isEmpty {
                 Text(trans)
-                    .font(.system(size: baseSubSize * clampedScale, weight: isActive ? .medium : .regular))
+                    .font(fontChoice.font(size: baseSubSize * clampedScale, weight: isActive ? .medium : .regular))
                     .foregroundStyle(isActive ? AppTheme.textSecondary : AppTheme.textTertiary.opacity(0.65))
                     .multilineTextAlignment(textAlign)
             }
@@ -604,7 +636,22 @@ struct LyricsView: View {
                     Label("封面", systemImage: "photo")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.textPrimary)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                }
+
+                Rectangle()
+                    .fill(AppTheme.borderHairline)
+                    .frame(width: 0.7, height: 14)
+
+                Button {
+                    showStyleSheet = true
+                } label: {
+                    Label("字/色", systemImage: "textformat")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(effectiveLyricAccentColor)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .contentShape(Rectangle())
                 }
@@ -633,7 +680,7 @@ struct LyricsView: View {
                             .foregroundStyle(AppTheme.textTertiary)
                     }
                     .foregroundStyle(showToolsExpanded ? AppTheme.accentPrimary : AppTheme.textSecondary)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .contentShape(Rectangle())
                 }
@@ -642,6 +689,13 @@ struct LyricsView: View {
             .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
         }
         .buttonStyle(.plain)
+        .sheet(isPresented: $showStyleSheet) {
+            FontAndLyricStyleSheet(initialSection: .lyrics)
+                .environment(env)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
     }
 
     private func lyricToolChip(
@@ -750,6 +804,7 @@ private struct KaraokeText: View {
     let player: AudioPlayerService
     let segments: [LyricWordSegment]
     let offset: TimeInterval
+    let highlightColor: Color
 
     var body: some View {
         let time = player.currentTime + offset
@@ -776,14 +831,14 @@ private struct KaraokeText: View {
             }
         }
         return Text(result)
-            .shadow(color: AppTheme.accentPrimary.opacity(maxGlow * 0.45), radius: maxGlow > 0 ? 8 : 0)
+            .shadow(color: highlightColor.opacity(maxGlow * 0.45), radius: maxGlow > 0 ? 8 : 0)
     }
 
     private func colorForProgress(_ p: Double) -> Color {
         if p >= 0.92 {
-            return AppTheme.accentPrimary
+            return highlightColor
         } else if p > 0.02 {
-            return AppTheme.accentPrimary.opacity(0.45 + p * 0.55)
+            return highlightColor.opacity(0.45 + p * 0.55)
         } else {
             return AppTheme.textPrimary.opacity(0.40)
         }

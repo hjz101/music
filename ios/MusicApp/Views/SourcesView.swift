@@ -17,6 +17,8 @@ struct SourcesView: View {
     @State private var showEqualizer = false
     @State private var showAppearanceSheet = false
     @State private var showSleepTimerSheet = false
+    @State private var showFontAndLyricSheet = false
+    @State private var showPlatformAccountsSheet = false
     @State private var isPlaybackDrawerExpanded = false
     @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
@@ -250,6 +252,18 @@ struct SourcesView: View {
             }
             .sheet(isPresented: $showSleepTimerSheet) {
                 SleepTimerSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showFontAndLyricSheet) {
+                FontAndLyricStyleSheet(initialSection: .globalFont)
+                    .environment(env)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showPlatformAccountsSheet) {
+                PlatformAccountsView(showsDismissButton: true)
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -701,6 +715,77 @@ struct SourcesView: View {
         let timerActive = env.playerService.sleepTimerMode.isActive
 
         return VStack(spacing: 14) {
+            // 0. 平台账号与官方播放
+            Button {
+                showPlatformAccountsSheet = true
+            } label: {
+                let loggedIn = env.platformAccountStore.loggedInPlatforms
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(AppTheme.accentRose.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "person.crop.circle.badge.checkmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentRose)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("平台账号与官方播放")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text(
+                            loggedIn.isEmpty
+                                ? "登录网易云 / QQ / 酷狗等账号，官方 API 播歌与导入歌单"
+                                : "已登录 \(loggedIn.count) 个平台：\(loggedIn.map(\.displayName).joined(separator: "、"))"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 0b. 全局字体与歌词样式
+            Button {
+                showFontAndLyricSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(AppTheme.accentPrimary.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "textformat")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentPrimary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("全局字体与歌词样式")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("当前字体：\(env.globalFontChoice.displayName(customFonts: env.customFontManager.importedFonts)) · 支持自定义 .ttf/.otf 与歌词改色")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
             // 1. 定时播放
             Button {
                 showSleepTimerSheet = true

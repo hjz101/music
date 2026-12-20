@@ -10,6 +10,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
     case backupJSON
     case lrcFiles
     case m3uFiles
+    case fontFiles
 
     var id: String { rawValue }
 
@@ -20,7 +21,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
         switch self {
         case .audioFiles, .folder, .pluginFolder:
             return false
-        case .pluginScripts, .backupJSON, .lrcFiles, .m3uFiles:
+        case .pluginScripts, .backupJSON, .lrcFiles, .m3uFiles, .fontFiles:
             return true
         }
     }
@@ -29,7 +30,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
         switch self {
         case .audioFiles, .pluginScripts:
             return true
-        case .folder, .pluginFolder, .backupJSON, .lrcFiles, .m3uFiles:
+        case .folder, .pluginFolder, .backupJSON, .lrcFiles, .m3uFiles, .fontFiles:
             return false
         }
     }
@@ -65,6 +66,14 @@ enum LocalDocumentPickerMode: String, Identifiable {
         case .m3uFiles:
             var types: [UTType] = [.plainText, .data]
             for ext in ["m3u8", "m3u"] {
+                if let ut = UTType(filenameExtension: ext), !types.contains(ut) {
+                    types.insert(ut, at: 0)
+                }
+            }
+            return types
+        case .fontFiles:
+            var types: [UTType] = [.font, .data]
+            for ext in ["ttf", "otf", "ttc"] {
                 if let ut = UTType(filenameExtension: ext), !types.contains(ut) {
                     types.insert(ut, at: 0)
                 }

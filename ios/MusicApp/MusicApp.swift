@@ -19,6 +19,8 @@ struct MusicApp: App {
             RootTabView()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+                .fontDesign(env.globalFontChoice.fontDesign)
+                .environment(\.font, env.globalFontChoice.environmentBodyFont)
                 .tint(AppTheme.accentInk)
                 .task {
                     await env.bootstrapIfNeeded()

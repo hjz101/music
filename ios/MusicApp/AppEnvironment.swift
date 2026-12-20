@@ -26,6 +26,8 @@ final class AppEnvironment {
     let longAudioBookmarkStore: LongAudioBookmarkStore
     let pomodoroManager: PomodoroFocusManager
     let playlistCoverStore: PlaylistCoverStore
+    let platformAccountStore: PlatformAccountStore
+    let customFontManager: CustomFontManager
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
         case nowPlaying
@@ -68,10 +70,19 @@ final class AppEnvironment {
     static let dynamicArtworkThemeKey = "com.hjz101.music.dynamicArtworkThemeEnabled"
     static let allowMixWithOtherAppsKey = "com.hjz101.music.allowMixWithOtherApps"
     static let cacheWhilePlayingKey = "com.hjz101.music.cacheWhilePlayingEnabled"
+    static let globalFontIdKey = "com.hjz101.music.globalFontId"
     var appearanceMode: AppAppearanceMode {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
         }
+    }
+    var globalFontId: String {
+        didSet {
+            UserDefaults.standard.set(globalFontId, forKey: Self.globalFontIdKey)
+        }
+    }
+    var globalFontChoice: AppFontChoice {
+        AppFontChoice(storedId: globalFontId)
     }
     var skinTheme: AppSkinTheme {
         didSet {
@@ -225,6 +236,7 @@ final class AppEnvironment {
         let longAudioDir = supportDir.appendingPathComponent("LongAudioBookmarks", isDirectory: true)
         let customLyricsDir = supportDir.appendingPathComponent("CustomLyrics", isDirectory: true)
         let playlistCoversDir = supportDir.appendingPathComponent("PlaylistCovers", isDirectory: true)
+        let customFontsDir = supportDir.appendingPathComponent("CustomFonts", isDirectory: true)
         let streamCacheDir = cachesDir.appendingPathComponent("StreamCache", isDirectory: true)
         let lyricCacheDir = cachesDir.appendingPathComponent("LyricCache", isDirectory: true)
 
@@ -278,6 +290,17 @@ final class AppEnvironment {
         let dsBox = DataSaverBox(savedDataSaver)
         self.dataSaverBox = dsBox
 
+        let accountStore = PlatformAccountStore(secretStore: secretStore)
+        let fontManager = CustomFontManager(directory: customFontsDir)
+        let officialAccountResolver = OfficialAccountMediaResolver(httpClient: httpClient)
+        let combinedResolversProvider: @MainActor () -> [any MediaURLResolver] = {
+            let pluginResolvers = plugManager.enabledMediaResolvers()
+            if accountStore.preferOfficialAccountPlayback && !accountStore.loggedInPlatforms.isEmpty {
+                return [officialAccountResolver] + pluginResolvers
+            }
+            return pluginResolvers + [officialAccountResolver]
+        }
+
         let dlManager = DownloadManager(
             modelContext: modelContainer.mainContext,
             downloadsDirectory: downloadsDir,
@@ -285,9 +308,7 @@ final class AppEnvironment {
             transport: URLSessionFileDownloadTransport(),
             playbackResolver: PlaybackResolver(preferExternalResolvers: true),
             originProviderLookup: providerLookup,
-            resolversProvider: {
-                plugManager.enabledMediaResolvers()
-            },
+            resolversProvider: combinedResolversProvider,
             canDownloadNow: {
                 dsBox.value.allowsDownload(isCellular: netMonitor.isCellular)
             },
@@ -299,6 +320,7 @@ final class AppEnvironment {
 
         let savedModeRaw = UserDefaults.standard.string(forKey: Self.appearanceModeKey) ?? AppAppearanceMode.system.rawValue
         self.appearanceMode = AppAppearanceMode(rawValue: savedModeRaw) ?? .system
+        self.globalFontId = UserDefaults.standard.string(forKey: Self.globalFontIdKey) ?? BuiltInFontPreset.system.rawValue
         let savedSkinRaw = UserDefaults.standard.string(forKey: AppSkinTheme.storageKey) ?? AppSkinTheme.aurora.rawValue
         self.skinTheme = AppSkinTheme(rawValue: savedSkinRaw) ?? .aurora
         self.allowMixWithOtherApps = UserDefaults.standard.bool(forKey: Self.allowMixWithOtherAppsKey)
@@ -374,14 +396,14 @@ final class AppEnvironment {
         self.longAudioBookmarkStore = longAudioStore
         self.pomodoroManager = pomoManager
         self.playlistCoverStore = coverStore
+        self.platformAccountStore = accountStore
+        self.customFontManager = fontManager
         self.networkMonitor = netMonitor
         self.playerService = AudioPlayerService(
             backend: AVAudioPlayerBackend(streamCacheManager: cacheManager),
             playbackResolver: PlaybackResolver(preferExternalResolvers: true),
             originProviderLookup: providerLookup,
-            resolversProvider: {
-                plugManager.enabledMediaResolvers()
-            },
+            resolversProvider: combinedResolversProvider,
             localMediaLookup: { track, quality in
                 if track.sourceKind == .local {
                     return try localManager.resolveLocalMediaSource(for: track)
