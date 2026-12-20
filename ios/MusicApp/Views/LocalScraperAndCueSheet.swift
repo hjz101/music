@@ -11,6 +11,7 @@ struct LocalAutoScraperSheet: View {
 
     @State private var onlyMissingArtworkOrArtist = true
     @State private var alsoCacheLyrics = true
+    @State private var writeBackToAudioFile = false
     @State private var isScanning = false
     @State private var isApplying = false
     @State private var progressText: String?
@@ -41,6 +42,9 @@ struct LocalAutoScraperSheet: View {
                             .listRowBackground(AppTheme.surfaceRow)
                         Toggle("同时自动缓存官方同步歌词", isOn: $alsoCacheLyrics)
                             .tint(AppTheme.accentPrimary)
+                            .listRowBackground(AppTheme.surfaceRow)
+                        Toggle("同步回写进原始音频文件（MP3 / FLAC / M4A）", isOn: $writeBackToAudioFile)
+                            .tint(AppTheme.accentMint)
                             .listRowBackground(AppTheme.surfaceRow)
 
                         Button {
@@ -164,6 +168,7 @@ struct LocalAutoScraperSheet: View {
         isApplying = true
         defer { isApplying = false }
         var applied = 0
+        var writtenFiles = 0
         for item in scrapedItems {
             let base = env.localLibraryManager.baseTrack(for: item.localTrack)
             var coverJPEG: Data?
@@ -185,12 +190,29 @@ struct LocalAutoScraperSheet: View {
                 env.playerService.updateTrackMetadata(updated)
                 applied += 1
             }
+            var scrapedLyricText: String?
             if alsoCacheLyrics, let lyricPayload = await scraper.fetchLyricPayload(for: item) {
                 env.lyricCacheStore.save(payload: lyricPayload, for: item.localTrack)
+                scrapedLyricText = lyricPayload.rawLyric
+            }
+            if writeBackToAudioFile {
+                let tagMeta = AudioTagMetadata(
+                    title: item.matchedTitle,
+                    artist: item.matchedArtist,
+                    album: item.matchedAlbum,
+                    lyrics: scrapedLyricText,
+                    artworkJPEGData: coverJPEG
+                )
+                if (try? await env.localLibraryManager.withLocalFileURL(for: base) { fileURL in
+                    try await AudioTagWriter.write(metadata: tagMeta, to: fileURL)
+                }) != nil {
+                    writtenFiles += 1
+                }
             }
         }
         env.localLibraryManager.reapplyMetadataOverrides()
-        noticeMessage = "已成功刮削并写入 \(applied) 首本地曲目的元数据、封面\(alsoCacheLyrics ? "与歌词" : "")。"
+        let writeBackHint = writeBackToAudioFile ? "，并原子回写 \(writtenFiles) 个音频文件头" : ""
+        noticeMessage = "已成功刮削并写入 \(applied) 首本地曲目的元数据、封面\(alsoCacheLyrics ? "与歌词" : "")\(writeBackHint)。"
         scrapedItems = []
     }
 }

@@ -433,6 +433,50 @@ public final class PluginManager {
         reloadRecords()
     }
 
+    public struct ResolverBenchmarkItem: Identifiable, Sendable {
+        public let pluginId: String
+        public let name: String
+        public let result: SourceHealthResult
+        public var id: String { pluginId }
+    }
+
+    /// Benchmarks all enabled media resolver plugins (LX / QT) and reorders resolverPriority
+    /// so healthy lowest-latency resolvers execute first.
+    public func benchmarkAndSortResolvers() async -> [ResolverBenchmarkItem] {
+        let targets = installedPlugins.filter {
+            ($0.protocolKind == .lxMusic || $0.protocolKind == .qtPlugin) && $0.isEnabled
+        }
+        guard !targets.isEmpty else { return [] }
+
+        var results: [ResolverBenchmarkItem] = []
+        for record in targets {
+            let health = await checkHealth(pluginId: record.pluginId)
+            results.append(ResolverBenchmarkItem(pluginId: record.pluginId, name: record.name, result: health))
+        }
+
+        results.sort { lhs, rhs in
+            if lhs.result.isHealthy != rhs.result.isHealthy {
+                return lhs.result.isHealthy && !rhs.result.isHealthy
+            }
+            return lhs.result.latencyMs < rhs.result.latencyMs
+        }
+
+        let rankById = Dictionary(uniqueKeysWithValues: results.enumerated().map { ($0.element.pluginId, $0.offset) })
+        let allResolvers = installedPlugins.filter { $0.protocolKind == .lxMusic || $0.protocolKind == .qtPlugin }
+        var nextDisabledRank = results.count
+        for record in allResolvers.sorted(by: { $0.resolverPriority < $1.resolverPriority }) {
+            if let rank = rankById[record.pluginId] {
+                record.resolverPriority = rank
+            } else {
+                record.resolverPriority = nextDisabledRank
+                nextDisabledRank += 1
+            }
+        }
+        try? modelContext.save()
+        reloadRecords()
+        return results
+    }
+
     public func deletePlugin(id pluginId: String) throws {
         toggleGenerationByPluginId[pluginId] = (toggleGenerationByPluginId[pluginId] ?? 0) &+ 1
         guard let record = installedPlugins.first(where: { $0.pluginId == pluginId }) else { return }

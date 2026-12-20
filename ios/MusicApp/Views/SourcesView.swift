@@ -21,6 +21,7 @@ struct SourcesView: View {
     @State private var showPlatformAccountsSheet = false
     @State private var showScrobbleSheet = false
     @State private var showPodcastRadioSheet = false
+    @State private var showPluginSubscriptionHub = false
     @State private var isPlaybackDrawerExpanded = false
     @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
@@ -278,6 +279,11 @@ struct SourcesView: View {
             }
             .sheet(isPresented: $showPodcastRadioSheet) {
                 PodcastRadioView()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showPluginSubscriptionHub) {
+                PluginSubscriptionHubSheet()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -759,6 +765,35 @@ struct SourcesView: View {
                     Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
                         .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 0a-3. JS 音源订阅仓库与批量测速排序
+            Button {
+                showPluginSubscriptionHub = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "gauge.with.dots.needle.67percent")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.accentMint)
+                        .frame(width: 28, height: 28)
+                        .background(AppTheme.accentMint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("音源订阅仓库与测速排序")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("管理 \(env.pluginManager.subscriptions.count) 个订阅 · 一键更新与按延迟自动排序")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())

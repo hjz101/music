@@ -569,6 +569,32 @@ public final class LocalLibraryManager {
         )
     }
 
+    /// Executes an async file mutation (such as AudioTagWriter) on a local track's real disk URL
+    /// while properly balancing security-scoped resource access.
+    public func withLocalFileURL(for track: Track, body: (URL) async throws -> Void) async throws {
+        guard track.sourceKind == .local else {
+            throw LocalLibraryError.fileUnavailable
+        }
+        if let record = trackRecordsById[track.id] {
+            let resolved = try Self.resolveBookmark(record.bookmarkData)
+            let didStart = resolved.url.startAccessingSecurityScopedResource()
+            defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
+            try await body(resolved.url)
+            return
+        }
+        if let folderId = track.rawPayload?["folderId"]?.stringValue,
+           let relPath = track.rawPayload?["relativePath"]?.stringValue,
+           let folder = folders.first(where: { $0.folderId == folderId }) {
+            let resolvedFolder = try Self.resolveBookmark(folder.bookmarkData)
+            let didStart = resolvedFolder.url.startAccessingSecurityScopedResource()
+            defer { if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() } }
+            let fileURL = try Self.safeDescendantURL(root: resolvedFolder.url, relativePath: relPath)
+            try await body(fileURL)
+            return
+        }
+        throw LocalLibraryError.fileUnavailable
+    }
+
     public func removeTrack(id: String) throws {
         guard let record = trackRecordsById[id] else { return }
         let base = makeBaseSingleTrack(from: record)

@@ -1083,6 +1083,18 @@ final class AppEnvironment {
         }
         let task = Task { @MainActor in
             await pluginManager.loadAllEnabledPlugins()
+            if UserDefaults.standard.object(forKey: "com.hjz101.music.autoRefreshPluginSubs") == nil
+                || UserDefaults.standard.bool(forKey: "com.hjz101.music.autoRefreshPluginSubs"),
+               !pluginManager.subscriptions.isEmpty {
+                let lastRefreshKey = "com.hjz101.music.lastPluginSubAutoRefreshAt"
+                let last = UserDefaults.standard.double(forKey: lastRefreshKey)
+                if Date().timeIntervalSince1970 - last >= 86400 {
+                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastRefreshKey)
+                    Task { @MainActor [weak self] in
+                        _ = await self?.pluginManager.refreshAllSubscriptions()
+                    }
+                }
+            }
             await localLibraryManager.refreshFolders()
             rehydratePersistedLocalTracks()
             if playerService.queue.isEmpty, let snapshot = libraryStore.loadPlaybackSnapshot() {

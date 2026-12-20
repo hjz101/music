@@ -446,6 +446,8 @@ struct LocalTrackMetadataEditorSheet: View {
     @State private var pickedCoverData: Data?
     @State private var pickedPreviewImage: UIImage?
     @State private var isLoadingPhoto = false
+    @State private var writeBackToAudioFile = false
+    @State private var isWritingFile = false
     @State private var photoLoadTask: Task<Void, Never>?
     @State private var clearCustomCover = false
     @State private var errorMessage: String?
@@ -523,6 +525,17 @@ struct LocalTrackMetadataEditorSheet: View {
                             .listRowBackground(AppTheme.surfaceRow)
                         TextField("专辑（留空可清除原专辑标签）", text: $albumText)
                             .listRowBackground(AppTheme.surfaceRow)
+                        Toggle(isOn: $writeBackToAudioFile) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("原子回写进原始音频文件")
+                                    .font(.subheadline)
+                                Text("直接写入 MP3 (ID3v2) / FLAC (Vorbis) / M4A 文件头，拷出不丢信息")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+                        }
+                        .tint(AppTheme.accentMint)
+                        .listRowBackground(AppTheme.surfaceRow)
                     }
 
                     if let errorMessage {
@@ -631,8 +644,31 @@ struct LocalTrackMetadataEditorSheet: View {
             let updated = env.localMetadataOverrideStore.applyOverride(to: base)
             env.playerService.updateTrackMetadata(updated)
             env.libraryStore.updateTrackMetadata(updated)
-            onSaved(updated)
-            dismiss()
+            if writeBackToAudioFile {
+                isWritingFile = true
+                let tagMeta = AudioTagMetadata(
+                    title: cleanTitle.isEmpty ? base.title : cleanTitle,
+                    artist: cleanArtist.isEmpty ? base.artist : cleanArtist,
+                    album: cleanAlbum.isEmpty ? nil : cleanAlbum,
+                    lyrics: env.lyricCacheStore.loadPayload(for: base)?.rawLyric,
+                    artworkJPEGData: pickedCoverData
+                )
+                Task {
+                    defer { isWritingFile = false }
+                    do {
+                        try await env.localLibraryManager.withLocalFileURL(for: base) { fileURL in
+                            try await AudioTagWriter.write(metadata: tagMeta, to: fileURL)
+                        }
+                        onSaved(updated)
+                        dismiss()
+                    } catch {
+                        errorMessage = "覆盖层已保存，但音频文件回写失败：\(error.localizedDescription)"
+                    }
+                }
+            } else {
+                onSaved(updated)
+                dismiss()
+            }
         } catch {
             errorMessage = LogRedactor.redact(error.localizedDescription)
         }
