@@ -622,8 +622,11 @@ struct TrackSourceMigrationSheet: View {
         searchTask = Task {
             isSearching = true
             defer { isSearching = false }
-            let providers = env.pluginManager.enabledCatalogProviders().filter { $0.capabilities.contains(.search) }
-            let found = await TrackSourceMigrator.findAlternatives(for: track, providers: providers)
+            let officialProviders: [any MusicSourceProvider] = PlatformAccountStore.supportedPlatforms.map {
+                OfficialCatalogProvider(platform: $0)
+            }
+            let pluginProviders = env.pluginManager.enabledCatalogProviders().filter { $0.capabilities.contains(.search) }
+            let found = await TrackSourceMigrator.findAlternatives(for: track, providers: officialProviders + pluginProviders)
             guard !Task.isCancelled else { return }
             candidates = found
         }
@@ -638,6 +641,8 @@ struct PlaylistHealthMigrationSheet: View {
     @State private var unavailableTracks: [Track] = []
     @State private var bestCandidatesByKey: [String: TrackMigrationCandidate] = [:]
     @State private var isScanning = false
+    @State private var isProbingPlayability = false
+    @State private var probeProgressText: String?
     @State private var scanTask: Task<Void, Never>?
     @State private var noticeMessage: String?
     @State private var trackForManualMigration: Track?
@@ -657,11 +662,34 @@ struct PlaylistHealthMigrationSheet: View {
                         }
                     }
 
+                    Section {
+                        Button {
+                            startDeepPlayabilityProbe()
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isProbingPlayability {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "stethoscope")
+                                }
+                                Text(probeProgressText ?? "深度体检：实测整单灰歌 / 失效音源")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(AppTheme.accentPrimary)
+                        .disabled(isProbingPlayability || isScanning)
+                        .listRowBackground(Color.clear)
+                    } footer: {
+                        Text("除了检查已禁用的插件外，还会实际试探每首在线歌曲能否解析出可播直链，揪出版权受限/失效灰歌并跨 6 平台批量修复。")
+                    }
+
                     if unavailableTracks.isEmpty {
                         ContentUnavailableView(
                             "未发现失效来源曲目",
                             systemImage: "checkmark.shield.fill",
-                            description: Text("当前歌单内所有歌曲对应的音源插件或远端曲库均处于可用状态。")
+                            description: Text("点击上方「深度体检」可进一步实测整张歌单中每首歌的实际可播性。")
                         )
                         .listRowBackground(Color.clear)
                     } else {
@@ -765,12 +793,78 @@ struct PlaylistHealthMigrationSheet: View {
         }
     }
 
+    private func startDeepPlayabilityProbe() {
+        scanTask?.cancel()
+        scanTask = Task {
+            isProbingPlayability = true
+            defer {
+                isProbingPlayability = false
+                probeProgressText = nil
+            }
+            let tracks = env.libraryStore.playlists.first(where: { $0.playlistId == playlistId })?.decodedTracks() ?? []
+            guard !tracks.isEmpty else { return }
+            let enabledPlugins = Set(env.pluginManager.installedPlugins.filter(\.isEnabled).map(\.pluginId))
+            let remoteIds = Set(env.remoteLibraryManager.sources.map(\.sourceId))
+            let resolverEngine = PlaybackResolver(preferExternalResolvers: true)
+            let officialResolver = OfficialAccountMediaResolver()
+            let resolvers: [any MediaURLResolver] = {
+                let plugins = env.pluginManager.enabledMediaResolvers()
+                if env.platformAccountStore.preferOfficialAccountPlayback && !env.platformAccountStore.loggedInPlatforms.isEmpty {
+                    return [officialResolver] + plugins
+                }
+                return plugins + [officialResolver]
+            }()
+
+            var failed: [Track] = []
+            for (idx, track) in tracks.enumerated() {
+                if Task.isCancelled { return }
+                probeProgressText = "正在实测可播性（\(idx + 1)/\(tracks.count)）..."
+                if track.sourceKind == .local || env.downloadManager.isDownloaded(track) {
+                    continue
+                }
+                if TrackSourceMigrator.isTrackSourceUnavailable(track, enabledPluginIds: enabledPlugins, remoteSourceIds: remoteIds) {
+                    failed.append(track)
+                    continue
+                }
+                let origin: (any MusicSourceProvider)? = {
+                    if let p = env.pluginManager.enabledCatalogProviders().first(where: { $0.sourceId == track.sourceId }) {
+                        return p
+                    }
+                    if let plat = OfficialCatalogProvider.platform(forOfficialSourceId: track.sourceId) {
+                        return OfficialCatalogProvider(platform: plat)
+                    }
+                    return nil
+                }()
+                let ok = (try? await resolverEngine.resolve(
+                    track: track,
+                    preferredQuality: .q128k,
+                    resolvers: resolvers,
+                    originProvider: origin
+                )) != nil
+                if !ok {
+                    failed.append(track)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            unavailableTracks = failed
+            if failed.isEmpty {
+                noticeMessage = "体检完成：全部 \(tracks.count) 首歌曲均可正常解析播放。"
+            } else {
+                noticeMessage = "体检完成：发现 \(failed.count) 首灰歌/失效曲目，点击「批量匹配替代源」即可跨平台一键修复。"
+            }
+        }
+    }
+
     private func startBatchSearch() {
         scanTask?.cancel()
         scanTask = Task {
             isScanning = true
             defer { isScanning = false }
-            let providers = env.pluginManager.enabledCatalogProviders().filter { $0.capabilities.contains(.search) }
+            let officialProviders: [any MusicSourceProvider] = PlatformAccountStore.supportedPlatforms.map {
+                OfficialCatalogProvider(platform: $0)
+            }
+            let pluginProviders = env.pluginManager.enabledCatalogProviders().filter { $0.capabilities.contains(.search) }
+            let providers = officialProviders + pluginProviders
             let snapshot = unavailableTracks
             var matched: [String: TrackMigrationCandidate] = [:]
             for track in snapshot {
@@ -783,7 +877,7 @@ struct PlaylistHealthMigrationSheet: View {
             }
             guard !Task.isCancelled else { return }
             bestCandidatesByKey = matched
-            noticeMessage = "已为 \(matched.count)/\(snapshot.count) 首失效曲目找到替代音源。"
+            noticeMessage = "已为 \(matched.count)/\(snapshot.count) 首失效曲目找到跨平台替代音源。"
         }
     }
 

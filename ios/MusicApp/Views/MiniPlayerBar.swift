@@ -20,18 +20,18 @@ struct MiniPlayerBar: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
-                            .font(.subheadline.weight(.semibold))
+                            .appFont(size: 15, weight: .semibold)
                             .foregroundStyle(AppTheme.textPrimary)
                             .lineLimit(1)
 
                         if case .failed(let msg) = env.playerService.status {
                             Text(msg)
-                                .font(.caption2)
+                                .appFont(size: 11, weight: .regular)
                                 .foregroundStyle(AppTheme.accentRose)
                                 .lineLimit(1)
                         } else {
                             Text(track.artist)
-                                .font(.caption)
+                                .appFont(size: 12, weight: .regular)
                                 .foregroundStyle(AppTheme.textSecondary)
                                 .lineLimit(1)
                         }

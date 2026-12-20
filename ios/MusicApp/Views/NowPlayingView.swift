@@ -639,7 +639,7 @@ struct NowPlayingView: View {
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(track?.title ?? "未播放")
-                                .font(isCompact ? .headline.bold() : .title2.bold())
+                                .appFont(size: isCompact ? 17 : 22, weight: .bold)
                                 .foregroundStyle(AppTheme.textPrimary)
                                 .lineLimit(1)
                             HStack(spacing: 6) {

@@ -5,6 +5,9 @@ struct QueueSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
     @State private var editMode: EditMode = .inactive
+    @State private var isSelecting = false
+    @State private var selectedIds: Set<UUID> = []
+    @State private var showBatchPlaylistSheet = false
     @State private var searchQuery = ""
     @State private var noticeMessage: String?
     @State private var showSavePlaylistAlert = false
@@ -25,6 +28,10 @@ struct QueueSheet: View {
                     || (entry.track.album?.localizedCaseInsensitiveContains(trimmed) ?? false)
             }
             : allItems
+        let visibleIds = isSelecting ? Set(visibleItems.map(\.id)) : []
+        let allVisibleSelected = !visibleIds.isEmpty && visibleIds.isSubset(of: selectedIds)
+        let selectedEntries = selectedIds.isEmpty ? [] : visibleItems.filter { selectedIds.contains($0.id) }
+        let selectedTracks = selectedEntries.map(\.track)
 
         NavigationStack {
             ZStack {
@@ -51,6 +58,67 @@ struct QueueSheet: View {
                             }
                         }
 
+                        if isSelecting && !visibleItems.isEmpty {
+                            Section {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 12) {
+                                        Button(allVisibleSelected ? "取消全选" : "全选(\(visibleItems.count))") {
+                                            if allVisibleSelected {
+                                                selectedIds.subtract(visibleIds)
+                                            } else {
+                                                selectedIds.formUnion(visibleIds)
+                                            }
+                                        }
+                                        .font(.caption.weight(.semibold))
+
+                                        Button("收藏") {
+                                            for track in selectedTracks where !env.libraryStore.isFavorite(track) {
+                                                env.toggleFavorite(track)
+                                            }
+                                            noticeMessage = "已收藏所选 \(selectedTracks.count) 首歌曲"
+                                            isSelecting = false
+                                            selectedIds.removeAll()
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .disabled(selectedTracks.isEmpty)
+
+                                        Button("加入歌单") {
+                                            showBatchPlaylistSheet = true
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .disabled(selectedTracks.isEmpty)
+
+                                        Button("下载") {
+                                            for track in selectedTracks where track.sourceKind != .local {
+                                                env.downloadManager.enqueue(
+                                                    track: track,
+                                                    preferredQuality: env.playerService.preferredQuality
+                                                )
+                                            }
+                                            noticeMessage = "已加入下载队列（\(selectedTracks.count) 首）"
+                                            isSelecting = false
+                                            selectedIds.removeAll()
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .disabled(selectedTracks.allSatisfy { $0.sourceKind == .local })
+
+                                        Button("移出队列", role: .destructive) {
+                                            let indices = selectedEntries.map(\.index).sorted(by: >)
+                                            for idx in indices {
+                                                player.removeFromQueue(at: idx)
+                                            }
+                                            selectedIds.removeAll()
+                                            isSelecting = false
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .disabled(selectedEntries.isEmpty)
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                                .listRowBackground(AppTheme.surfaceRowActive)
+                            }
+                        }
+
                         if visibleItems.isEmpty {
                             ContentUnavailableView(
                                 "队列中无匹配歌曲",
@@ -58,12 +126,14 @@ struct QueueSheet: View {
                                 description: Text("请尝试其他歌名、歌手或专辑关键词")
                             )
                             .listRowBackground(Color.clear)
-                        } else if isFiltering {
+                        } else if isFiltering || isSelecting {
                             ForEach(visibleItems, id: \.id) { entry in
                                 queueRow(entry: entry, player: player)
                                     .swipeActions {
-                                        Button("移除", role: .destructive) {
-                                            player.removeFromQueue(at: entry.index)
+                                        if !isSelecting {
+                                            Button("移除", role: .destructive) {
+                                                player.removeFromQueue(at: entry.index)
+                                            }
                                         }
                                     }
                             }
@@ -95,10 +165,22 @@ struct QueueSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if !player.queue.isEmpty && !isFiltering {
-                        Button(editMode.isEditing ? "完成排序" : "排序") {
-                            withAnimation {
-                                editMode = editMode.isEditing ? .inactive : .active
+                    if !player.queue.isEmpty {
+                        HStack(spacing: 12) {
+                            if !isFiltering && !isSelecting {
+                                Button(editMode.isEditing ? "完成排序" : "排序") {
+                                    withAnimation {
+                                        editMode = editMode.isEditing ? .inactive : .active
+                                    }
+                                }
+                            }
+                            if !editMode.isEditing {
+                                Button(isSelecting ? "取消多选" : "多选") {
+                                    withAnimation {
+                                        isSelecting.toggle()
+                                        if !isSelecting { selectedIds.removeAll() }
+                                    }
+                                }
                             }
                         }
                     }
@@ -150,6 +232,14 @@ struct QueueSheet: View {
                     noticeMessage = "已保存为歌单「\(created.name)」（\(created.decodedTracks().count) 首）"
                 }
             }
+            .sheet(isPresented: $showBatchPlaylistSheet, onDismiss: {
+                isSelecting = false
+                selectedIds.removeAll()
+            }) {
+                BatchAddToPlaylistSheet(tracks: selectedTracks)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
         }
     }
 
@@ -160,14 +250,30 @@ struct QueueSheet: View {
     }
 
     private func queueRow(entry: (id: UUID, index: Int, track: Track), player: AudioPlayerService) -> some View {
-        Button {
-            player.playTrackAt(index: entry.index)
+        let isSelected = selectedIds.contains(entry.id)
+        return Button {
+            if isSelecting {
+                if isSelected {
+                    selectedIds.remove(entry.id)
+                } else {
+                    selectedIds.insert(entry.id)
+                }
+            } else {
+                player.playTrackAt(index: entry.index)
+            }
         } label: {
-            TrackRowContent(
-                track: entry.track,
-                isPlaying: player.currentIndex == entry.index,
-                isDownloaded: env.downloadManager.isDownloaded(entry.track)
-            )
+            HStack(spacing: 10) {
+                if isSelecting {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(isSelected ? AppTheme.accentPrimary : AppTheme.textTertiary)
+                }
+                TrackRowContent(
+                    track: entry.track,
+                    isPlaying: player.currentIndex == entry.index,
+                    isDownloaded: env.downloadManager.isDownloaded(entry.track)
+                )
+            }
         }
         .buttonStyle(.plain)
         .listRowBackground(player.currentIndex == entry.index ? AppTheme.surfaceRowActive : AppTheme.surfaceRow)

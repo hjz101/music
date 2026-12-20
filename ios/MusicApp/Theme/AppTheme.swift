@@ -716,7 +716,7 @@ struct TrackRowContent: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.title)
-                    .font(.subheadline.weight(.semibold))
+                    .appFont(size: 15, weight: .semibold)
                     .foregroundStyle(isPlaying ? AppTheme.accentPrimary : AppTheme.textPrimary)
                     .lineLimit(1)
 
@@ -732,7 +732,7 @@ struct TrackRowContent: View {
                     }
 
                     Text(track.album.map { "\(track.artist) · \($0)" } ?? track.artist)
-                        .font(.caption)
+                        .appFont(size: 12, weight: .regular)
                         .foregroundStyle(AppTheme.textSecondary)
                         .lineLimit(1)
                 }

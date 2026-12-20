@@ -22,6 +22,9 @@ struct MusicApp: App {
                 .fontDesign(env.globalFontChoice.fontDesign)
                 .environment(\.font, env.globalFontChoice.environmentBodyFont)
                 .tint(AppTheme.accentInk)
+                .onChange(of: env.globalFontId, initial: true) { _, _ in
+                    env.globalFontChoice.applySystemBarAppearance()
+                }
                 .task {
                     await env.bootstrapIfNeeded()
                 }

@@ -162,6 +162,75 @@ enum AppFontChoice: Equatable, Hashable {
             return customFonts.first(where: { $0.postScriptName == ps })?.displayName ?? ps
         }
     }
+
+    func uiFont(size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont? {
+        switch self {
+        case .preset(.system):
+            return nil
+        case .preset(.rounded):
+            let base = UIFont.systemFont(ofSize: size, weight: weight)
+            if let desc = base.fontDescriptor.withDesign(.rounded) {
+                return UIFont(descriptor: desc, size: size)
+            }
+            return base
+        case .preset(.serif):
+            let name = (weight.rawValue >= UIFont.Weight.semibold.rawValue) ? "STSongti-SC-Bold" : "STSongti-SC-Regular"
+            if let f = UIFont(name: name, size: size) { return f }
+            let base = UIFont.systemFont(ofSize: size, weight: weight)
+            if let desc = base.fontDescriptor.withDesign(.serif) { return UIFont(descriptor: desc, size: size) }
+            return base
+        case .preset(.kaiti):
+            for candidate in ["STKaitiSC-Regular", "Kaiti SC", "DFKaiShu-SB-Estd-BF"] {
+                if let f = UIFont(name: candidate, size: size) { return f }
+            }
+            return nil
+        case .preset(.monospaced):
+            return UIFont.monospacedSystemFont(ofSize: size, weight: weight)
+        case .custom(let psName):
+            return UIFont(name: psName, size: size)
+        }
+    }
+
+    @MainActor
+    func applySystemBarAppearance() {
+        let navAppearance = UINavigationBarAppearance()
+        navAppearance.configureWithDefaultBackground()
+        if let titleFont = uiFont(size: 17, weight: .semibold) {
+            navAppearance.titleTextAttributes = [.font: titleFont]
+        }
+        if let largeFont = uiFont(size: 32, weight: .bold) {
+            navAppearance.largeTitleTextAttributes = [.font: largeFont]
+        }
+        UINavigationBar.appearance().standardAppearance = navAppearance
+        UINavigationBar.appearance().scrollEdgeAppearance = navAppearance
+        UINavigationBar.appearance().compactAppearance = navAppearance
+
+        let tabAppearance = UITabBarItem.appearance()
+        if let tabFont = uiFont(size: 10, weight: .medium) {
+            tabAppearance.setTitleTextAttributes([.font: tabFont], for: .normal)
+            tabAppearance.setTitleTextAttributes([.font: tabFont], for: .selected)
+        } else {
+            tabAppearance.setTitleTextAttributes(nil, for: .normal)
+            tabAppearance.setTitleTextAttributes(nil, for: .selected)
+        }
+    }
+}
+
+private struct AppGlobalFontModifier: ViewModifier {
+    @Environment(AppEnvironment.self) private var env
+    let size: CGFloat
+    let weight: Font.Weight
+
+    func body(content: Content) -> some View {
+        content.font(env.globalFontChoice.font(size: size, weight: weight))
+    }
+}
+
+extension View {
+    /// Applies the user's chosen global typeface (including imported `.ttf`/`.otf` files) at a specific point size & weight.
+    func appFont(size: CGFloat, weight: Font.Weight = .regular) -> some View {
+        modifier(AppGlobalFontModifier(size: size, weight: weight))
+    }
 }
 
 enum LyricColorPreset: String, CaseIterable, Identifiable {
