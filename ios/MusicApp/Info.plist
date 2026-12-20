@@ -102,7 +102,12 @@
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于在局域网内通过浏览器向本地曲库传输音频、歌词或插件文件。</string>
+	<string>用于在局域网内传输音频文件、DLNA 投屏以及近场「一起听」房间同步。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_xinran-sync._tcp</string>
+		<string>_xinran-sync._udp</string>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于听歌识曲，通过麦克风采集环境中的音乐片段并识别歌曲。</string>
 	<key>NSAppTransportSecurity</key>

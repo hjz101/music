@@ -22,6 +22,8 @@ struct SourcesView: View {
     @State private var showScrobbleSheet = false
     @State private var showPodcastRadioSheet = false
     @State private var showPluginSubscriptionHub = false
+    @State private var showSmartPromptSheet = false
+    @State private var showSyncRoomSheet = false
     @State private var isPlaybackDrawerExpanded = false
     @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
@@ -284,6 +286,16 @@ struct SourcesView: View {
             }
             .sheet(isPresented: $showPluginSubscriptionHub) {
                 PluginSubscriptionHubSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showSmartPromptSheet) {
+                SmartPromptPlaylistSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showSyncRoomSheet) {
+                SyncRoomSheet()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -765,6 +777,64 @@ struct SourcesView: View {
                     Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
                         .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 0a-4. AI 场景智能歌单
+            Button {
+                showSmartPromptSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                        .frame(width: 28, height: 28)
+                        .background(AppTheme.accentPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("AI 场景智能歌单")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("自然语言描述心情/场景一键生成歌单（开箱可用 + 可选大模型）")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 0a-5. 一起听（Sync Room）
+            Button {
+                showSyncRoomSheet = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.2.wave.2.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.accentMint)
+                        .frame(width: 28, height: 28)
+                        .background(AppTheme.accentMint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("一起听房间（Sync Room）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text(env.syncRoomService.isActive ? "已加入 #\(env.syncRoomService.roomCode)（\(env.syncRoomService.connectedPeerNames.count + 1) 人）" : "同 Wi-Fi / 近场蓝牙零配置同步听歌，支持自定义异地中继")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .contentShape(Rectangle())

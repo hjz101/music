@@ -32,6 +32,7 @@ struct NowPlayingView: View {
     @State private var showMVPlayerSheet = false
     @State private var showClipExportSheet = false
     @State private var showDLNACastSheet = false
+    @State private var showSyncRoomSheet = false
     @State private var showRecognitionSheet = false
     @State private var showLyricSourcePicker = false
     @State private var selectedEntityQuery: MusicEntityQuery?
@@ -251,6 +252,13 @@ struct NowPlayingView: View {
         }
         .sheet(isPresented: $showDLNACastSheet) {
             DLNACastSheet()
+                .environment(env)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showSyncRoomSheet) {
+            SyncRoomSheet()
                 .environment(env)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -1232,6 +1240,18 @@ struct NowPlayingView: View {
                             showMoreTools = false
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                 showDLNACastSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "person.2.wave.2.fill",
+                            title: "一起听",
+                            subtitle: env.syncRoomService.isActive ? "房间 #\(env.syncRoomService.roomCode)" : "近场/异地同步",
+                            isActive: env.syncRoomService.isActive
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showSyncRoomSheet = true
                             }
                         }
 

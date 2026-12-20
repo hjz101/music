@@ -29,6 +29,7 @@ final class AppEnvironment {
     let platformAccountStore: PlatformAccountStore
     let scrobbleService: ScrobbleService
     let dlnaService: DLNACastingService
+    let syncRoomService: SyncRoomService
     let customFontManager: CustomFontManager
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
@@ -424,6 +425,7 @@ final class AppEnvironment {
         self.platformAccountStore = accountStore
         self.scrobbleService = scrobbler
         self.dlnaService = DLNACastingService()
+        self.syncRoomService = SyncRoomService()
         self.customFontManager = fontManager
         self.networkMonitor = netMonitor
         final class WeakEnvBox { weak var env: AppEnvironment? }
@@ -479,6 +481,9 @@ final class AppEnvironment {
                 env.scrobbleAccumulatedSeconds = 0
                 env.scrobbleSubmittedForCurrent = false
                 Task { await scrobbler.submitNowPlaying(track: track) }
+                if env.syncRoomService.isActive {
+                    env.syncRoomService.broadcastPlaybackState(track: track, isPlaying: true, position: 0)
+                }
             },
             onListenSecondsAccumulated: { track, seconds in
                 libStore.recordListenDuration(seconds, for: track)
@@ -525,6 +530,26 @@ final class AppEnvironment {
             )
             self.refreshHomeQuickActions()
             self.lyricsPiPController.notifyPlaybackStateChanged()
+        }
+        self.syncRoomService.onReceiveSyncState = { [weak self] incomingTrack, incomingPlaying, incomingPosition in
+            guard let self else { return }
+            if let incomingTrack {
+                let currentKey = self.playerService.currentTrack.map { "\($0.sourceId)::\($0.id)" }
+                let incomingKey = "\(incomingTrack.sourceId)::\(incomingTrack.id)"
+                if currentKey != incomingKey {
+                    self.playerService.play(tracks: [incomingTrack], startIndex: 0)
+                }
+            }
+            if let pos = incomingPosition, abs(self.playerService.currentTime - pos) > 1.8 {
+                self.playerService.seek(to: pos)
+            }
+            if let shouldPlay = incomingPlaying {
+                if shouldPlay && self.playerService.status == .paused {
+                    self.playerService.togglePlayPause()
+                } else if !shouldPlay && self.playerService.status == .playing {
+                    self.playerService.togglePlayPause()
+                }
+            }
         }
         self.lyricsPiPController.configure(playerService: self.playerService)
         self.playerService.isTrackFavoriteProvider = { [weak libStore] track in
