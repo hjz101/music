@@ -134,11 +134,17 @@ public final class PlatformAccountStore {
     public static let supportedPlatforms: [PlatformCode] = [.wy, .tx, .kg, .kw, .mg, .qs]
     private static let sessionsKey = "com.hjz101.music.platformAccountSessions"
     private static let preferOfficialPlaybackKey = "com.hjz101.music.preferOfficialAccountPlayback"
+    private static let syncLikesBackKey = "com.hjz101.music.syncLikesBackToOfficialAccount"
 
     public private(set) var sessionsByCode: [String: PlatformAccountSession] = [:]
     public var preferOfficialAccountPlayback: Bool {
         didSet {
             defaults.set(preferOfficialAccountPlayback, forKey: Self.preferOfficialPlaybackKey)
+        }
+    }
+    public var syncLikesBackToOfficialAccount: Bool {
+        didSet {
+            defaults.set(syncLikesBackToOfficialAccount, forKey: Self.syncLikesBackKey)
         }
     }
 
@@ -159,6 +165,7 @@ public final class PlatformAccountStore {
         } else {
             self.preferOfficialAccountPlayback = true
         }
+        self.syncLikesBackToOfficialAccount = defaults.bool(forKey: Self.syncLikesBackKey)
         loadSessionsAndHydrateVault()
     }
 

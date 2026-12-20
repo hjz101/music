@@ -27,6 +27,7 @@ final class AppEnvironment {
     let pomodoroManager: PomodoroFocusManager
     let playlistCoverStore: PlaylistCoverStore
     let platformAccountStore: PlatformAccountStore
+    let scrobbleService: ScrobbleService
     let customFontManager: CustomFontManager
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
@@ -51,6 +52,10 @@ final class AppEnvironment {
     private var pendingCover: ActiveFullScreenCover?
     private var isRootViewMounted: Bool = false
     private var starSyncTasksByTrackKey: [String: Task<Void, Never>] = [:]
+    private var scrobbleTrackKey: String?
+    private var scrobbleStartedAt: Date = Date()
+    private var scrobbleAccumulatedSeconds: TimeInterval = 0
+    private var scrobbleSubmittedForCurrent = false
     private var shareDrainTask: Task<Void, Never>?
     private var pendingDirectShareURLs: [URL] = []
 
@@ -291,6 +296,7 @@ final class AppEnvironment {
         self.dataSaverBox = dsBox
 
         let accountStore = PlatformAccountStore(secretStore: secretStore)
+        let scrobbler = ScrobbleService(secretStore: secretStore, httpClient: httpClient)
         let fontManager = CustomFontManager(directory: customFontsDir)
         let officialAccountResolver = OfficialAccountMediaResolver(httpClient: httpClient)
         let combinedResolversProvider: @MainActor () -> [any MediaURLResolver] = {
@@ -397,8 +403,11 @@ final class AppEnvironment {
         self.pomodoroManager = pomoManager
         self.playlistCoverStore = coverStore
         self.platformAccountStore = accountStore
+        self.scrobbleService = scrobbler
         self.customFontManager = fontManager
         self.networkMonitor = netMonitor
+        final class WeakEnvBox { weak var env: AppEnvironment? }
+        let envBox = WeakEnvBox()
         self.playerService = AudioPlayerService(
             backend: AVAudioPlayerBackend(streamCacheManager: cacheManager),
             playbackResolver: PlaybackResolver(preferExternalResolvers: true),
@@ -443,11 +452,36 @@ final class AppEnvironment {
             },
             onTrackStarted: { track in
                 libStore.recordPlay(track)
+                guard let env = envBox.env else { return }
+                let key = "\(track.sourceId)::\(track.id)"
+                env.scrobbleTrackKey = key
+                env.scrobbleStartedAt = Date()
+                env.scrobbleAccumulatedSeconds = 0
+                env.scrobbleSubmittedForCurrent = false
+                Task { await scrobbler.submitNowPlaying(track: track) }
             },
             onListenSecondsAccumulated: { track, seconds in
                 libStore.recordListenDuration(seconds, for: track)
+                guard let env = envBox.env else { return }
+                let key = "\(track.sourceId)::\(track.id)"
+                if env.scrobbleTrackKey != key {
+                    env.scrobbleTrackKey = key
+                    env.scrobbleStartedAt = Date().addingTimeInterval(-seconds)
+                    env.scrobbleAccumulatedSeconds = seconds
+                    env.scrobbleSubmittedForCurrent = false
+                } else {
+                    env.scrobbleAccumulatedSeconds += seconds
+                }
+                let dur = max(track.duration ?? 0, env.playerService.duration)
+                if !env.scrobbleSubmittedForCurrent,
+                   ScrobbleService.shouldScrobble(playedSeconds: env.scrobbleAccumulatedSeconds, duration: dur) {
+                    env.scrobbleSubmittedForCurrent = true
+                    let started = env.scrobbleStartedAt
+                    Task { await scrobbler.submitScrobble(track: track, startedAt: started) }
+                }
             }
         )
+        envBox.env = self
         self.playerService.equalizerSettings = self.equalizerSettings
         self.playerService.routePolicy = self.audioRoutePolicy
         self.playerService.playbackRate = self.playbackRate
@@ -619,6 +653,13 @@ final class AppEnvironment {
     func toggleFavorite(_ track: Track) {
         libraryStore.toggleFavorite(track)
         let isNowFav = libraryStore.isFavorite(track)
+        if platformAccountStore.syncLikesBackToOfficialAccount,
+           track.platformCode == .wy,
+           platformAccountStore.session(for: .wy) != nil {
+            Task {
+                await OfficialAccountService().syncNeteaseLike(track: track, like: isNowFav)
+            }
+        }
         guard track.sourceKind == .opensubsonic,
               let provider = remoteLibraryManager.openSubsonicProvider(forSourceId: track.sourceId) else {
             return

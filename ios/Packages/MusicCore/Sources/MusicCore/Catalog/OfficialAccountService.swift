@@ -218,6 +218,109 @@ public struct OfficialAccountService: Sendable {
         )
     }
 
+    // MARK: - NetEase Personalized Daily Recommend, Personal FM, Cloud Drive & Like Sync
+
+    public func fetchNeteaseDailyRecommend() async throws -> [Track] {
+        guard let cookie = vault.cookieHeader(for: .wy), !cookie.isEmpty else {
+            throw PluginError.executionFailed("请先登录网易云音乐账号")
+        }
+        guard let url = URL(string: "https://music.163.com/api/v3/discovery/recommend/songs") else {
+            throw OfficialCatalogError.invalidResponse(platform: .wy)
+        }
+        let json = try await sendJSON(url: url, method: "POST", referer: "https://music.163.com/", cookie: cookie, platform: .wy)
+        let dailySongs = ((json["data"] as? [String: Any])?["dailySongs"] as? [[String: Any]])
+            ?? (json["recommend"] as? [[String: Any]])
+            ?? []
+        return dailySongs.compactMap { parseNeteaseSong($0) }
+    }
+
+    public func fetchNeteasePersonalFM() async throws -> [Track] {
+        guard let cookie = vault.cookieHeader(for: .wy), !cookie.isEmpty else {
+            throw PluginError.executionFailed("请先登录网易云音乐账号")
+        }
+        guard let url = URL(string: "https://music.163.com/api/v1/radio/get") else {
+            throw OfficialCatalogError.invalidResponse(platform: .wy)
+        }
+        let json = try await sendJSON(url: url, method: "POST", referer: "https://music.163.com/", cookie: cookie, platform: .wy)
+        let dataList = (json["data"] as? [[String: Any]]) ?? []
+        return dataList.compactMap { parseNeteaseSong($0) }
+    }
+
+    public func fetchNeteaseCloudDrive(limit: Int = 100, offset: Int = 0) async throws -> [Track] {
+        guard let cookie = vault.cookieHeader(for: .wy), !cookie.isEmpty else {
+            throw PluginError.executionFailed("请先登录网易云音乐账号")
+        }
+        guard let url = URL(string: "https://music.163.com/api/v1/cloud/get?limit=\(min(200, max(10, limit)))&offset=\(max(0, offset))") else {
+            throw OfficialCatalogError.invalidResponse(platform: .wy)
+        }
+        let json = try await sendJSON(url: url, referer: "https://music.163.com/", cookie: cookie, platform: .wy)
+        let items = (json["data"] as? [[String: Any]]) ?? []
+        return items.compactMap { item -> Track? in
+            if let simple = item["simpleSong"] as? [String: Any], let parsed = parseNeteaseSong(simple) {
+                return parsed
+            }
+            guard let id = stringVal(item["songId"]),
+                  let title = stringVal(item["songName"]), !title.isEmpty else {
+                return nil
+            }
+            let artist = stringVal(item["artist"]) ?? "音乐云盘"
+            let album = stringVal(item["album"])
+            return Track(
+                id: id,
+                sourceId: "\(OfficialCatalogProvider.sourceIdPrefix)wy",
+                sourceKind: .plugin,
+                platformCode: .wy,
+                title: title,
+                artist: artist,
+                album: album?.isEmpty == false ? album : nil
+            )
+        }
+    }
+
+    @discardableResult
+    public func syncNeteaseLike(track: Track, like: Bool) async -> Bool {
+        guard track.platformCode == .wy,
+              let cookie = vault.cookieHeader(for: .wy), !cookie.isEmpty else {
+            return false
+        }
+        let songId = track.resolverSongId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !songId.isEmpty, songId.allSatisfy(\.isNumber),
+              let url = URL(string: "https://music.163.com/api/radio/like?alg=itembased&trackId=\(songId)&like=\(like ? "true" : "false")&time=25") else {
+            return false
+        }
+        guard let json = try? await sendJSON(url: url, method: "POST", referer: "https://music.163.com/", cookie: cookie, platform: .wy) else {
+            return false
+        }
+        return (intVal(json["code"]) ?? 0) == 200
+    }
+
+    private func parseNeteaseSong(_ item: [String: Any]) -> Track? {
+        guard let id = stringVal(item["id"]),
+              let title = stringVal(item["name"]), !title.isEmpty else {
+            return nil
+        }
+        let artistsArr = (item["ar"] as? [[String: Any]]) ?? (item["artists"] as? [[String: Any]]) ?? []
+        let artist = artistsArr.compactMap { stringVal($0["name"]) }.joined(separator: " / ")
+        let albumDict = (item["al"] as? [String: Any]) ?? (item["album"] as? [String: Any])
+        let album = albumDict.flatMap { stringVal($0["name"]) }
+        let pic = albumDict.flatMap { stringVal($0["picUrl"]) }
+            .flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://")) }
+        let durMs = intVal(item["dt"]) ?? intVal(item["duration"])
+        let duration = durMs.map { TimeInterval($0) / 1000.0 }
+        return Track(
+            id: id,
+            sourceId: "\(OfficialCatalogProvider.sourceIdPrefix)wy",
+            sourceKind: .plugin,
+            platformCode: .wy,
+            title: title,
+            artist: artist.isEmpty ? "未知歌手" : artist,
+            album: album?.isEmpty == false ? album : nil,
+            artworkURL: pic,
+            duration: duration,
+            rawPayload: ["id": .string(id)]
+        )
+    }
+
     // MARK: - QQ Music Official Account Endpoints
 
     private func fetchQQProfile(uin: String, cookie: String) async -> PlatformAccountSession? {

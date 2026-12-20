@@ -14,6 +14,7 @@ struct PlatformAccountsView: View {
     @State private var manualCookiePlatform: PlatformCode?
     @State private var manualCookieDraft: String = ""
     @State private var syncPlaylistsPlatform: PlatformCode?
+    @State private var neteaseFeedKind: NeteaseAccountFeedKind?
     @State private var statusBanner: String?
 
     private let accountService = OfficialAccountService()
@@ -49,23 +50,44 @@ struct PlatformAccountsView: View {
                             .glassCard(cornerRadius: 16, tint: AppTheme.accentMint)
                         }
 
-                        // Priority toggle
-                        Toggle(
-                            isOn: Binding(
-                                get: { env.platformAccountStore.preferOfficialAccountPlayback },
-                                set: { env.platformAccountStore.preferOfficialAccountPlayback = $0 }
-                            )
-                        ) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("优先使用已登录官方账号 API 播放")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.textPrimary)
-                                Text("网易云 / QQ 登录后直连官方接口播歌与同步个人歌单；加密或受限曲目自动回退解析插件")
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.textSecondary)
+                        // Priority & reverse sync toggles
+                        VStack(spacing: 12) {
+                            Toggle(
+                                isOn: Binding(
+                                    get: { env.platformAccountStore.preferOfficialAccountPlayback },
+                                    set: { env.platformAccountStore.preferOfficialAccountPlayback = $0 }
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("优先使用已登录官方账号 API 播放")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("网易云 / QQ 登录后直连官方接口播歌与同步个人歌单；加密或受限曲目自动回退解析插件")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
                             }
+                            .tint(AppTheme.accentPrimary)
+
+                            Divider().opacity(0.35)
+
+                            Toggle(
+                                isOn: Binding(
+                                    get: { env.platformAccountStore.syncLikesBackToOfficialAccount },
+                                    set: { env.platformAccountStore.syncLikesBackToOfficialAccount = $0 }
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("红心收藏同步回官方账号（网易云）")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("在本 App 点击红心/取消收藏网易云曲目时，自动同步到已登录的网易云账号")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .tint(AppTheme.accentPrimary)
                         }
-                        .tint(AppTheme.accentPrimary)
                         .padding(14)
                         .glassCard(cornerRadius: 20)
 
@@ -109,6 +131,11 @@ struct PlatformAccountsView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
                 }
+            }
+            .sheet(item: $neteaseFeedKind) { feedKind in
+                NeteasePersonalFeedSheet(kind: feedKind)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
             }
             .alert(
                 "粘贴 \(manualCookiePlatform?.displayName ?? "") Cookie",
@@ -262,6 +289,25 @@ struct PlatformAccountsView: View {
                     }
                     .buttonStyle(.plain)
 
+                    Spacer()
+                }
+            }
+
+            if session != nil && platform == .wy {
+                HStack(spacing: 8) {
+                    ForEach(NeteaseAccountFeedKind.allCases) { kind in
+                        Button {
+                            neteaseFeedKind = kind
+                        } label: {
+                            Label(kind.shortTitle, systemImage: kind.systemImage)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.accentPrimary.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                     Spacer()
                 }
             }
@@ -991,5 +1037,124 @@ private struct PlatformAccountPlaylistsSheet: View {
         env.libraryStore.importPlaylist(name: sheet.title, tracks: allTracks)
         importedIds.insert(sheet.id)
         onImported("已导入「\(sheet.title)」（共 \(allTracks.count) 首）")
+    }
+}
+
+// MARK: - NetEase Account Exclusive Feeds (Daily Recommend / Personal FM / Cloud Drive)
+
+private enum NeteaseAccountFeedKind: String, CaseIterable, Identifiable {
+    case dailyRecommend
+    case personalFM
+    case cloudDrive
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .dailyRecommend: return "官方日推"
+        case .personalFM: return "私人 FM"
+        case .cloudDrive: return "音乐云盘"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .dailyRecommend: return "sparkles"
+        case .personalFM: return "dot.radiowaves.left.and.right"
+        case .cloudDrive: return "icloud.and.arrow.down"
+        }
+    }
+}
+
+private struct NeteasePersonalFeedSheet: View {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var dismiss
+
+    let kind: NeteaseAccountFeedKind
+
+    @State private var tracks: [Track] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    private let accountService = OfficialAccountService()
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                PastelMeshBackground(artworkURL: tracks.first?.artworkURL, artworkOpacity: 0.16)
+
+                if isLoading && tracks.isEmpty {
+                    ProgressView("正在拉取网易云「\(kind.shortTitle)」...")
+                } else if tracks.isEmpty {
+                    ContentUnavailableView(
+                        "暂无内容",
+                        systemImage: kind.systemImage,
+                        description: Text(errorMessage ?? "请确认网易云账号登录态未过期后重试。")
+                    )
+                } else {
+                    List {
+                        Section {
+                            Button {
+                                env.playerService.play(tracks: tracks, startIndex: 0)
+                                dismiss()
+                            } label: {
+                                Label("播放全部（\(tracks.count) 首）", systemImage: "play.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(AppTheme.accentPrimary)
+                            .listRowBackground(Color.clear)
+                        }
+
+                        Section {
+                            ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                                Button {
+                                    env.playerService.play(tracks: tracks, startIndex: idx)
+                                    dismiss()
+                                } label: {
+                                    TrackRowContent(
+                                        track: track,
+                                        isPlaying: env.playerService.currentTrack?.id == track.id,
+                                        isDownloaded: env.downloadManager.isDownloaded(track)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(AppTheme.surfaceRow)
+                            }
+                        }
+                    }
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .navigationTitle("网易云 · \(kind.shortTitle)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task {
+                await loadTracks()
+            }
+        }
+    }
+
+    private func loadTracks() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            switch kind {
+            case .dailyRecommend:
+                tracks = try await accountService.fetchNeteaseDailyRecommend()
+            case .personalFM:
+                tracks = try await accountService.fetchNeteasePersonalFM()
+            case .cloudDrive:
+                tracks = try await accountService.fetchNeteaseCloudDrive()
+            }
+        } catch {
+            errorMessage = LogRedactor.redact(error.localizedDescription)
+        }
     }
 }

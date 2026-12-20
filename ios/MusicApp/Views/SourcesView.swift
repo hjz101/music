@@ -19,6 +19,7 @@ struct SourcesView: View {
     @State private var showSleepTimerSheet = false
     @State private var showFontAndLyricSheet = false
     @State private var showPlatformAccountsSheet = false
+    @State private var showScrobbleSheet = false
     @State private var isPlaybackDrawerExpanded = false
     @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
@@ -264,6 +265,11 @@ struct SourcesView: View {
             }
             .sheet(isPresented: $showPlatformAccountsSheet) {
                 PlatformAccountsView(showsDismissButton: true)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showScrobbleSheet) {
+                ScrobbleSettingsSheet()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -737,6 +743,48 @@ struct SourcesView: View {
                             loggedIn.isEmpty
                                 ? "登录网易云 / QQ / 酷狗等账号，官方 API 播歌与导入歌单"
                                 : "已登录 \(loggedIn.count) 个平台：\(loggedIn.map(\.displayName).joined(separator: "、"))"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.bold())
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            // 0a. 听歌打卡（ListenBrainz / Last.fm）
+            Button {
+                showScrobbleSheet = true
+            } label: {
+                let scrobbler = env.scrobbleService
+                let activeLabels = [
+                    scrobbler.listenBrainzEnabled ? "ListenBrainz" : nil,
+                    scrobbler.lastFmEnabled ? "Last.fm" : nil
+                ].compactMap { $0 }
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(AppTheme.accentMint.opacity(0.16))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "waveform.path.ecg.rectangle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentMint)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("听歌打卡（Scrobble）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text(
+                            activeLabels.isEmpty
+                                ? "同步听歌记录到 ListenBrainz / Last.fm"
+                                : "已启用：\(activeLabels.joined(separator: " + "))\(scrobbler.pendingEntries.isEmpty ? "" : " · 待传 \(scrobbler.pendingEntries.count)")"
                         )
                         .font(.caption)
                         .foregroundStyle(AppTheme.textSecondary)
