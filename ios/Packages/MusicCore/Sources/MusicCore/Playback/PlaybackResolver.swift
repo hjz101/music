@@ -53,15 +53,24 @@ public struct PlaybackResolver: Sendable {
         track: Track,
         preferredQuality: AudioQuality,
         resolvers: [any MediaURLResolver],
-        originProvider: (any MusicSourceProvider)?
+        originProvider: (any MusicSourceProvider)?,
+        preferredResolverId: String? = nil
     ) async throws -> ResolvedMediaSource {
         var attempts: [PlaybackResolutionAttempt] = []
 
         let originSourceId = originProvider?.sourceId
-        let filteredExternalResolvers = healthTracker.prioritize(resolvers.filter { resolver in
+        var filteredExternalResolvers = healthTracker.prioritize(resolvers.filter { resolver in
             guard let originSourceId else { return true }
             return resolver.resolverId != originSourceId && !originSourceId.hasPrefix("\(resolver.resolverId)::")
         })
+        if let preferredResolverId, !preferredResolverId.isEmpty,
+           let idx = filteredExternalResolvers.firstIndex(where: {
+               $0.resolverId == preferredResolverId || preferredResolverId.hasPrefix("\($0.resolverId)::")
+           }),
+           idx > 0 {
+            let preferred = filteredExternalResolvers.remove(at: idx)
+            filteredExternalResolvers.insert(preferred, at: 0)
+        }
 
         if preferExternalResolvers {
             if let hit = try await tryExternalResolvers(

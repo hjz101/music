@@ -361,6 +361,14 @@ public final class AudioPlayerService {
         }
     }
 
+    public var preferredResolverId: String? = nil {
+        didSet {
+            if oldValue != preferredResolverId {
+                invalidatePreload()
+            }
+        }
+    }
+
     public var allowMixWithOtherApps: Bool = false {
         didSet {
             backend.setMixWithOtherApps(allowMixWithOtherApps)
@@ -796,6 +804,18 @@ public final class AudioPlayerService {
         loadAndPlay(index: idx, seekTo: currentTime, autoResumeBookmark: false)
     }
 
+    /// Switches preferred playback resolver (nil = automatic) and reloads the current track at the same timestamp,
+    /// bypassing transient stream cache so the newly selected source actually takes effect.
+    public func reloadCurrentWithResolver(_ resolverId: String?) {
+        preferredResolverId = resolverId
+        if let resolverId, !resolverId.isEmpty {
+            playbackResolver.healthTracker.reset(resolverId: resolverId)
+        }
+        invalidatePreload()
+        guard let idx = currentIndex, queue.indices.contains(idx) else { return }
+        loadAndPlay(index: idx, seekTo: currentTime, autoResumeBookmark: false, bypassStreamCache: true)
+    }
+
     public func reloadCurrentLyrics() {
         guard let track = currentTrack else { return }
         activeLyricTask?.cancel()
@@ -972,7 +992,8 @@ public final class AudioPlayerService {
         index: Int,
         seekTo startPosition: TimeInterval,
         autoResumeBookmark: Bool = true,
-        overrideQuality: AudioQuality? = nil
+        overrideQuality: AudioQuality? = nil,
+        bypassStreamCache: Bool = false
     ) {
         guard queue.indices.contains(index) else { return }
 
@@ -1016,7 +1037,9 @@ public final class AudioPlayerService {
         }
         let targetKey = trackKey(track)
         let quality = overrideQuality ?? (effectiveQualityProvider?(preferredQuality) ?? preferredQuality)
-        let reusablePreload = overrideQuality == nil ? consumePreloadedIfValid(for: targetKey, requestedQuality: quality) : nil
+        let reusablePreload = (overrideQuality == nil && !bypassStreamCache)
+            ? consumePreloadedIfValid(for: targetKey, requestedQuality: quality)
+            : nil
         let canGaplessReuse = (reusablePreload != nil && effectiveStartPosition == 0 && crossfadeDuration <= 0)
         // Only pause prior playback when we are not promoting an already-queued gapless item.
         if !canGaplessReuse {
@@ -1041,11 +1064,17 @@ public final class AudioPlayerService {
         persistSnapshot()
 
         let resolvers = resolversProvider()
+        let preferredResolver = preferredResolverId
         let origin = originProviderLookup(track.sourceId)
         let resolverEngine = playbackResolver
         let cachedOrOffline: ResolvedMediaSource?
         do {
-            cachedOrOffline = try localMediaLookup?(track, quality)
+            let local = try localMediaLookup?(track, quality)
+            if bypassStreamCache, local?.resolverId == "cache" {
+                cachedOrOffline = nil
+            } else {
+                cachedOrOffline = local
+            }
         } catch {
             status = .failed(LogRedactor.redact(error.localizedDescription))
             onNowPlayingPresentationChanged?()
@@ -1082,7 +1111,8 @@ public final class AudioPlayerService {
                             track: track,
                             preferredQuality: quality,
                             resolvers: resolvers,
-                            originProvider: origin
+                            originProvider: origin,
+                            preferredResolverId: preferredResolver
                         )
                     } catch is CancellationError {
                         throw CancellationError()
@@ -1096,7 +1126,8 @@ public final class AudioPlayerService {
                                 track: alternate,
                                 preferredQuality: quality,
                                 resolvers: resolvers,
-                                originProvider: altOrigin
+                                originProvider: altOrigin,
+                                preferredResolverId: preferredResolver
                             )
                         } else {
                             throw primaryError
@@ -1378,6 +1409,7 @@ public final class AudioPlayerService {
         }
 
         let resolvers = resolversProvider()
+        let preferredResolver = preferredResolverId
         let origin = originProviderLookup(candidate.sourceId)
         let resolverEngine = playbackResolver
 
@@ -1387,7 +1419,8 @@ public final class AudioPlayerService {
                     track: candidate,
                     preferredQuality: quality,
                     resolvers: resolvers,
-                    originProvider: origin
+                    originProvider: origin,
+                    preferredResolverId: preferredResolver
                 )
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in

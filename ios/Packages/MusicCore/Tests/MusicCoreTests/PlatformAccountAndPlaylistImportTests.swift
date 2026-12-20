@@ -152,4 +152,67 @@ struct PlatformAccountAndPlaylistImportTests {
         #expect(PlatformCookieVault.hasAuthenticatedCookie(in: "sessionid=abc123; uid_tt=999", for: .qs) == true)
         #expect(PlatformCookieVault.cookieDomains(for: .qs).contains("qishui.com"))
     }
+
+    @Test func preferredResolverIdOverridesHealthPriorityAndFallsBackOnFailure() async throws {
+        struct MockResolver: MediaURLResolver {
+            let resolverId: String
+            let displayName: String
+            let supportedQualitiesByPlatform: [PlatformCode: [AudioQuality]] = [.wy: [.q320k, .flac]]
+            let shouldFail: Bool
+            func resolveURL(platform: PlatformCode, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+                if shouldFail {
+                    throw PluginError.executionFailed("mock failure")
+                }
+                return ResolvedMediaSource(
+                    url: URL(string: "https://example.com/\(resolverId).flac")!,
+                    quality: quality,
+                    resolverId: resolverId
+                )
+            }
+        }
+
+        let health = ResolverHealthTracker()
+        health.recordFailure(resolverId: "plugin_b")
+        health.recordSuccess(resolverId: "plugin_a", latencyMs: 50)
+        let resolverEngine = PlaybackResolver(preferExternalResolvers: true, healthTracker: health)
+        let track = Track(id: "42", sourceId: "official::wy", sourceKind: .plugin, platformCode: .wy, title: "Song", artist: "Artist")
+
+        // Without preference, healthy plugin_a wins
+        let autoHit = try await resolverEngine.resolve(
+            track: track,
+            preferredQuality: .flac,
+            resolvers: [
+                MockResolver(resolverId: "plugin_a", displayName: "A", shouldFail: false),
+                MockResolver(resolverId: "plugin_b", displayName: "B", shouldFail: false)
+            ],
+            originProvider: nil
+        )
+        #expect(autoHit.resolverId == "plugin_a")
+
+        // With explicit preference for plugin_b, plugin_b overrides health ranking and wins
+        let preferredHit = try await resolverEngine.resolve(
+            track: track,
+            preferredQuality: .flac,
+            resolvers: [
+                MockResolver(resolverId: "plugin_a", displayName: "A", shouldFail: false),
+                MockResolver(resolverId: "plugin_b", displayName: "B", shouldFail: false)
+            ],
+            originProvider: nil,
+            preferredResolverId: "plugin_b"
+        )
+        #expect(preferredHit.resolverId == "plugin_b")
+
+        // If preferred resolver fails, seamlessly falls back to remaining resolver
+        let fallbackHit = try await resolverEngine.resolve(
+            track: track,
+            preferredQuality: .flac,
+            resolvers: [
+                MockResolver(resolverId: "plugin_a", displayName: "A", shouldFail: false),
+                MockResolver(resolverId: "plugin_b", displayName: "B", shouldFail: true)
+            ],
+            originProvider: nil,
+            preferredResolverId: "plugin_b"
+        )
+        #expect(fallbackHit.resolverId == "plugin_a")
+    }
 }

@@ -814,8 +814,76 @@ struct NowPlayingView: View {
             return parts.joined(separator: " · ")
         }()
 
+        let availablePluginResolvers: [(id: String, name: String)] = {
+            let enabled = env.pluginManager.enabledMediaResolvers()
+            let list: [any MediaURLResolver]
+            if let platform = track?.platformCode {
+                let matched = enabled.filter { ($0.supportedQualitiesByPlatform[platform]?.isEmpty == false) }
+                list = matched.isEmpty ? enabled : matched
+            } else {
+                list = enabled
+            }
+            return list.map { ($0.resolverId, $0.displayName) }
+        }()
+        let currentPlatform = track?.platformCode
+        let supportsOfficialDirect = currentPlatform == .wy || currentPlatform == .tx || currentPlatform == .qs
+        let hasOfficialSession = currentPlatform == .qs
+            || (currentPlatform.map { env.platformAccountStore.session(for: $0) != nil } ?? false)
+        let activeId = player.activeResolverId
+        let preferredId = player.preferredResolverId
+
         Menu {
-            if let routeDisplay {
+            if let track, track.sourceKind != .local {
+                Section("更换播放音源\(routeDisplay.map { "（当前：\($0.shortLabel)）" } ?? "")") {
+                    Button {
+                        player.reloadCurrentWithResolver(nil)
+                    } label: {
+                        if preferredId == nil {
+                            Label("自动选择（推荐）", systemImage: "checkmark")
+                        } else {
+                            Label("自动选择（推荐）", systemImage: "sparkles")
+                        }
+                    }
+
+                    if supportsOfficialDirect, let plat = currentPlatform {
+                        let isOfficialSelected = preferredId == "official_account"
+                            || (preferredId == nil && activeId?.hasPrefix("official_account") == true)
+                        Button {
+                            player.reloadCurrentWithResolver("official_account")
+                        } label: {
+                            let title = hasOfficialSession
+                                ? "官方直链（\(plat.displayName)）"
+                                : "官方直链（\(plat.displayName) · 未登录）"
+                            if isOfficialSelected {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Label(title, systemImage: "checkmark.seal")
+                            }
+                        }
+                        .disabled(!hasOfficialSession)
+                    }
+
+                    ForEach(availablePluginResolvers, id: \.id) { resolver in
+                        let isSelected = preferredId == resolver.id
+                            || (preferredId == nil && activeId == resolver.id)
+                        Button {
+                            player.reloadCurrentWithResolver(resolver.id)
+                        } label: {
+                            if isSelected {
+                                Label("JS · \(resolver.name)", systemImage: "checkmark")
+                            } else {
+                                Label("JS · \(resolver.name)", systemImage: "puzzlepiece.extension")
+                            }
+                        }
+                    }
+
+                    Button {
+                        showInspector = true
+                    } label: {
+                        Label("跨平台换曲 / 音频详情...", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+            } else if let routeDisplay {
                 Section("当前播放通道") {
                     Label(routeDisplay.detailLabel, systemImage: routeDisplay.icon)
                 }
