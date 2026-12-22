@@ -20,6 +20,10 @@ struct MusicWidgetBundle: WidgetBundle {
         MusicPlayPauseControlWidget()
         MusicNextTrackControlWidget()
         MusicDrivingModeControlWidget()
+        MusicFavoriteControlWidget()
+        MusicSongRecognitionControlWidget()
+        MusicRoamRadioControlWidget()
+        MusicSleepTimerControlWidget()
     }
 }
 

@@ -1,7 +1,12 @@
 import AppIntents
+import CoreFoundation
 import Foundation
 import MusicCore
 import MusicWidgetShared
+
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 struct MusicAppIntentsPackage: AppIntentsPackage {
     static var includedPackages: [any AppIntentsPackage.Type] {
@@ -279,6 +284,207 @@ struct OpenDrivingModeShortcutIntent: AppIntent {
     }
 }
 
+// MARK: - Control Center Quick Control Bridge & AppIntents
+
+@MainActor
+enum ControlCenterActionBridge {
+    static let favoriteActiveKey = "com.hjz101.music.control.isFavorite"
+    static let favoriteTrackIdKey = "com.hjz101.music.control.favoriteTrackId"
+    static let sleepTimerActiveKey = "com.hjz101.music.control.sleepTimerActive"
+    static let sleepTimerMinutesKey = "com.hjz101.music.control.sleepTimerMinutes"
+    static let pendingActionKey = "com.hjz101.music.control.pendingAction"
+    static let pendingActionTimestampKey = "com.hjz101.music.control.pendingActionTimestamp"
+    static let darwinNotificationName = "com.hjz101.music.controlCenterAction"
+
+    static let songRecognitionRequestedNotification = Notification.Name("com.hjz101.music.openSongRecognitionRequested")
+
+    private static var hasRegisteredDarwinObserver = false
+
+    static func startObservingDarwinSignals() {
+        guard !hasRegisteredDarwinObserver else { return }
+        hasRegisteredDarwinObserver = true
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterAddObserver(
+            center,
+            nil,
+            { _, _, _, _, _ in
+                Task { @MainActor in
+                    let env = AppCommandCenter.shared.resolveEnvironment()
+                    await ControlCenterActionBridge.consumePendingActionIfNeeded(env: env)
+                }
+            },
+            darwinNotificationName as CFString,
+            nil,
+            .deliverImmediately
+        )
+    }
+
+    static func syncState(from env: AppEnvironment) {
+        let defaults = SharedWidgetStore.resolvedDefaults()
+        if let track = env.playerService.currentTrack {
+            defaults.set(env.libraryStore.isFavorite(track), forKey: favoriteActiveKey)
+            defaults.set(track.id, forKey: favoriteTrackIdKey)
+        } else {
+            defaults.set(false, forKey: favoriteActiveKey)
+            defaults.removeObject(forKey: favoriteTrackIdKey)
+        }
+
+        let isSleepActive = env.playerService.sleepTimerMode != .off
+        defaults.set(isSleepActive, forKey: sleepTimerActiveKey)
+        if let remaining = env.playerService.sleepTimerRemaining, remaining > 0 {
+            defaults.set(max(1, Int(ceil(remaining / 60.0))), forKey: sleepTimerMinutesKey)
+        } else {
+            defaults.set(isSleepActive ? 30 : 0, forKey: sleepTimerMinutesKey)
+        }
+
+        #if canImport(WidgetKit)
+        ControlCenter.shared.reloadAllControls()
+        #endif
+    }
+
+    static func consumePendingActionIfNeeded(env: AppEnvironment) async {
+        let defaults = SharedWidgetStore.resolvedDefaults()
+        guard let action = defaults.string(forKey: pendingActionKey), !action.isEmpty else {
+            return
+        }
+        let timestamp = defaults.double(forKey: pendingActionTimestampKey)
+        defaults.removeObject(forKey: pendingActionKey)
+        defaults.removeObject(forKey: pendingActionTimestampKey)
+
+        // Ignore stale commands older than 60 seconds.
+        if timestamp > 0 && abs(Date().timeIntervalSince1970 - timestamp) > 60 {
+            return
+        }
+
+        await env.bootstrapIfNeeded()
+        switch action {
+        case "toggleFavorite":
+            if let track = env.playerService.currentTrack {
+                env.toggleFavorite(track)
+            }
+            syncState(from: env)
+
+        case "openSongRecognition":
+            NotificationCenter.default.post(name: songRecognitionRequestedNotification, object: nil)
+
+        case "startRoamRadio":
+            _ = await startRoamRadio(env: env)
+            syncState(from: env)
+
+        case "toggleSleepTimer":
+            if env.playerService.sleepTimerMode == .off {
+                env.playerService.setSleepTimer(.countdown(30 * 60))
+            } else {
+                env.playerService.cancelSleepTimer()
+            }
+            syncState(from: env)
+
+        default:
+            break
+        }
+    }
+
+    static func startRoamRadio(env: AppEnvironment) async -> (started: Bool, count: Int) {
+        let meta = env.libraryStore.fetchPlayHistoryMetadata()
+        let pool = env.allCuratableTracks.isEmpty ? env.localLibraryManager.allTracks : env.allCuratableTracks
+        let result = RoamRadioBuilder.buildMix(
+            favorites: env.libraryStore.favorites,
+            discoveryPool: pool,
+            lastPlayedByKey: meta.lastPlayedByKey,
+            playCountByKey: meta.playCountByKey,
+            excludedPredicate: { env.curationStore.isExcludedFromShuffle($0) }
+        )
+        let tracksToPlay: [Track] = !result.tracks.isEmpty
+            ? result.tracks
+            : (!env.libraryStore.favorites.isEmpty ? env.libraryStore.favorites.shuffled() : pool.shuffled())
+        guard !tracksToPlay.isEmpty else {
+            return (false, 0)
+        }
+        env.playerService.play(tracks: tracksToPlay, startIndex: 0)
+        await env.playerService.waitUntilLoadSettles()
+        env.liveActivityCoordinator.sync(from: env.playerService, force: true)
+        return (true, tracksToPlay.count)
+    }
+}
+
+struct ToggleFavoriteIntent: AppIntent {
+    static let title: LocalizedStringResource = "红心收藏当前歌曲"
+    static let description = IntentDescription("收藏或取消收藏欣然当前正在播放的歌曲。")
+    static let openAppWhenRun: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let env = AppCommandCenter.shared.resolveEnvironment()
+        await env.bootstrapIfNeeded()
+        guard let track = env.playerService.currentTrack else {
+            return .result(dialog: "当前没有正在播放的歌曲。")
+        }
+        env.toggleFavorite(track)
+        let isFav = env.libraryStore.isFavorite(track)
+        ControlCenterActionBridge.syncState(from: env)
+        return .result(dialog: isFav ? "已收藏：\(track.title)" : "已取消收藏：\(track.title)")
+    }
+}
+
+struct OpenSongRecognitionIntent: AppIntent {
+    static let title: LocalizedStringResource = "打开听歌识曲"
+    static let description = IntentDescription("一键启动欣然听歌识曲，快速识别周围播放的音乐。")
+    static let supportedModes: IntentModes = .foreground(.dynamic)
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let env = AppCommandCenter.shared.resolveEnvironment()
+        NotificationCenter.default.post(name: ControlCenterActionBridge.songRecognitionRequestedNotification, object: nil)
+        Task { @MainActor in
+            await env.bootstrapIfNeeded()
+        }
+        return .result(dialog: "已打开听歌识曲。")
+    }
+}
+
+struct StartRoamRadioIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "开启私人漫游"
+    static let description = IntentDescription("结合红心收藏、尘封曲目与推荐曲库一键开启私人漫游电台。")
+    static let openAppWhenRun: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let env = AppCommandCenter.shared.resolveEnvironment()
+        await env.bootstrapIfNeeded()
+        let outcome = await ControlCenterActionBridge.startRoamRadio(env: env)
+        ControlCenterActionBridge.syncState(from: env)
+        guard outcome.started else {
+            return .result(dialog: "曲库暂无可漫游的歌曲，请先收藏或导入歌曲。")
+        }
+        return .result(dialog: "已开启私人漫游，共 \(outcome.count) 首：\(env.playerService.currentTrack?.title ?? "私人电台")")
+    }
+}
+
+struct ToggleSleepTimerIntent: AppIntent {
+    static let title: LocalizedStringResource = "切换睡眠定时"
+    static let description = IntentDescription("快速开启 30 分钟睡眠定时关闭，若已开启则取消定时。")
+    static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "默认分钟数", default: 30, inclusiveRange: (5, 180))
+    var minutes: Int
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let env = AppCommandCenter.shared.resolveEnvironment()
+        await env.bootstrapIfNeeded()
+        if env.playerService.sleepTimerMode == .off {
+            let clamped = max(5, min(180, minutes))
+            env.playerService.setSleepTimer(.countdown(TimeInterval(clamped * 60)))
+            ControlCenterActionBridge.syncState(from: env)
+            return .result(dialog: "已开启 \(clamped) 分钟睡眠定时。")
+        } else {
+            env.playerService.cancelSleepTimer()
+            ControlCenterActionBridge.syncState(from: env)
+            return .result(dialog: "已关闭睡眠定时。")
+        }
+    }
+}
+
 struct MusicAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -339,6 +545,32 @@ struct MusicAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "定时关闭",
             systemImageName: "moon.zzz.fill"
+        )
+        AppShortcut(
+            intent: ToggleFavoriteIntent(),
+            phrases: [
+                "用\(.applicationName)红心收藏当前歌曲",
+                "用\(.applicationName)收藏这首歌"
+            ],
+            shortTitle: "红心收藏",
+            systemImageName: "heart.fill"
+        )
+        AppShortcut(
+            intent: StartRoamRadioIntent(),
+            phrases: [
+                "用\(.applicationName)开启私人漫游",
+                "用\(.applicationName)私人漫游"
+            ],
+            shortTitle: "私人漫游",
+            systemImageName: "radio.fill"
+        )
+        AppShortcut(
+            intent: OpenSongRecognitionIntent(),
+            phrases: [
+                "用\(.applicationName)听歌识曲"
+            ],
+            shortTitle: "听歌识曲",
+            systemImageName: "shazam.logo.fill"
         )
     }
 }
