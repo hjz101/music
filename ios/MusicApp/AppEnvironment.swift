@@ -1319,8 +1319,14 @@ final class AppEnvironment {
         var importedPlugins = 0
         var importedAudio = 0
         var importedLyrics = 0
-        var lastError: String?
+        var failures: [String] = []
         var routedSearchText: String?
+
+        func recordFailure(_ category: String, _ error: Error) {
+            let detail = LogRedactor.redact(error.localizedDescription)
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            failures.append("\(category) · \(detail.prefix(44))\(detail.count > 44 ? "…" : "")")
+        }
 
         for item in items {
             switch item.kind {
@@ -1331,9 +1337,11 @@ final class AppEnvironment {
                         _ = try await pluginManager.importPlugin(code: code, sourceURL: nil)
                         importedPlugins += 1
                     } catch {
-                        lastError = LogRedactor.redact(error.localizedDescription)
+                        recordFailure("插件", error)
                     }
                     SharedImportInbox.cleanupStagedFile(for: item)
+                } else {
+                    failures.append("分享文件已失效，请重新分享")
                 }
 
             case .audioFile:
@@ -1352,9 +1360,11 @@ final class AppEnvironment {
                                 try? FileManager.default.removeItem(at: parent)
                             }
                         }
-                        lastError = LogRedactor.redact(error.localizedDescription)
+                        recordFailure("音频", error)
                     }
                     SharedImportInbox.cleanupStagedFile(for: item)
+                } else {
+                    failures.append("分享文件已失效，请重新分享")
                 }
 
             case .lyricFile:
@@ -1365,23 +1375,28 @@ final class AppEnvironment {
                             playerService.reloadCurrentLyrics()
                             importedLyrics += 1
                         } catch {
-                            lastError = LogRedactor.redact(error.localizedDescription)
+                            recordFailure("歌词", error)
                         }
                     } else {
-                        lastError = "请先播放目标歌曲后再分享导入 .lrc 歌词"
+                        failures.append("请先播放目标歌曲再导入歌词")
                     }
                     SharedImportInbox.cleanupStagedFile(for: item)
+                } else {
+                    failures.append("分享文件已失效，请重新分享")
                 }
 
             case .url:
-                guard let urlStr = item.urlString, let url = URL(string: urlStr), SharedImportInbox.isSafeHTTPURL(url) else { continue }
+                guard let urlStr = item.urlString, let url = URL(string: urlStr), SharedImportInbox.isSafeHTTPURL(url) else {
+                    failures.append("分享链接无效或不受支持")
+                    continue
+                }
                 if url.pathExtension.lowercased() == "js" || url.pathExtension.lowercased() == "json" {
                     do {
                         let records = try await pluginManager.importFromURL(url)
                         importedPlugins += records.count
                         selectedTab = 2
                     } catch {
-                        lastError = LogRedactor.redact(error.localizedDescription)
+                        recordFailure("插件链接", error)
                     }
                 } else {
                     let cleanText = item.sharedText?
@@ -1401,10 +1416,14 @@ final class AppEnvironment {
             openSearchTab()
             parts.append("已填入分享链接/曲目到搜索页")
         }
+        if !failures.isEmpty {
+            var reasons: [String] = []
+            for failure in failures where !reasons.contains(failure) { reasons.append(failure) }
+            let examples = reasons.prefix(2).joined(separator: "，")
+            parts.append("失败 \(failures.count) 项（\(examples)\(reasons.count > 2 ? "等" : "")）")
+        }
         if !parts.isEmpty {
             shareImportBanner = "系统分享：" + parts.joined(separator: "、")
-        } else if let lastError {
-            shareImportBanner = "分享导入失败：\(lastError)"
         }
     }
 

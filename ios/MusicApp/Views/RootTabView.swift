@@ -50,7 +50,7 @@ struct RootTabView: View {
                     Text(banner)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(AppTheme.textPrimary)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                     Button {
                         env.shareImportBanner = nil
