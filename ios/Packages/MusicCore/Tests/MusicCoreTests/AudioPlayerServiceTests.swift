@@ -165,12 +165,21 @@ struct AudioPlayerServiceTests {
     }
 
     @Test @MainActor func rapidSkipCancelsStaleInFlightResolution() async throws {
+        @MainActor final class ResolutionProbe {
+            var started = false
+            var cancelled = false
+        }
+        let probe = ResolutionProbe()
         let backend = MockAudioPlayerBackend()
         let resolver = DelayedResolver(resolverId: "lx-1") { track, q in
             if track.id == "slowA" {
-                try await Task.sleep(nanoseconds: 250_000_000)
-            } else {
-                try await Task.sleep(nanoseconds: 10_000_000)
+                await MainActor.run { probe.started = true }
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                } catch is CancellationError {
+                    await MainActor.run { probe.cancelled = true }
+                    throw CancellationError()
+                }
             }
             return ResolvedMediaSource(url: URL(string: "https://cdn.test/\(track.id).mp3")!, quality: q, resolverId: "lx-1")
         }
@@ -182,10 +191,15 @@ struct AudioPlayerServiceTests {
         )
 
         service.play(tracks: [makeTrack("slowA"), makeTrack("fastB")], startIndex: 0)
-        try await Task.sleep(nanoseconds: 20_000_000)
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !probe.started && .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(probe.started)
         service.next()
-        try await Task.sleep(nanoseconds: 350_000_000)
+        while (!probe.cancelled || backend.loadedSources.isEmpty) && .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
+        #expect(probe.cancelled)
         #expect(service.currentTrack?.id == "fastB")
         #expect(backend.loadedSources.last?.url.absoluteString == "https://cdn.test/fastB.mp3")
         #expect(backend.loadedSources.allSatisfy { $0.url.absoluteString != "https://cdn.test/slowA.mp3" })

@@ -298,16 +298,20 @@ struct StorageAndPluginManagerTests {
     @Test @MainActor func decodedTracksFollowPayloadChangesAndRollbackWithoutDirtyingRecords() throws {
         let container = try ModelContainer(for: UserPlaylistRecord.self, DownloadedTrackRecord.self,
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        let context = container.mainContext
+        // Seed through a separate context so rollback exercises fetched records, not pending inserts.
+        let seed = ModelContext(container)
         let a = Track(id: "1", sourceId: "test", sourceKind: .plugin, title: "A", artist: "Singer")
         let b = Track(id: "1", sourceId: "test", sourceKind: .plugin, title: "B", artist: "Singer")
         let encoder = JSONEncoder()
-        let playlist = UserPlaylistRecord(name: "List", tracksJSON: try encoder.encode([a]))
-        let download = DownloadedTrackRecord(trackKey: "test::1", trackJSON: try encoder.encode(a),
-                                             fileName: "1.mp3", quality: .q320k, byteSize: 1)
-        context.insert(playlist)
-        context.insert(download)
-        try context.save()
+        let tracksData = try encoder.encode([a])
+        let trackData = try encoder.encode(a)
+        seed.insert(UserPlaylistRecord(name: "List", tracksJSON: tracksData))
+        seed.insert(DownloadedTrackRecord(trackKey: "test::1", trackJSON: trackData,
+                                          fileName: "1.mp3", quality: .q320k, byteSize: 1))
+        try seed.save()
+        let context = ModelContext(container)
+        let playlist = try #require(context.fetch(FetchDescriptor<UserPlaylistRecord>()).first)
+        let download = try #require(context.fetch(FetchDescriptor<DownloadedTrackRecord>()).first)
         for _ in 0..<2 {
             #expect(playlist.decodedTracks() == [a])
             #expect(download.decodedTrack() == a)
@@ -321,7 +325,12 @@ struct StorageAndPluginManagerTests {
         download.trackJSON = Data()
         #expect(playlist.decodedTracks().isEmpty)
         #expect(download.decodedTrack() == nil)
+        context.processPendingChanges()
+        #expect(context.hasChanges)
         context.rollback()
+        #expect(!context.hasChanges)
+        #expect(playlist.tracksJSON == tracksData)
+        #expect(download.trackJSON == trackData)
         #expect(playlist.decodedTracks() == [a])
         #expect(download.decodedTrack() == a)
     }
