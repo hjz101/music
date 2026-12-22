@@ -1244,7 +1244,7 @@ public final class AudioPlayerService {
         if let localFileURL, equalizerSettings.isEnabled && equalizerSettings.replayGainEnabled && equalizerSettings.replayGainMode != .off {
             let rgMode = equalizerSettings.replayGainMode
             let targetLUFS = equalizerSettings.targetLUFS
-            let rgCacheKey = track.id
+            let rgCacheKey = targetKey
             activeReplayGainTask = Task { [weak self] in
                 let rg = await ReplayGainReader.resolveGainInfo(
                     for: localFileURL,
@@ -1260,7 +1260,7 @@ public final class AudioPlayerService {
             }
         }
         if let localFileURL, equalizerSettings.silenceSkipEnabled {
-            let trimCacheKey = track.id
+            let trimCacheKey = targetKey
             let shouldSeekLeadIn = (effectiveStartPosition <= 0)
             activeSilenceTrimTask = Task { [weak self] in
                 guard let result = try? await SilenceTrimAnalyzer.shared.analyzeAndCache(

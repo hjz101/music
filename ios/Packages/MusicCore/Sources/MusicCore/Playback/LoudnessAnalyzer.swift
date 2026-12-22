@@ -1,6 +1,19 @@
 import Accelerate
+import CryptoKit
 @preconcurrency import AVFoundation
 import Foundation
+
+/// IDs can be reused across sources and a file can be replaced in place.
+/// Avoid storing absolute local paths in the persistent analysis metadata.
+func audioFileRevision(_ fileURL: URL) -> String? {
+    let url = fileURL.standardizedFileURL
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+          let size = attrs[.size] as? NSNumber,
+          let modified = attrs[.modificationDate] as? Date else { return nil }
+    let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+    let revision = "\(url.path)|\(inode)|\(size)|\(modified.timeIntervalSince1970.bitPattern)"
+    return Data(SHA256.hash(data: Data(revision.utf8))).base64EncodedString()
+}
 
 /// User-facing loudness normalization preferences (target LUFS, track/album mode, peak clipping guard).
 public struct LoudnessSettings: Codable, Equatable, Sendable {
@@ -45,6 +58,7 @@ public struct LoudnessMeasurement: Codable, Equatable, Sendable {
     public let truePeakDBTP: Double
     public let durationSeconds: TimeInterval
     public let analyzedAt: Date
+    fileprivate var fileRevision: String?
 
     public init(
         integratedLUFS: Double,
@@ -260,12 +274,16 @@ public final class LoudnessAnalyzer: Sendable {
     ) async throws -> LoudnessMeasurement {
         let resolvedKey = (cacheKey?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? fileURL.path
-        if !forceRescan, let cached = cache.measurement(forKey: resolvedKey) {
+        let revision = audioFileRevision(fileURL)
+        if !forceRescan, let revision, let cached = cache.measurement(forKey: resolvedKey),
+           cached.fileRevision == revision {
             return cached
         }
-        let measured = try await Task.detached(priority: .utility) { [self] in
+        var measured = try await Task.detached(priority: .utility) { [self] in
             try self.analyze(fileURL: fileURL)
         }.value
+        guard let revision, audioFileRevision(fileURL) == revision else { return measured }
+        measured.fileRevision = revision
         cache.store(measured, forKey: resolvedKey)
         return measured
     }

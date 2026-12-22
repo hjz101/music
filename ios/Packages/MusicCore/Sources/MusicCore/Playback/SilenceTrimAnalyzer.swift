@@ -46,6 +46,8 @@ public struct SilenceTrimResult: Codable, Equatable, Sendable {
     public let trackDurationSeconds: TimeInterval
     public let thresholdDB: Double
     public let analyzedAt: Date
+    fileprivate var fileRevision: String?
+    fileprivate var analysisConfig: SilenceTrimConfig?
 
     public init(
         leadInSeconds: TimeInterval,
@@ -271,12 +273,17 @@ public final class SilenceTrimAnalyzer: Sendable {
     ) async throws -> SilenceTrimResult {
         let resolvedKey = (cacheKey?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? fileURL.path
-        if !forceRescan, let cached = cache.result(forKey: resolvedKey, thresholdDB: config.thresholdDB) {
+        let revision = audioFileRevision(fileURL)
+        if !forceRescan, let revision, let cached = cache.result(forKey: resolvedKey, thresholdDB: config.thresholdDB),
+           cached.fileRevision == revision, cached.analysisConfig == config {
             return cached
         }
-        let measured = try await Task.detached(priority: .utility) { [self] in
+        var measured = try await Task.detached(priority: .utility) { [self] in
             try self.analyze(fileURL: fileURL, config: config)
         }.value
+        guard let revision, audioFileRevision(fileURL) == revision else { return measured }
+        measured.fileRevision = revision
+        measured.analysisConfig = config
         cache.store(measured, forKey: resolvedKey)
         return measured
     }

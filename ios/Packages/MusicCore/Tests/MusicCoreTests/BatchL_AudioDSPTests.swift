@@ -88,6 +88,35 @@ struct BatchL_AudioDSPTests {
         #expect(safeGain <= 0.5)
     }
 
+    @Test("Reusing a source-local id with a different file must not reuse LUFS or silence boundaries")
+    func audioCacheFileIdentity() async throws {
+        let tone = makeSine(frequency: 1000, sampleRate: 48_000, durationSeconds: 3, amplitude: 0.4)
+        let quiet = [Float](repeating: 0, count: 48_000) + tone.dropFirst(48_000).map { $0 / 10 }
+        let first = try writeTempWAV(channels: [quiet])
+        let next = try writeTempWAV(channels: [tone])
+        defer { for url in [first, next] { try? FileManager.default.removeItem(at: url) } }
+        let domain = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let loudness = LoudnessAnalyzer(cache: LoudnessGainCache(defaults: defaults))
+        let trim = SilenceTrimAnalyzer(cache: SilenceTrimCache(defaults: defaults))
+        let a = try await loudness.analyzeAndCache(fileURL: first, cacheKey: "same")
+        let lead = try await trim.analyzeAndCache(fileURL: first, cacheKey: "same")
+        #expect(lead.leadInSeconds > 0.8)
+        let b = try await loudness.analyzeAndCache(fileURL: next, cacheKey: "same")
+        let fresh = try await trim.analyzeAndCache(fileURL: next, cacheKey: "same")
+        #expect(b.integratedLUFS - a.integratedLUFS > 15)
+        #expect(fresh.leadInSeconds == 0)
+        #expect(try await loudness.analyzeAndCache(fileURL: next, cacheKey: "same") == b)
+        try FileManager.default.removeItem(at: next)
+        try FileManager.default.copyItem(at: first, to: next)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 12)], ofItemAtPath: next.path)
+        let replaced = try await trim.analyzeAndCache(fileURL: next, cacheKey: "same")
+        #expect(replaced.leadInSeconds > 0.8)
+        let padded = try await trim.analyzeAndCache(fileURL: next, cacheKey: "same", config: .init(leadInPaddingSeconds: 0.4))
+        #expect(padded.leadInSeconds < 0.7)
+    }
+
     @Test("LoudnessAnalyzer scans AVAudioFile, persists cache, and supports album vs track ReplayGain modes")
     func avAudioFileLUFSAndCacheAndAlbumMode() async throws {
         let sr = 48_000.0
