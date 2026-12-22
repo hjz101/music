@@ -407,24 +407,11 @@ public enum OfflineBundleExporter {
     }
 
     public static func serializeLRC(from document: LyricDocument, track: Track) -> String {
-        var lines: [String] = [
-            "[ti:\(sanitizeLine(track.title))]",
-            "[ar:\(sanitizeLine(track.artist))]"
-        ]
-        if let album = track.album, !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            lines.append("[al:\(sanitizeLine(album))]")
-        }
-        if document.offsetMilliseconds != 0 {
-            lines.append("[offset:\(document.offsetMilliseconds)]")
-        }
-        for line in document.lines {
-            let tag = formatLRCTimestamp(line.time)
-            lines.append("\(tag)\(line.text)")
-            if let trans = line.translation?.trimmingCharacters(in: .whitespacesAndNewlines), !trans.isEmpty {
-                lines.append("\(tag)\(trans)")
-            }
-        }
-        return lines.joined(separator: "\n") + "\n"
+        if let raw = document.rawLyric, !document.hasTranslation { return raw }
+        return LyricTimelineEditorCodec.serializeLRC(
+            LyricTimelineEditorCodec.editableLines(from: document), title: track.title, artist: track.artist,
+            album: track.album, includeTranslationsInline: true, preserving: document
+        )
     }
 
     public static func exportBundle(
@@ -560,13 +547,6 @@ public enum OfflineBundleExporter {
             m3u8RelativePath: m3uRelativePath,
             archiveEntryPaths: entries.map(\.path)
         )
-    }
-
-    private static func formatLRCTimestamp(_ seconds: TimeInterval) -> String {
-        let clamped = max(0, seconds)
-        let mins = Int(clamped) / 60
-        let secs = clamped - Double(mins * 60)
-        return String(format: "[%02d:%05.2f]", mins, secs)
     }
 
     private static func sanitizeLine(_ text: String) -> String {

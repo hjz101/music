@@ -1464,24 +1464,10 @@ public final class AudioPlayerService {
     public func applyTranslatedLyrics(_ document: LyricDocument, for track: Track) {
         guard let cur = currentTrack, trackKey(cur) == trackKey(track) else { return }
         self.lyrics = document
-        func fmt(_ t: TimeInterval) -> String {
-            let ms = max(0, Int((t * 1000).rounded()))
-            let m = ms / 60000
-            let s = (ms % 60000) / 1000
-            let cs = (ms % 1000) / 10
-            return String(format: "[%02d:%02d.%02d]", m, s, cs)
-        }
-        let rawLRC = document.lines.map { "\(fmt($0.time))\($0.text)" }.joined(separator: "\n")
-        let transLRC = document.lines.compactMap { line -> String? in
-            guard let tr = line.translation, !tr.isEmpty else { return nil }
-            return "\(fmt(line.time))\(tr)"
-        }.joined(separator: "\n")
-        if !rawLRC.isEmpty {
-            lyricCacheStore?.save(
-                payload: LyricPayload(rawLyric: rawLRC, translation: transLRC.isEmpty ? nil : transLRC),
-                for: track
-            )
-        }
+        let payload = LyricTimelineEditorCodec.serializePayload(
+            LyricTimelineEditorCodec.editableLines(from: document), preserving: document
+        )
+        lyricCacheStore?.save(payload: payload, for: track)
         onNowPlayingPresentationChanged?()
     }
 

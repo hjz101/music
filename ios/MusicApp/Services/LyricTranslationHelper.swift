@@ -44,7 +44,8 @@ enum LyricTranslationHelper {
         return LyricDocument(
             lines: newLines,
             offsetMilliseconds: document.offsetMilliseconds,
-            isSynced: document.isSynced
+            isSynced: document.isSynced,
+            rawLyric: document.rawLyric
         )
     }
 }

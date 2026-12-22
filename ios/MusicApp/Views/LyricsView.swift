@@ -29,7 +29,12 @@ struct LyricsView: View {
     @State private var searchQuery = ""
     @State private var showShareCard = false
     @State private var showStyleSheet = false
-    @State private var showLyricTimelineEditor = false
+    private struct EditingTarget: Identifiable {
+        let id = UUID()
+        let track: Track
+        let document: LyricDocument?
+    }
+    @State private var editingTarget: EditingTarget?
     @State private var showToolsExpanded = false
     @State private var activeLineID: Int?
     @State private var pronunciationCache: [Int: String] = [:]
@@ -344,9 +349,9 @@ struct LyricsView: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        if track != nil {
+                        if let track {
                             Button {
-                                showLyricTimelineEditor = true
+                                editingTarget = EditingTarget(track: track, document: document)
                             } label: {
                                 Label("制作歌词", systemImage: "timeline.selection")
                                     .font(.caption.weight(.semibold))
@@ -381,13 +386,11 @@ struct LyricsView: View {
                 }
             )
         )
-        .sheet(isPresented: $showLyricTimelineEditor) {
-            if let track {
-                LyricTimelineEditorSheet(track: track, document: document)
-                    .environment(env)
-                    .preferredColorScheme(env.appearanceMode.colorScheme)
-                    .tint(AppTheme.accentInk)
-            }
+        .sheet(item: $editingTarget) { target in
+            LyricTimelineEditorSheet(track: target.track, document: target.document)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+                .tint(AppTheme.accentInk)
         }
     }
 
@@ -530,7 +533,7 @@ struct LyricsView: View {
         VStack(spacing: 8) {
             if showToolsExpanded {
                 VStack(spacing: 8) {
-                    HStack(spacing: 6) {
+                    lyricToolRow {
                         if hasTranslation {
                             lyricToolChip(
                                 title: "译·\(lyricDisplayMode.displayName)",
@@ -600,7 +603,7 @@ struct LyricsView: View {
                         }
                     }
 
-                    HStack(spacing: 6) {
+                    lyricToolRow {
                         if showOffset {
                             HStack(spacing: 6) {
                                 Button("推迟0.2s") {
@@ -640,7 +643,9 @@ struct LyricsView: View {
                         .padding(.vertical, 6)
                         .background(AppTheme.surfaceRow, in: Capsule())
                         .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.6))
+                    }
 
+                    lyricToolRow {
                         if let onImportLRC {
                             Button(hasCustomLyric ? "换词" : ".lrc") {
                                 onImportLRC()
@@ -653,13 +658,13 @@ struct LyricsView: View {
                             .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.6))
                         }
 
-                        if track != nil {
+                        if let track {
                             lyricToolChip(
                                 title: "时间轴编辑",
                                 systemImage: "timeline.selection",
                                 isActive: false
                             ) {
-                                showLyricTimelineEditor = true
+                                editingTarget = EditingTarget(track: track, document: document)
                             }
                         }
 
@@ -760,6 +765,15 @@ struct LyricsView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+    }
+
+    private func lyricToolRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6, content: content).fixedSize()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6, content: content).fixedSize()
+            }
         }
     }
 

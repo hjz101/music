@@ -281,11 +281,8 @@ struct TrackCreditsAndTimelineSheet: View {
 
     private func loadCachedOrOverrideLyric() {
         guard rawLyric == nil else { return }
-        if let doc = env.lyricOverrideStore.loadLyric(for: track) {
-            resolvedRawLyric = OfflineBundleExporter.serializeLRC(from: doc, track: track)
-        } else if let cached = env.lyricCacheStore.loadPayload(for: track) {
-            resolvedRawLyric = cached.rawLyric
-        }
+        resolvedRawLyric = env.lyricOverrideStore.loadLyric(for: track)?.rawLyric
+            ?? env.lyricCacheStore.loadPayload(for: track)?.rawLyric
     }
 
     private func formatDuration(_ seconds: TimeInterval) -> String {

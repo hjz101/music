@@ -6,6 +6,7 @@ struct LyricTimelineEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let track: Track
+    private let source: LyricDocument?
     let onSaved: ((LyricDocument) -> Void)?
 
     @State private var lines: [EditableLyricLine]
@@ -24,6 +25,7 @@ struct LyricTimelineEditorSheet: View {
         onSaved: ((LyricDocument) -> Void)? = nil
     ) {
         self.track = track
+        self.source = document
         self.onSaved = onSaved
         let initial = document.map { LyricTimelineEditorCodec.editableLines(from: $0) } ?? []
         self._lines = State(initialValue: initial)
@@ -431,7 +433,8 @@ struct LyricTimelineEditorSheet: View {
             lines,
             title: track.title,
             artist: track.artist,
-            album: track.album
+            album: track.album,
+            preserving: source
         )
         do {
             let savedDoc = try env.lyricOverrideStore.saveLyric(payload: payload, for: track)
@@ -461,7 +464,8 @@ struct LyricTimelineEditorSheet: View {
             title: track.title,
             artist: track.artist,
             album: track.album,
-            includeTranslationsInline: true
+            includeTranslationsInline: true,
+            preserving: source
         )
         let lrcURL = exportDir.appendingPathComponent("\(baseName).lrc")
         if (try? lrcText.write(to: lrcURL, atomically: true, encoding: .utf8)) != nil {

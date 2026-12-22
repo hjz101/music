@@ -138,12 +138,15 @@ public struct LyricDocument: Equatable, Sendable {
     public let isSynced: Bool
 
     public let hasTranslation: Bool
+    /// Display lines omit credits and metadata. Keep the source for editing and export.
+    public let rawLyric: String?
 
     public var hasWordTiming: Bool {
         lines.contains { !$0.segments.isEmpty }
     }
 
-    public init(lines: [LyricLine], offsetMilliseconds: Int = 0, isSynced: Bool = true) {
+    public init(lines: [LyricLine], offsetMilliseconds: Int = 0, isSynced: Bool = true, rawLyric: String? = nil) {
+        self.rawLyric = rawLyric
         self.lines = lines
         self.offsetMilliseconds = offsetMilliseconds
         self.isSynced = isSynced
@@ -290,12 +293,12 @@ public enum LRCParser {
         if resultLines.isEmpty {
             let plainLines = applyDuetAlignment(stripNonSungCreditLines(parsePlainTextLines(lyric)))
             if !plainLines.isEmpty {
-                return LyricDocument(lines: plainLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: false)
+                return LyricDocument(lines: plainLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: false, rawLyric: lyric)
             }
         }
 
         let cleanedLines = applyDuetAlignment(stripNonSungCreditLines(resultLines))
-        return LyricDocument(lines: cleanedLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: true)
+        return LyricDocument(lines: cleanedLines, offsetMilliseconds: mainParsed.offsetMs, isSynced: true, rawLyric: lyric)
     }
 
     private static let creditLineRegex = try! NSRegularExpression(
@@ -309,6 +312,23 @@ public enum LRCParser {
     )
 
     private static let chorusRoles: Set<String> = ["合", "合唱", "齐", "齊", "齐唱", "齊唱", "all", "both", "chorus"]
+
+    /// Preserve rows hidden by playback. Never reinsert a deleted sung row (including plain text).
+    static func nonDisplayRows(in document: LyricDocument) -> [String] {
+        guard let raw = document.rawLyric else { return [] }
+        let visible = Set(document.lines.map(\.text))
+        return raw.components(separatedBy: .newlines).filter { row in
+            let trimmed = row.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return false }
+            let range = NSRange(trimmed.startIndex..., in: trimmed)
+            if metadataTagRegex.firstMatch(in: trimmed, range: range) != nil { return true }
+            let parsed = parseRaw(trimmed).entries.first
+            if document.isSynced && parsed == nil { return true }
+            if !document.isSynced && parsePlainTextLines(trimmed).isEmpty { return true }
+            let text = parsed?.text ?? trimmed
+            return !visible.contains(text) && creditLineRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        }
+    }
 
     private static func stripNonSungCreditLines(_ lines: [LyricLine]) -> [LyricLine] {
         guard lines.count > 1 else { return lines }

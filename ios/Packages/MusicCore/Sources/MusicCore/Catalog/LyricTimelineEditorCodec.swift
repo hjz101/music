@@ -6,6 +6,7 @@ public struct EditableLyricLine: Codable, Equatable, Hashable, Identifiable, Sen
     public var text: String
     public var translation: String?
     public var alignment: LyricAlignment
+    fileprivate var sourceIndex: Int?
 
     public init(
         id: UUID = UUID(),
@@ -38,13 +39,15 @@ public struct EditableLyricLine: Codable, Equatable, Hashable, Identifiable, Sen
 /// Interactive lyric timeline manipulation and standard `.lrc` / `.srt` (SubRip) serialization codec.
 public enum LyricTimelineEditorCodec {
     public static func editableLines(from document: LyricDocument) -> [EditableLyricLine] {
-        document.lines.map { line in
-            EditableLyricLine(
+        document.lines.enumerated().map { index, line in
+            var editable = EditableLyricLine(
                 time: line.time,
                 text: line.text,
                 translation: line.translation,
                 alignment: line.alignment
             )
+            editable.sourceIndex = index
+            return editable
         }
     }
 
@@ -163,70 +166,83 @@ public enum LyricTimelineEditorCodec {
         return String(format: "%02d:%02d:%02d,%03d", hours, mins, secs, millis)
     }
 
-    /// Serializes editable lines to standard `.lrc` text.
-    /// When `includeTranslationsInline` is true, each translated line emits a duplicate-timestamp second line.
+    // Parsed times already include the LRC offset. Restore it only when writing the original tag.
+    private static func exportOffset(_ source: LyricDocument?, lines: [EditableLyricLine]) -> Int {
+        let offset = source?.offsetMilliseconds ?? 0
+        if offset < 0, lines.contains(where: { $0.time + Double(offset) / 1000 < 0 }) { return 0 }
+        return offset
+    }
+
+    private static func stamp(_ time: TimeInterval) -> String {
+        let ms = Int((max(0, time) * 1000).rounded())
+        if ms % 10 == 0 { return formatLRCTimestamp(time) }
+        return String(format: "[%02d:%02d.%03d]", ms / 60_000, (ms / 1000) % 60, ms % 1000)
+    }
+
+    private static func timedText(_ line: EditableLyricLine, source: LyricDocument?, offset: Double) -> String {
+        guard let source, let index = line.sourceIndex, source.lines.indices.contains(index) else {
+            return sanitizeSingleLine(line.text)
+        }
+        let original = source.lines[index]
+        guard original.text == line.text, !original.segments.isEmpty else { return sanitizeSingleLine(line.text) }
+        let shift = line.time - original.time + offset
+        func tag(_ time: TimeInterval) -> String { "<" + stamp(time + shift).dropFirst().dropLast() + ">" }
+        var text = ""
+        for segment in original.segments {
+            text += tag(segment.startTime) + segment.text + tag(segment.endTime)
+        }
+        return text
+    }
+
+    /// A source document preserves non-display rows and word timing for unmodified text.
     public static func serializeLRC(
         _ lines: [EditableLyricLine],
         title: String? = nil,
         artist: String? = nil,
         album: String? = nil,
-        includeTranslationsInline: Bool = false
+        includeTranslationsInline: Bool = false,
+        preserving source: LyricDocument? = nil
     ) -> String {
-        var output: [String] = []
-        if let cleanTitle = sanitizeLRCTagValue(title) {
-            output.append("[ti:\(cleanTitle)]")
+        let offset = exportOffset(source, lines: lines)
+        let seconds = Double(offset) / 1000
+        var output = source.map(LRCParser.nonDisplayRows) ?? []
+        if offset != source?.offsetMilliseconds {
+            output.removeAll { $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("[offset:") }
         }
-        if let cleanArtist = sanitizeLRCTagValue(artist) {
-            output.append("[ar:\(cleanArtist)]")
-        }
-        if let cleanAlbum = sanitizeLRCTagValue(album) {
-            output.append("[al:\(cleanAlbum)]")
-        }
-
-        let sorted = sortedByTimestamp(lines)
-        for line in sorted {
-            let primary = sanitizeSingleLine(line.text)
-            let translation = line.translation.map(sanitizeSingleLine)
-            if primary.isEmpty && (translation?.isEmpty ?? true) {
-                continue
+        for (key, value) in [("ti", title), ("ar", artist), ("al", album), ("offset", offset == 0 ? nil : String(offset))] {
+            let tag = "[\(key):"
+            if let value = sanitizeLRCTagValue(value),
+               !output.contains(where: { $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix(tag) }) {
+                output.append("\(tag)\(value)]")
             }
-            let stamp = formatLRCTimestamp(line.time)
-            output.append("\(stamp)\(primary)")
+        }
+        for line in sortedByTimestamp(lines) {
+            let primary = timedText(line, source: source, offset: seconds)
+            let translation = line.translation.map(sanitizeSingleLine)
+            if primary.isEmpty && (translation?.isEmpty ?? true) { continue }
+            let timestamp = stamp(line.time + seconds)
+            output.append(timestamp + primary)
             if includeTranslationsInline, let translation, !translation.isEmpty {
-                output.append("\(stamp)\(translation)")
+                output.append(timestamp + translation)
             }
         }
         return output.joined(separator: "\n")
     }
 
-    /// Serializes into a `LyricPayload` (`rawLyric` + optional separate `translation` LRC) ready for `LyricOverrideStore.saveLyric(payload:for:)`.
     public static func serializePayload(
         _ lines: [EditableLyricLine],
         title: String? = nil,
         artist: String? = nil,
-        album: String? = nil
+        album: String? = nil,
+        preserving source: LyricDocument? = nil
     ) -> LyricPayload {
-        let sorted = sortedByTimestamp(lines)
-        let rawLRC = serializeLRC(
-            sorted,
-            title: title,
-            artist: artist,
-            album: album,
-            includeTranslationsInline: false
-        )
-
-        var translationLines: [String] = []
-        for line in sorted {
-            guard let translation = line.translation.map(sanitizeSingleLine), !translation.isEmpty else {
-                continue
-            }
-            translationLines.append("\(formatLRCTimestamp(line.time))\(translation)")
+        let rawLRC = serializeLRC(lines, title: title, artist: artist, album: album, preserving: source)
+        let offset = Double(exportOffset(source, lines: lines)) / 1000
+        let translations = sortedByTimestamp(lines).compactMap { line -> String? in
+            guard let translation = line.translation.map(sanitizeSingleLine), !translation.isEmpty else { return nil }
+            return stamp(line.time + offset) + translation
         }
-
-        return LyricPayload(
-            rawLyric: rawLRC,
-            translation: translationLines.isEmpty ? nil : translationLines.joined(separator: "\n")
-        )
+        return LyricPayload(rawLyric: rawLRC, translation: translations.isEmpty ? nil : translations.joined(separator: "\n"))
     }
 
     /// Serializes editable lines to standard `.srt` (SubRip) subtitle format.

@@ -259,6 +259,64 @@ struct BatchO_ControlsToolsTests {
 
     // MARK: - Feature #19: LyricTimelineEditorCodec
 
+    @Test("Offline LRC keeps hidden credits, original metadata, offset and word timing")
+    func lyricOriginalLRCExport() throws {
+        let raw = """
+        [ti:回声]
+        [ar:Studio]
+        [by:原制作者]
+        [offset:250]
+        [00:01.00]作词：云桥
+        [00:03.00]作曲：清川
+        [00:04.25]<00:04.25>测试<00:04.75>片段<00:05.25>
+        [00:08.50]第二行
+        """
+        let track = Track(id: "song", sourceId: "local", sourceKind: .local, title: "文件名", artist: "未知歌手")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LyricOverrideStore(directory: dir)
+        try store.saveLyric(raw, for: track)
+        let doc = try #require(store.loadLyric(for: track))
+        #expect(doc.lines.map(\.text) == ["测试片段", "第二行"])
+        let output = OfflineBundleExporter.serializeLRC(from: doc, track: track)
+        #expect(output.trimmingCharacters(in: .newlines) == raw)
+        #expect(LRCParser.parse(lyric: output).lines == doc.lines)
+    }
+
+    @Test("Timeline edits round-trip credits, source tags, word timing and translated offsets")
+    func lyricTimelinePreservesOriginalContent() throws {
+        let raw = """
+        [ti:原题]
+        [ar:Studio]
+        [by:字幕组]
+        [offset:250]
+        [00:01.00]作词：云桥
+        [00:03.00]作曲：清川
+        [00:04.25]<00:04.25>测试<00:04.75>片段<00:05.25>
+        [00:08.505]第二行
+        """
+        let source = LRCParser.parse(lyric: raw, translation: "[00:04.25]Test")
+        let initial = LyricTimelineEditorCodec.editableLines(from: source)
+        let first = try #require(initial.first)
+        let lines = LyricTimelineEditorCodec.adjustLineTimestamp(initial, id: first.id, deltaSeconds: 0.1)
+        let payload = LyricTimelineEditorCodec.serializePayload(lines, title: "文件名", artist: "未知歌手", preserving: source)
+        for row in ["[ti:原题]", "[ar:Studio]", "[by:字幕组]", "[offset:250]", "[00:01.00]作词：云桥", "[00:03.00]作曲：清川"] {
+            #expect(payload.rawLyric.components(separatedBy: row).count == 2)
+        }
+        #expect(!payload.rawLyric.contains("未知歌手"))
+        #expect(payload.rawLyric.contains("[00:04.35]"))
+        #expect(payload.translation == "[00:04.35]Test")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let track = Track(id: "1", sourceId: "local", sourceKind: .local, title: "文件名", artist: "未知歌手")
+        try LyricOverrideStore(directory: dir).saveLyric(payload: payload, for: track)
+        let doc = try #require(LyricOverrideStore(directory: dir).loadLyric(for: track))
+        #expect(doc.lines.map(\.text) == ["测试片段", "第二行"])
+        #expect(doc.lines.first?.translation == "Test")
+        #expect(doc.lines.first?.segments.map(\.startTime) == [4.1, 4.6])
+        #expect(doc.lines.last?.time == 8.255)
+    }
+
     @Test("LyricTimelineEditorCodec edits timestamps, batch-shifts selected lines, and exports LRC & SRT")
     func lyricTimelineEditingAndExport() throws {
         let rawLRC = """
