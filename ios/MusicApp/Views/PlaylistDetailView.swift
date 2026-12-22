@@ -19,6 +19,7 @@ struct PlaylistDetailView: View {
     @State private var noticeMessage: String?
     @State private var exportedM3UURL: URL?
     @State private var showHealthMigration = false
+    @State private var showOfflineBundleExport = false
     @State private var isSyncingOpenSubsonic = false
 
     private var playlist: UserPlaylistRecord? {
@@ -392,6 +393,11 @@ struct PlaylistDetailView: View {
                         } label: {
                             Label("导出 M3U8 歌单", systemImage: "square.and.arrow.up")
                         }
+                        Button {
+                            showOfflineBundleExport = true
+                        } label: {
+                            Label("导出离线 ZIP 音乐包", systemImage: "shippingbox")
+                        }
                     }
                     Button {
                         renameText = playlist?.name ?? ""
@@ -407,6 +413,11 @@ struct PlaylistDetailView: View {
         .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
         .sheet(isPresented: $showHealthMigration) {
             PlaylistHealthMigrationSheet(playlistId: playlistId)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showOfflineBundleExport) {
+            OfflineBundleExportSheet(playlistName: playlist?.name ?? "歌单", tracks: rawTracks)
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }

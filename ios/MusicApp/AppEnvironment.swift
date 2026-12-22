@@ -34,10 +34,12 @@ final class AppEnvironment {
     let playlistOfflineSyncStore: PlaylistOfflineSyncStore
     let customThemeStore: CustomThemeStore
     let customFontManager: CustomFontManager
+    let smartRuleStore: SmartRulePlaylistStore
     let networkMonitor: NetworkMonitor
     enum ActiveFullScreenCover: String, Identifiable {
         case nowPlaying
         case drivingMode
+        case bedsideClock
         var id: String { rawValue }
     }
 
@@ -48,6 +50,10 @@ final class AppEnvironment {
     let wifiTransferServer = WiFiTransferServer()
     let lyricsPiPController = LyricsPiPController()
     let deviceEQProfileStore = DeviceEQProfileStore()
+    let musicAlarmStore = MusicAlarmStore.shared
+    let sleepEnhancementController = SleepEnhancementController.shared
+    let playerGestureConfigStore = PlayerGestureConfigStore.shared
+    let lanWebRemoteServer = LANWebRemoteServer.shared
 
     var selectedTab: Int = 0
     var activeCover: ActiveFullScreenCover?
@@ -121,6 +127,7 @@ final class AppEnvironment {
         }
     }
     var currentAudioOutputName: String = ""
+    private var currentAudioOutputKey: String = ""
     var deviceEQAutoSwitchEnabled: Bool {
         didSet {
             deviceEQProfileStore.isAutoSwitchEnabled = deviceEQAutoSwitchEnabled
@@ -257,6 +264,7 @@ final class AppEnvironment {
         let customLyricsDir = supportDir.appendingPathComponent("CustomLyrics", isDirectory: true)
         let playlistCoversDir = supportDir.appendingPathComponent("PlaylistCovers", isDirectory: true)
         let customFontsDir = supportDir.appendingPathComponent("CustomFonts", isDirectory: true)
+        let smartRulesDir = supportDir.appendingPathComponent("SmartRulePlaylists", isDirectory: true)
         let streamCacheDir = cachesDir.appendingPathComponent("StreamCache", isDirectory: true)
         let lyricCacheDir = cachesDir.appendingPathComponent("LyricCache", isDirectory: true)
 
@@ -353,12 +361,13 @@ final class AppEnvironment {
         } else {
             self.cacheWhilePlayingEnabled = true
         }
-        let activeOutput = Self.resolveActiveAudioOutputName()
-        self.currentAudioOutputName = activeOutput
+        let activeRoute = AudioRouteDescriptor.currentActiveRoute()
+        self.currentAudioOutputName = activeRoute.displayTitle
+        self.currentAudioOutputKey = activeRoute.canonicalKey
         let autoSwitch = deviceEQProfileStore.isAutoSwitchEnabled
         self.deviceEQAutoSwitchEnabled = autoSwitch
-        if autoSwitch, let matchedDeviceEQ = deviceEQProfileStore.profile(forDevice: activeOutput) {
-            self.equalizerSettings = matchedDeviceEQ
+        if autoSwitch, let matchedProfile = deviceEQProfileStore.audioProfile(for: activeRoute) {
+            self.equalizerSettings = matchedProfile.resolvedEqualizerSettings()
         } else if let eqData = UserDefaults.standard.data(forKey: Self.equalizerSettingsKey),
                   let decodedEQ = try? JSONDecoder().decode(EqualizerSettings.self, from: eqData) {
             self.equalizerSettings = decodedEQ
@@ -433,6 +442,7 @@ final class AppEnvironment {
         self.playlistOfflineSyncStore = PlaylistOfflineSyncStore()
         self.customThemeStore = CustomThemeStore()
         self.customFontManager = fontManager
+        self.smartRuleStore = SmartRulePlaylistStore(directory: smartRulesDir)
         self.networkMonitor = netMonitor
         final class WeakEnvBox { weak var env: AppEnvironment? }
         let envBox = WeakEnvBox()
@@ -536,6 +546,7 @@ final class AppEnvironment {
             )
             self.refreshHomeQuickActions()
             self.lyricsPiPController.notifyPlaybackStateChanged()
+            ControlCenterActionBridge.syncState(from: self)
         }
         self.syncRoomService.onReceiveSyncState = { [weak self] incomingTrack, incomingPlaying, incomingPosition in
             guard let self else { return }
@@ -623,6 +634,8 @@ final class AppEnvironment {
         WidgetPlaybackBridge.handler = { [weak self] action in
             await self?.handleWidgetAction(action)
         }
+        ControlCenterActionBridge.startObservingDarwinSignals()
+        HapticBeatEngine.shared.attach(player: self.playerService)
         self.audioRouteObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
@@ -643,13 +656,14 @@ final class AppEnvironment {
     }
 
     private func handleAudioOutputRouteChanged() {
-        let nextDevice = Self.resolveActiveAudioOutputName()
-        guard nextDevice != currentAudioOutputName else { return }
-        currentAudioOutputName = nextDevice
+        let route = AudioRouteDescriptor.currentActiveRoute()
+        guard route.canonicalKey != currentAudioOutputKey || route.displayTitle != currentAudioOutputName else { return }
+        currentAudioOutputKey = route.canonicalKey
+        currentAudioOutputName = route.displayTitle
         guard deviceEQAutoSwitchEnabled, !isApplyingDeviceEQProfile else { return }
-        if let saved = deviceEQProfileStore.profile(forDevice: nextDevice) {
+        if let profile = deviceEQProfileStore.audioProfile(for: route) {
             isApplyingDeviceEQProfile = true
-            equalizerSettings = saved
+            equalizerSettings = profile.resolvedEqualizerSettings()
             isApplyingDeviceEQProfile = false
         }
     }
@@ -699,6 +713,7 @@ final class AppEnvironment {
     func migrateTrack(_ oldTrack: Track, to newTrack: Track) -> Int {
         let updated = libraryStore.replaceTrack(oldTrack, with: newTrack)
         curationStore.migrateTrack(from: oldTrack, to: newTrack)
+        smartRuleStore.migrateTrack(from: oldTrack, to: newTrack)
         lyricOverrideStore.migrateLyric(from: oldTrack, to: newTrack)
         longAudioBookmarkStore.migrateTrack(from: oldTrack, to: newTrack)
         playerService.replaceTrack(oldTrack, with: newTrack)
@@ -743,6 +758,7 @@ final class AppEnvironment {
     func toggleFavorite(_ track: Track) {
         libraryStore.toggleFavorite(track)
         let isNowFav = libraryStore.isFavorite(track)
+        ControlCenterActionBridge.syncState(from: self)
         if platformAccountStore.syncLikesBackToOfficialAccount {
             if track.platformCode == .wy, platformAccountStore.session(for: .wy) != nil {
                 Task {
@@ -833,6 +849,11 @@ final class AppEnvironment {
             await handleIncomingFileURL(url)
             return
         }
+        if NFCVinylLinkCodec.isNFCVinylURL(url), let payload = try? NFCVinylLinkCodec.decode(url) {
+            await bootstrapIfNeeded()
+            handleNFCVinylPayload(payload)
+            return
+        }
         guard let action = WidgetDeepLink.parse(url) else { return }
         if action == .shareImport {
             let directURL = WidgetDeepLink.extractSharedURL(from: url)
@@ -840,6 +861,37 @@ final class AppEnvironment {
             return
         }
         await handleWidgetAction(action)
+    }
+
+    private func handleNFCVinylPayload(_ payload: NFCVinylPayload) {
+        switch payload.kind {
+        case .playlist:
+            if let playlist = libraryStore.playlists.first(where: { $0.playlistId == payload.id }) {
+                let tracks = playlist.decodedTracks()
+                if !tracks.isEmpty {
+                    playerService.play(tracks: tracks, startIndex: 0)
+                    shareImportBanner = "黑胶触发播放歌单：「\(playlist.name)」"
+                    return
+                }
+            }
+            shareImportBanner = "未在本地曲库找到对应黑胶歌单"
+        case .track:
+            let candidates = playerService.queue
+                + libraryStore.favorites
+                + localLibraryManager.allTracks
+                + allCuratableTracks
+            if let matched = candidates.first(where: { track in
+                if let src = payload.sourceId, !src.isEmpty {
+                    return track.id == payload.id && track.sourceId == src
+                }
+                return track.id == payload.id
+            }) ?? candidates.first(where: { $0.id == payload.id }) {
+                playerService.play(tracks: [matched], startIndex: 0)
+                shareImportBanner = "黑胶触发播放：「\(matched.title)」"
+            } else {
+                shareImportBanner = "曲库中暂未找到黑胶曲目「\(payload.title ?? payload.id)」"
+            }
+        }
     }
 
     func handleWidgetAction(_ action: WidgetDeepLink.Action) async {
@@ -901,11 +953,16 @@ final class AppEnvironment {
     }
 
     func handleDeviceShake() {
-        guard shakeToSkipEnabled, playerService.status == .playing else { return }
-        let now = Date()
-        guard now.timeIntervalSince(lastShakeSkipAt) >= 1.5 else { return }
-        lastShakeSkipAt = now
-        playerService.next()
+        let sleepOutcome = sleepEnhancementController.handleShake(player: playerService)
+        if case .ignored = sleepOutcome {
+            guard shakeToSkipEnabled, playerService.status == .playing else { return }
+            let now = Date()
+            guard now.timeIntervalSince(lastShakeSkipAt) >= 1.5 else { return }
+            lastShakeSkipAt = now
+            playerService.next()
+        } else {
+            ControlCenterActionBridge.syncState(from: self)
+        }
     }
 
     func setNowPlayingVisible(_ visible: Bool) {
@@ -927,16 +984,22 @@ final class AppEnvironment {
         screenAwakePolicy.isSceneActive = isForegroundActive
         applyIdleTimerPolicy()
         playerService.spectrumVisualizerEnabled = spectrumVisualizerEnabled && isForegroundActive
+        HapticBeatEngine.shared.handleScenePhaseChanged(isActive: isForegroundActive)
         if isForegroundActive {
             applyDownloadNetworkPolicy()
             pomodoroManager.tick()
             Task { @MainActor [weak self] in
-                await self?.enqueueAndDrainSharedImportInbox(directURL: nil)
+                guard let self else { return }
+                await ControlCenterActionBridge.consumePendingActionIfNeeded(env: self)
+                await self.enqueueAndDrainSharedImportInbox(directURL: nil)
             }
         } else if isBackground {
             downloadManager.pauseAll()
             if wifiTransferServer.isRunning {
                 wifiTransferServer.stop()
+            }
+            if lanWebRemoteServer.isRunning {
+                lanWebRemoteServer.stop()
             }
         }
     }
@@ -994,6 +1057,10 @@ final class AppEnvironment {
 
     func openDrivingMode() {
         presentCover(.drivingMode)
+    }
+
+    func openBedsideClock() {
+        presentCover(.bedsideClock)
     }
 
     func openSearchTab() {

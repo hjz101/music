@@ -32,6 +32,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>musicapp</string>
+				<string>xinran</string>
 			</array>
 		</dict>
 	</array>
@@ -110,6 +111,8 @@
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于听歌识曲，通过麦克风采集环境中的音乐片段并识别歌曲。</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>用于读取和写入 NFC 实体黑胶贴纸，一碰即播对应歌曲或歌单。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

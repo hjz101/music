@@ -29,6 +29,7 @@ struct LyricsView: View {
     @State private var searchQuery = ""
     @State private var showShareCard = false
     @State private var showStyleSheet = false
+    @State private var showLyricTimelineEditor = false
     @State private var showToolsExpanded = false
     @State private var activeLineID: Int?
     @State private var pronunciationCache: [Int: String] = [:]
@@ -343,6 +344,20 @@ struct LyricsView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        if track != nil {
+                            Button {
+                                showLyricTimelineEditor = true
+                            } label: {
+                                Label("制作歌词", systemImage: "timeline.selection")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(AppTheme.surfacePill, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                     .padding(.top, 4)
                     Text("轻点屏幕返回封面")
@@ -366,6 +381,14 @@ struct LyricsView: View {
                 }
             )
         )
+        .sheet(isPresented: $showLyricTimelineEditor) {
+            if let track {
+                LyricTimelineEditorSheet(track: track, document: document)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+                    .tint(AppTheme.accentInk)
+            }
+        }
     }
 
     private func lyricRow(
@@ -628,6 +651,16 @@ struct LyricsView: View {
                             .padding(.vertical, 6)
                             .background(AppTheme.surfaceRow, in: Capsule())
                             .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.6))
+                        }
+
+                        if track != nil {
+                            lyricToolChip(
+                                title: "时间轴编辑",
+                                systemImage: "timeline.selection",
+                                isActive: false
+                            ) {
+                                showLyricTimelineEditor = true
+                            }
                         }
 
                         if hasCustomLyric, let onRemoveCustomLRC {

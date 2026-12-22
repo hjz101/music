@@ -26,6 +26,14 @@ struct SourcesView: View {
     @State private var showSyncRoomSheet = false
     @State private var showLayoutCustomizationSheet = false
     @State private var showCustomThemeSheet = false
+    @State private var showDeviceAudioProfileSheet = false
+    @State private var showEncryptedBackupSyncSheet = false
+    @State private var showBedsideClockCover = false
+    @State private var showAmbientMixerSheet = false
+    @State private var showNFCVinylSheet = false
+    @State private var showMusicAlarmSheet = false
+    @State private var showPlayerGestureSettingsSheet = false
+    @State private var showLANWebRemoteSheet = false
     @State private var isPlaybackDrawerExpanded = false
     @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
@@ -143,6 +151,10 @@ struct SourcesView: View {
 
                         ecosystemExtensionsCard
 
+                        immersiveHardwareToolsCard
+
+                        smartControlsAndBackupCard
+
                         playbackQuickTogglesCard
 
                         sourcesSummaryStrip
@@ -243,7 +255,7 @@ struct SourcesView: View {
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
             .sheet(isPresented: $showSleepTimerSheet) {
-                SleepTimerSheet()
+                SleepEnhancementSheet()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -291,6 +303,47 @@ struct SourcesView: View {
             }
             .sheet(isPresented: $showCustomThemeSheet) {
                 CustomThemeEditorSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showDeviceAudioProfileSheet) {
+                DeviceAudioProfileSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showEncryptedBackupSyncSheet) {
+                EncryptedBackupSyncSheet(smartRuleStore: env.smartRuleStore)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .fullScreenCover(isPresented: $showBedsideClockCover) {
+                BedsideVinylClockView()
+                    .environment(env)
+                    .preferredColorScheme(.dark)
+                    .tint(AppTheme.accentInk)
+            }
+            .sheet(isPresented: $showAmbientMixerSheet) {
+                AmbientMixerSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showNFCVinylSheet) {
+                NFCVinylSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showMusicAlarmSheet) {
+                MusicAlarmSheet(store: env.musicAlarmStore)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showPlayerGestureSettingsSheet) {
+                PlayerGestureSettingsSheet(store: env.playerGestureConfigStore)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showLANWebRemoteSheet) {
+                LANWebRemoteSheet(server: env.lanWebRemoteServer)
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -1119,6 +1172,146 @@ struct SourcesView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 22)
+    }
+
+    private func settingsFeatureRow(
+        icon: String,
+        tint: Color,
+        title: String,
+        subtitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.bold())
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var immersiveHardwareToolsCard: some View {
+        VStack(spacing: 14) {
+            settingsFeatureRow(
+                icon: "headphones.circle",
+                tint: AppTheme.accentPrimary,
+                title: "分设备音频配置",
+                subtitle: "按耳机 / 车载路由自动切换 AutoEQ、增益与静音裁切"
+            ) {
+                showDeviceAudioProfileSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "clock.badge.checkmark",
+                tint: AppTheme.accentLavender,
+                title: "床头黑胶时钟（StandBy）",
+                subtitle: "横屏大时钟、旋转黑胶唱片、OLED 防烧屏漂移与护眼红光"
+            ) {
+                showBedsideClockCover = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "waveform.circle",
+                tint: AppTheme.accentMint,
+                title: "环境混音与节拍触觉",
+                subtitle: "5 层实时程序化雨声/壁炉/海浪白噪音 + CoreHaptics 节拍反馈"
+            ) {
+                showAmbientMixerSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "wave.3.right.circle",
+                tint: AppTheme.accentSecondary,
+                title: "NFC 黑胶贴纸与二维码卡",
+                subtitle: "读写 NTAG215 实体黑胶贴纸，生成可打印黑胶二维码卡"
+            ) {
+                showNFCVinylSheet = true
+            }
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 22)
+    }
+
+    private var smartControlsAndBackupCard: some View {
+        VStack(spacing: 14) {
+            settingsFeatureRow(
+                icon: "lock.icloud",
+                tint: AppTheme.accentPrimary,
+                title: "全量加密备份与云同步",
+                subtitle: "AES-256-GCM 端到端加密，支持文件、iCloud 与 WebDAV 同步"
+            ) {
+                showEncryptedBackupSyncSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "alarm",
+                tint: AppTheme.accentRose,
+                title: "音乐闹钟与起床渐变",
+                subtitle: "定时唤醒、渐强音量曲线与床头待机模式"
+            ) {
+                showMusicAlarmSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "moon.stars",
+                tint: AppTheme.accentLavender,
+                title: "睡眠曲目倒计时与摇一摇续期",
+                subtitle: "播完 N 首停止 + 渐弱预警期闭眼摇一摇续期"
+            ) {
+                showSleepTimerSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "hand.tap",
+                tint: AppTheme.accentSecondary,
+                title: "播放页手势自定义",
+                subtitle: "左右双击快退/快进、封面双击动作与边缘亮度/音量滑动"
+            ) {
+                showPlayerGestureSettingsSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "tv.and.mediabox",
+                tint: AppTheme.accentMint,
+                title: "局域网网页遥控与大屏歌词",
+                subtitle: env.lanWebRemoteServer.isRunning ? "服务运行中 · 浏览器随时遥控与查看大屏歌词" : "同 Wi-Fi 下电脑/平板/电视浏览器遥控播放与同步大屏歌词"
+            ) {
+                showLANWebRemoteSheet = true
+            }
         }
         .padding(14)
         .glassCard(cornerRadius: 22)

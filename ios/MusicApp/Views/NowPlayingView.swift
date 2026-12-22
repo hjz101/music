@@ -37,6 +37,12 @@ struct NowPlayingView: View {
     @State private var showKaraokeSheet = false
     @State private var showRecognitionSheet = false
     @State private var showLyricSourcePicker = false
+    @State private var showPitchAndABSheet = false
+    @State private var showTrackCreditsSheet = false
+    @State private var showAmbientMixerSheet = false
+    @State private var showNFCVinylSheet = false
+    @State private var showPlayerGestureSettingsSheet = false
+    @State private var showLANWebRemoteSheet = false
     @State private var selectedEntityQuery: MusicEntityQuery?
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
@@ -210,7 +216,7 @@ struct NowPlayingView: View {
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
         .sheet(isPresented: $showSleepTimer) {
-            SleepTimerSheet()
+            SleepEnhancementSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
@@ -289,6 +295,50 @@ struct NowPlayingView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+        }
+        .sheet(isPresented: $showPitchAndABSheet) {
+            PitchAndABControlSheet(
+                engine: player.abChorusEngine,
+                onApplyABLoop: { start, end, maxLoops in
+                    player.setABLoopRange(start: start, end: end, maxLoops: maxLoops)
+                },
+                onClearABLoop: {
+                    player.clearABLoop()
+                }
+            )
+            .environment(env)
+            .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showTrackCreditsSheet) {
+            if let track {
+                TrackCreditsAndTimelineSheet(
+                    track: track,
+                    rawLyric: nil,
+                    catalogTracks: env.allCuratableTracks
+                )
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+        }
+        .sheet(isPresented: $showAmbientMixerSheet) {
+            AmbientMixerSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showNFCVinylSheet) {
+            NFCVinylSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showPlayerGestureSettingsSheet) {
+            PlayerGestureSettingsSheet(store: env.playerGestureConfigStore)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showLANWebRemoteSheet) {
+            LANWebRemoteSheet(server: env.lanWebRemoteServer)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
         }
         .sheet(item: $selectedEntityQuery) { entityQuery in
             NavigationStack {
@@ -376,6 +426,24 @@ struct NowPlayingView: View {
             .tag(NowPlayingPage.recommend)
 
             songCenterStage(player: player, track: track, isCompact: isCompact)
+                .overlay {
+                    PlayerGestureOverlay(
+                        store: env.playerGestureConfigStore,
+                        isEnabled: activePage == .song,
+                        handleCenterCoverDoubleTap: false,
+                        onToggleFavorite: {
+                            if let track { env.toggleFavorite(track) }
+                        },
+                        onTogglePlayPause: {
+                            player.togglePlayPause()
+                        },
+                        onOpenLyricCard: {
+                            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                activePage = .lyrics
+                            }
+                        }
+                    )
+                }
                 .tag(NowPlayingPage.song)
 
             LyricsView(
@@ -486,6 +554,22 @@ struct NowPlayingView: View {
                     SpatialTapGesture(count: 2)
                         .onEnded { value in
                             guard let track else { return }
+                            switch env.playerGestureConfigStore.config.coverDoubleTapAction {
+                            case .none:
+                                return
+                            case .playPause:
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                player.togglePlayPause()
+                                return
+                            case .lyricCard:
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                    activePage = .lyrics
+                                }
+                                return
+                            case .favorite:
+                                break
+                            }
                             let willFavorite = !env.libraryStore.isFavorite(track)
                             env.toggleFavorite(track)
                             isHeartBurstFavorited = willFavorite
@@ -1132,11 +1216,12 @@ struct NowPlayingView: View {
                     let layout = env.uiLayoutStore
                     LazyVGrid(columns: columns, spacing: 12) {
                         if layout.isPlayerToolVisible(.sleepTimer) {
+                            let isSleepActive = player.sleepTimerMode.isActive || env.sleepEnhancementController.isTrackCountdownActive
                             moreToolTile(
-                                icon: player.sleepTimerMode.isActive ? "moon.zzz.fill" : "moon.zzz",
-                                title: "定时关闭",
+                                icon: isSleepActive ? "moon.zzz.fill" : "moon.zzz",
+                                title: "助眠定时",
                                 subtitle: sleepTimerBadge(player: player) ?? "未开启",
-                                isActive: player.sleepTimerMode.isActive
+                                isActive: isSleepActive
                             ) {
                                 showMoreTools = false
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -1320,6 +1405,94 @@ struct NowPlayingView: View {
                                 }
                             }
                         }
+
+                        moreToolTile(
+                            icon: "tuningfork",
+                            title: "变调与副歌",
+                            subtitle: env.equalizerSettings.pitchShift.isActive
+                                ? env.equalizerSettings.pitchShift.formattedLabel
+                                : "A-B / 副歌",
+                            isActive: env.equalizerSettings.pitchShift.isActive || player.abChorusEngine.abState.isActive
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showPitchAndABSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "music.quarternote.3",
+                            title: "制作与时间轴",
+                            subtitle: track != nil ? "词曲/演职表" : "无曲目",
+                            isActive: false
+                        ) {
+                            guard track != nil else { return }
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showTrackCreditsSheet = true
+                            }
+                        }
+                        .opacity(track == nil ? 0.45 : 1.0)
+
+                        moreToolTile(
+                            icon: "clock.badge.checkmark",
+                            title: "床头黑胶钟",
+                            subtitle: "横屏防烧屏",
+                            isActive: false
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                env.openBedsideClock()
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "waveform.circle",
+                            title: "环境与触觉",
+                            subtitle: AmbientSoundscapeEngine.shared.isEnabled ? "混音运行中" : "白噪/节拍",
+                            isActive: AmbientSoundscapeEngine.shared.isEnabled || HapticBeatEngine.shared.isEnabled
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showAmbientMixerSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "wave.3.right.circle",
+                            title: "NFC 黑胶",
+                            subtitle: "贴纸/二维码",
+                            isActive: false
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showNFCVinylSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "hand.tap",
+                            title: "手势设置",
+                            subtitle: "双击/边缘滑",
+                            isActive: false
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showPlayerGestureSettingsSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "tv.and.mediabox",
+                            title: "网页遥控",
+                            subtitle: env.lanWebRemoteServer.isRunning ? "服务运行中" : "大屏歌词",
+                            isActive: env.lanWebRemoteServer.isRunning
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showLANWebRemoteSheet = true
+                            }
+                        }
                     }
 
                     if player.abLoop != nil {
@@ -1414,6 +1587,9 @@ struct NowPlayingView: View {
     }
 
     private func sleepTimerBadge(player: AudioPlayerService) -> String? {
+        if env.sleepEnhancementController.isTrackCountdownActive {
+            return "剩\(env.sleepEnhancementController.remainingTracksCount)首"
+        }
         switch player.sleepTimerMode {
         case .off:
             return nil

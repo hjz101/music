@@ -9,6 +9,9 @@ struct LibraryView: View {
     @State private var showImportPlaylist = false
     @State private var showAddRemoteSource = false
     @State private var showPlaylistSetOps = false
+    @State private var showDeduplicateSheet = false
+    @State private var showSmartRulePlaylistsSheet = false
+    @State private var showOfflineBundleExportSheet = false
     @State private var showSettingsSheet = false
     @State private var newPlaylistName = ""
     @State private var importNotice: String?
@@ -317,6 +320,22 @@ struct LibraryView: View {
                         } label: {
                             Label("添加 WebDAV / OpenSubsonic", systemImage: "server.rack")
                         }
+                        Divider()
+                        Button {
+                            showSmartRulePlaylistsSheet = true
+                        } label: {
+                            Label("标签与规则智能歌单", systemImage: "tag.circle")
+                        }
+                        Button {
+                            showDeduplicateSheet = true
+                        } label: {
+                            Label("智能重复歌曲清理", systemImage: "sparkles.rectangle.stack")
+                        }
+                        Button {
+                            showOfflineBundleExportSheet = true
+                        } label: {
+                            Label("导出离线 ZIP 音乐包", systemImage: "shippingbox")
+                        }
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 15.5, weight: .semibold))
@@ -368,6 +387,21 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showPlaylistSetOps) {
                 PlaylistSetOpsSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showSmartRulePlaylistsSheet) {
+                SmartRulePlaylistsSheet(store: env.smartRuleStore)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showDeduplicateSheet) {
+                LibraryDeduplicateSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showOfflineBundleExportSheet) {
+                OfflineBundleExportSheet()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }

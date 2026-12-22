@@ -1,3 +1,4 @@
+import MusicCore
 import UIKit
 
 extension Notification.Name {
@@ -16,9 +17,11 @@ private extension UIView {
 extension UIWindow {
     open override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
         super.motionEnded(motion, with: event)
+        let shakeAllowed = UserDefaults.standard.bool(forKey: AppEnvironment.shakeToSkipKey)
+            || SleepEnhancementController.shared.shakeToExtendEnabled
         guard motion == .motionShake,
               isKeyWindow,
-              UserDefaults.standard.bool(forKey: AppEnvironment.shakeToSkipKey),
+              shakeAllowed,
               !hasActiveTextInputFirstResponder else {
             return
         }

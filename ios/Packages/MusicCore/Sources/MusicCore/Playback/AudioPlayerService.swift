@@ -119,7 +119,13 @@ public final class AudioPlayerService {
             if !equalizerSettings.isEnabled || !equalizerSettings.silenceSkipEnabled {
                 silenceDetectedSince = nil
             }
+            if !equalizerSettings.silenceSkipEnabled {
+                activeSilenceTrimTask?.cancel()
+                activeSilenceTrimTask = nil
+                activeSilenceTrimResult = nil
+            }
             backend.applyEqualizer(equalizerSettings)
+            backend.setPitchShift(equalizerSettings.pitchShift)
         }
     }
     public var spectrumVisualizerEnabled: Bool = true {
@@ -214,6 +220,7 @@ public final class AudioPlayerService {
         }
     }
     public private(set) var abLoop: ABLoopRange?
+    public let abChorusEngine = ABRepeatAndChorusEngine()
 
     public var onNowPlayingPresentationChanged: (@MainActor () -> Void)?
     public var isTrackFavoriteProvider: (@MainActor (Track) -> Bool)?
@@ -440,6 +447,9 @@ public final class AudioPlayerService {
     private var activeLoadTask: Task<Void, Never>?
     private var activeLyricTask: Task<Void, Never>?
     private var activeReplayGainTask: Task<Void, Never>?
+    private var activeSilenceTrimTask: Task<Void, Never>?
+    private var activeSilenceTrimResult: SilenceTrimResult?
+    private var didTriggerSilenceTrailingAdvance: Bool = false
     private var activeQualityProbeTask: Task<Void, Never>?
     private var silenceDetectedSince: Date?
     private var lastSilenceCheckTime: TimeInterval?
@@ -452,6 +462,7 @@ public final class AudioPlayerService {
     private var isFadingOut: Bool = false
     private var crossfadeVolumeFactor: Float = 1.0
     private var sleepTimerVolumeFactor: Float = 1.0
+    private var trackCountdownVolumeFactor: Float = 1.0
     private var lastLoadedTrackKey: String?
     private var lastResolvedAt: Date?
     private var pausedAt: Date?
@@ -683,6 +694,9 @@ public final class AudioPlayerService {
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
         activeReplayGainTask?.cancel()
+        activeSilenceTrimTask?.cancel()
+        activeSilenceTrimResult = nil
+        didTriggerSilenceTrailingAdvance = false
         activeQualityProbeTask?.cancel()
         qualityVerified = false
         qualityDetail = nil
@@ -695,6 +709,7 @@ public final class AudioPlayerService {
         queueEntryIds = []
         abLoop = nil
         abLoopAwaitingReset = false
+        abChorusEngine.resetForNewTrack()
         pausedByHeadphoneDisconnect = false
         currentIndex = nil
         currentTime = 0
@@ -979,6 +994,19 @@ public final class AudioPlayerService {
     public func clearABLoop() {
         abLoop = nil
         abLoopAwaitingReset = false
+        abChorusEngine.clearAB()
+    }
+
+    @discardableResult
+    public func setABLoopRange(start: TimeInterval, end: TimeInterval, maxLoops: Int? = nil) -> Bool {
+        guard currentTrack != nil else { return false }
+        let ok = abChorusEngine.setABRange(start: start, end: end, maxLoops: maxLoops)
+        if ok {
+            abLoop = abChorusEngine.abState.asABLoopRange
+            abLoopAwaitingReset = false
+            invalidatePreload()
+        }
+        return ok
     }
 
     public func restore(snapshot: PlaybackSnapshot) {
@@ -1038,6 +1066,9 @@ public final class AudioPlayerService {
         activeLoadTask?.cancel()
         activeLyricTask?.cancel()
         activeReplayGainTask?.cancel()
+        activeSilenceTrimTask?.cancel()
+        activeSilenceTrimResult = nil
+        didTriggerSilenceTrailingAdvance = false
         activeQualityProbeTask?.cancel()
         qualityVerified = false
         qualityDetail = nil
@@ -1086,6 +1117,7 @@ public final class AudioPlayerService {
         activeResolverId = nil
         abLoop = nil
         abLoopAwaitingReset = false
+        abChorusEngine.resetForNewTrack()
         pausedByHeadphoneDisconnect = false
         lastPresentationNotifyTime = effectiveStartPosition
         lyrics = nil
@@ -1213,14 +1245,41 @@ public final class AudioPlayerService {
 
         let localFileURL = cachedOrOffline?.isLocalFile == true ? cachedOrOffline?.url : nil
         loadLyrics(for: track, origin: origin, localFileURL: localFileURL, generation: generation)
-        if let localFileURL, equalizerSettings.isEnabled && equalizerSettings.replayGainEnabled {
+        if let localFileURL, equalizerSettings.isEnabled && equalizerSettings.replayGainEnabled && equalizerSettings.replayGainMode != .off {
+            let rgMode = equalizerSettings.replayGainMode
+            let targetLUFS = equalizerSettings.targetLUFS
+            let rgCacheKey = track.id
             activeReplayGainTask = Task { [weak self] in
-                let rg = await ReplayGainReader.read(from: localFileURL)
+                let rg = await ReplayGainReader.resolveGainInfo(
+                    for: localFileURL,
+                    cacheKey: rgCacheKey,
+                    targetLUFS: targetLUFS
+                )
                 guard !Task.isCancelled else { return }
-                let gainDB = rg?.effectiveSafeGainDB ?? 0
+                let gainDB = rg?.effectiveSafeGainDB(mode: rgMode, targetLUFS: targetLUFS) ?? 0
                 await MainActor.run { [weak self] in
                     guard let self, self.trackLoadGeneration == trackGen else { return }
                     self.backend.setTrackReplayGainDB(gainDB)
+                }
+            }
+        }
+        if let localFileURL, equalizerSettings.silenceSkipEnabled {
+            let trimCacheKey = track.id
+            let shouldSeekLeadIn = (effectiveStartPosition <= 0)
+            activeSilenceTrimTask = Task { [weak self] in
+                guard let result = try? await SilenceTrimAnalyzer.shared.analyzeAndCache(
+                    fileURL: localFileURL,
+                    cacheKey: trimCacheKey
+                ), !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self, self.trackLoadGeneration == trackGen else { return }
+                    self.activeSilenceTrimResult = result
+                    if shouldSeekLeadIn,
+                       result.hasSignificantLeadingTrim(),
+                       self.status == .playing,
+                       self.currentTime < result.leadInSeconds {
+                        self.performSeek(to: result.leadInSeconds, isLoopJump: false)
+                    }
                 }
             }
         }
@@ -1378,6 +1437,9 @@ public final class AudioPlayerService {
     private func upcomingAutomaticTrackIndex() -> Int? {
         guard !queue.isEmpty, let cur = currentIndex, queue.indices.contains(cur) else { return nil }
         guard sleepTimerMode != .endOfTrack else { return nil }
+        if SleepEnhancementController.shared.isTrackCountdownActive && SleepEnhancementController.shared.remainingTracksCount <= 1 {
+            return nil
+        }
         switch playMode {
         case .loopOne:
             return nil
@@ -1616,14 +1678,58 @@ public final class AudioPlayerService {
             self.lastObservedTime = seconds
             self.currentTime = seconds
             self.lastTimeAnchorDate = Date()
-            if self.status == .playing,
-               let loop = self.abLoop,
-               let end = loop.end,
-               seconds >= end {
-                self.performSeek(to: loop.start, isLoopJump: true)
+            if self.status == .playing {
+                if self.abChorusEngine.abState.isLooping {
+                    switch self.abChorusEngine.onPlaybackTick(seconds) {
+                    case .seekTo(let target):
+                        self.performSeek(to: target, isLoopJump: true)
+                        return
+                    case .completedAllLoops:
+                        self.abLoop = nil
+                        self.abLoopAwaitingReset = false
+                    case .none:
+                        break
+                    }
+                } else if let loop = self.abLoop,
+                          let end = loop.end,
+                          seconds >= end {
+                    self.performSeek(to: loop.start, isLoopJump: true)
+                    return
+                }
+            }
+            let isABLooping = self.abLoop?.isComplete == true || self.abChorusEngine.abState.isLooping
+            if !isABLooping && self.status == .playing {
+                let countdownFade = SleepEnhancementController.shared.trackCountdownFadeVolumeFactor(
+                    currentTrackTime: seconds,
+                    currentTrackDuration: self.duration,
+                    fadeOutSeconds: self.sleepTimerFadeOutSeconds
+                )
+                if abs(countdownFade - self.trackCountdownVolumeFactor) > 0.005 {
+                    self.trackCountdownVolumeFactor = countdownFade
+                    self.applyCombinedVolume()
+                }
+            } else if self.trackCountdownVolumeFactor < 1.0 {
+                self.trackCountdownVolumeFactor = 1.0
+                self.applyCombinedVolume()
+            }
+            if !isABLooping,
+               self.status == .playing,
+               self.equalizerSettings.silenceSkipEnabled,
+               !self.didTriggerSilenceTrailingAdvance,
+               let trim = self.activeSilenceTrimResult,
+               trim.hasSignificantTrailingTrim(),
+               seconds >= trim.trimEndSeconds {
+                self.didTriggerSilenceTrailingAdvance = true
+                if SleepEnhancementController.shared.handleTrackDidFinish() == .stopNow {
+                    self.pause()
+                    return
+                }
+                if let finished = self.currentTrack {
+                    self.longAudioBookmarkStore?.markCompleted(for: finished)
+                }
+                self.advance(manual: false)
                 return
             }
-            let isABLooping = self.abLoop?.isComplete == true
             if !isABLooping && self.status == .playing && self.crossfadeDuration > 0 && self.duration > self.crossfadeDuration * 2 {
                 let remaining = self.duration - seconds
                 if remaining >= 0 && remaining <= self.crossfadeDuration {
@@ -1691,9 +1797,15 @@ public final class AudioPlayerService {
         }
         backend.onDidPlayToEnd = { [weak self] in
             guard let self, self.status == .playing else { return }
-            if let loop = self.abLoop, loop.isComplete, self.sleepTimerMode != .endOfTrack {
-                self.performSeek(to: loop.start, isLoopJump: true)
+            if (self.abLoop?.isComplete == true || self.abChorusEngine.abState.isLooping),
+               self.sleepTimerMode != .endOfTrack {
+                let target = self.abChorusEngine.abState.startTime ?? self.abLoop?.start ?? 0
+                self.performSeek(to: target, isLoopJump: true)
                 self.backend.play()
+                return
+            }
+            if SleepEnhancementController.shared.handleTrackDidFinish() == .stopNow {
+                self.pause()
                 return
             }
             if let finished = self.currentTrack {
@@ -1860,12 +1972,13 @@ public final class AudioPlayerService {
         crossfadeVolumeFactor = 1.0
         if restoreSleepFade {
             sleepTimerVolumeFactor = 1.0
+            trackCountdownVolumeFactor = 1.0
         }
         applyCombinedVolume()
     }
 
     private func applyCombinedVolume() {
-        let effective = max(0.0, min(1.0, min(crossfadeVolumeFactor, sleepTimerVolumeFactor)))
+        let effective = max(0.0, min(1.0, min(crossfadeVolumeFactor, min(sleepTimerVolumeFactor, trackCountdownVolumeFactor))))
         backend.setVolume(effective)
     }
 
