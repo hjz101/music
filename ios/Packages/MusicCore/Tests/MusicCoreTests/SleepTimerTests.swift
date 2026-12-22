@@ -39,6 +39,40 @@ struct SleepTimerTests {
         return (service, backend)
     }
 
+    @Test("Control Center requests do not restart an active timer and cancel a song countdown")
+    @MainActor
+    func sleepControlSetsDesiredValue() {
+        let (player, _) = makeService()
+        let domain = UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let controller = SleepEnhancementController(defaults: defaults)
+        func set(_ enabled: Bool) {
+            controller.setSleepControl(enabled, player: player)
+        }
+        controller.startTrackCountdown(tracks: 4)
+        set(true)
+        #expect(controller.remainingTracksCount == 4)
+        #expect(controller.controlLabel(for: player) == "剩余 4 首")
+        #expect(player.sleepTimerMode == .off)
+        set(false)
+        #expect(!controller.isTrackCountdownActive)
+        #expect(player.sleepTimerMode == .off)
+        set(false)
+        #expect(player.sleepTimerMode == .off)
+        player.setSleepTimer(.countdown(90))
+        set(true)
+        #expect(player.sleepTimerMode == .countdown(90))
+        #expect(controller.controlLabel(for: player) == "定时 2 分")
+        player.setSleepTimer(.endOfTrack)
+        #expect(controller.controlLabel(for: player) == "本曲结束")
+        set(false)
+        #expect(controller.controlLabel(for: player) == nil)
+        set(true)
+        #expect(player.sleepTimerMode == .countdown(1800))
+        player.cancelSleepTimer()
+    }
+
     private func sampleTracks() -> [Track] {
         [
             Track(id: "t1", sourceId: "local", sourceKind: .local, title: "Song 1", artist: "Artist"),

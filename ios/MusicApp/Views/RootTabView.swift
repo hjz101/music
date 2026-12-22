@@ -4,7 +4,6 @@ import SwiftUI
 struct RootTabView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var showSongRecognitionSheet = false
 
     var body: some View {
         @Bindable var bindableEnv = env
@@ -106,14 +105,14 @@ struct RootTabView: View {
                     .tint(AppTheme.accentInk)
             }
         }
-        .sheet(isPresented: $showSongRecognitionSheet) {
+        .sheet(isPresented: $bindableEnv.showSongRecognitionSheet) {
             SongRecognitionSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
                 .tint(AppTheme.accentInk)
         }
-        .onReceive(NotificationCenter.default.publisher(for: ControlCenterActionBridge.songRecognitionRequestedNotification)) { _ in
-            showSongRecognitionSheet = true
+        .onChange(of: env.sleepEnhancementController.controlLabel(for: env.playerService)) { _, _ in
+            ControlCenterActionBridge.syncState(from: env)
         }
         .onReceive(NotificationCenter.default.publisher(for: .musicDeviceDidShake)) { _ in
             env.handleDeviceShake()

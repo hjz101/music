@@ -1,5 +1,4 @@
 import AppIntents
-import CoreFoundation
 import Foundation
 import MusicCore
 import MusicWidgetShared
@@ -288,99 +287,38 @@ struct OpenDrivingModeShortcutIntent: AppIntent {
 
 @MainActor
 enum ControlCenterActionBridge {
-    static let favoriteActiveKey = "com.hjz101.music.control.isFavorite"
-    static let favoriteTrackIdKey = "com.hjz101.music.control.favoriteTrackId"
-    static let sleepTimerActiveKey = "com.hjz101.music.control.sleepTimerActive"
-    static let sleepTimerMinutesKey = "com.hjz101.music.control.sleepTimerMinutes"
-    static let pendingActionKey = "com.hjz101.music.control.pendingAction"
-    static let pendingActionTimestampKey = "com.hjz101.music.control.pendingActionTimestamp"
-    static let darwinNotificationName = "com.hjz101.music.controlCenterAction"
-
-    static let songRecognitionRequestedNotification = Notification.Name("com.hjz101.music.openSongRecognitionRequested")
-
-    private static var hasRegisteredDarwinObserver = false
-
-    static func startObservingDarwinSignals() {
-        guard !hasRegisteredDarwinObserver else { return }
-        hasRegisteredDarwinObserver = true
-        let center = CFNotificationCenterGetDarwinNotifyCenter()
-        CFNotificationCenterAddObserver(
-            center,
-            nil,
-            { _, _, _, _, _ in
-                Task { @MainActor in
-                    let env = AppCommandCenter.shared.resolveEnvironment()
-                    await ControlCenterActionBridge.consumePendingActionIfNeeded(env: env)
-                }
-            },
-            darwinNotificationName as CFString,
-            nil,
-            .deliverImmediately
+    private static func state(from env: AppEnvironment) -> MusicControlState {
+        let track = env.playerService.currentTrack
+        return MusicControlState(
+            trackID: track.map { "\($0.sourceId)::\($0.id)" },
+            isFavorite: track.map { env.libraryStore.isFavorite($0) } ?? false,
+            sleepLabel: env.sleepEnhancementController.controlLabel(for: env.playerService)
         )
     }
 
-    static func syncState(from env: AppEnvironment) {
-        let defaults = SharedWidgetStore.resolvedDefaults()
-        if let track = env.playerService.currentTrack {
-            defaults.set(env.libraryStore.isFavorite(track), forKey: favoriteActiveKey)
-            defaults.set(track.id, forKey: favoriteTrackIdKey)
-        } else {
-            defaults.set(false, forKey: favoriteActiveKey)
-            defaults.removeObject(forKey: favoriteTrackIdKey)
-        }
-
-        let isSleepActive = env.playerService.sleepTimerMode != .off
-        defaults.set(isSleepActive, forKey: sleepTimerActiveKey)
-        if let remaining = env.playerService.sleepTimerRemaining, remaining > 0 {
-            defaults.set(max(1, Int(ceil(remaining / 60.0))), forKey: sleepTimerMinutesKey)
-        } else {
-            defaults.set(isSleepActive ? 30 : 0, forKey: sleepTimerMinutesKey)
-        }
-
+    static func syncState(from env: AppEnvironment, force: Bool = false) {
+        let changed = state(from: env).saveIfChanged()
         #if canImport(WidgetKit)
-        ControlCenter.shared.reloadAllControls()
+        if changed || force { ControlCenter.shared.reloadAllControls() }
         #endif
     }
 
-    static func consumePendingActionIfNeeded(env: AppEnvironment) async {
-        let defaults = SharedWidgetStore.resolvedDefaults()
-        guard let action = defaults.string(forKey: pendingActionKey), !action.isEmpty else {
-            return
-        }
-        let timestamp = defaults.double(forKey: pendingActionTimestampKey)
-        defaults.removeObject(forKey: pendingActionKey)
-        defaults.removeObject(forKey: pendingActionTimestampKey)
-
-        // Ignore stale commands older than 60 seconds.
-        if timestamp > 0 && abs(Date().timeIntervalSince1970 - timestamp) > 60 {
-            return
-        }
-
+    static func handle(_ action: MusicControlAction, env: AppEnvironment) async {
         await env.bootstrapIfNeeded()
+        defer { syncState(from: env, force: true) }
         switch action {
-        case "toggleFavorite":
-            if let track = env.playerService.currentTrack {
-                env.toggleFavorite(track)
-            }
-            syncState(from: env)
-
-        case "openSongRecognition":
-            NotificationCenter.default.post(name: songRecognitionRequestedNotification, object: nil)
-
-        case "startRoamRadio":
+        case .favorite(let trackID, let value):
+            guard let track = env.playerService.currentTrack,
+                  state(from: env).shouldSetFavorite(value, for: trackID) else { return }
+            env.toggleFavorite(track)
+        case .sleepTimer(let enabled):
+            let sleep = env.sleepEnhancementController
+            let requested = enabled ?? (sleep.controlLabel(for: env.playerService) == nil)
+            sleep.setSleepControl(requested, player: env.playerService)
+        case .recognition:
+            env.showSongRecognitionSheet = true
+        case .roam:
             _ = await startRoamRadio(env: env)
-            syncState(from: env)
-
-        case "toggleSleepTimer":
-            if env.playerService.sleepTimerMode == .off {
-                env.playerService.setSleepTimer(.countdown(30 * 60))
-            } else {
-                env.playerService.cancelSleepTimer()
-            }
-            syncState(from: env)
-
-        default:
-            break
         }
     }
 
@@ -434,7 +372,7 @@ struct OpenSongRecognitionIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let env = AppCommandCenter.shared.resolveEnvironment()
-        NotificationCenter.default.post(name: ControlCenterActionBridge.songRecognitionRequestedNotification, object: nil)
+        env.showSongRecognitionSheet = true
         Task { @MainActor in
             await env.bootstrapIfNeeded()
         }
@@ -472,14 +410,14 @@ struct ToggleSleepTimerIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let env = AppCommandCenter.shared.resolveEnvironment()
         await env.bootstrapIfNeeded()
-        if env.playerService.sleepTimerMode == .off {
-            let clamped = max(5, min(180, minutes))
-            env.playerService.setSleepTimer(.countdown(TimeInterval(clamped * 60)))
-            ControlCenterActionBridge.syncState(from: env)
+        let sleep = env.sleepEnhancementController
+        let enable = sleep.controlLabel(for: env.playerService) == nil
+        let clamped = max(5, min(180, minutes))
+        sleep.setSleepControl(enable, player: env.playerService, minutes: clamped)
+        ControlCenterActionBridge.syncState(from: env)
+        if enable {
             return .result(dialog: "已开启 \(clamped) 分钟睡眠定时。")
         } else {
-            env.playerService.cancelSleepTimer()
-            ControlCenterActionBridge.syncState(from: env)
             return .result(dialog: "已关闭睡眠定时。")
         }
     }

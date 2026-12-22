@@ -258,8 +258,48 @@ public enum WidgetDeepLink {
     }
 }
 
+/// Control Center displays committed app state. Commands never mutate this snapshot optimistically.
+public struct MusicControlState: Codable, Equatable, Sendable {
+    private static let key = "com.hjz101.music.control.state"
+    public let trackID: String?
+    public let isFavorite: Bool
+    public let sleepLabel: String?
+
+    public init(trackID: String? = nil, isFavorite: Bool = false, sleepLabel: String? = nil) {
+        self.trackID = trackID
+        self.isFavorite = isFavorite
+        self.sleepLabel = sleepLabel
+    }
+
+    public func shouldSetFavorite(_ desired: Bool, for renderedID: String?) -> Bool {
+        guard let trackID, !trackID.isEmpty, renderedID == trackID else { return false }
+        return desired != isFavorite
+    }
+
+    public static func load(defaults: UserDefaults = SharedWidgetStore.resolvedDefaults()) -> Self {
+        guard let data = defaults.data(forKey: key), let state = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        return state
+    }
+
+    @discardableResult
+    public func saveIfChanged(defaults: UserDefaults = SharedWidgetStore.resolvedDefaults()) -> Bool {
+        guard self != Self.load(defaults: defaults), let data = try? JSONEncoder().encode(self) else { return false }
+        defaults.set(data, forKey: Self.key)
+        return true
+    }
+}
+
+public enum MusicControlAction: Equatable, Sendable {
+    case favorite(trackID: String, value: Bool)
+    case sleepTimer(Bool?)
+    case recognition
+    case roam
+}
+
 @MainActor
 public enum WidgetPlaybackBridge {
+    public static var controlHandler: (@MainActor (MusicControlAction) async -> Void)?
+
     public static var handler: (@MainActor (WidgetDeepLink.Action) async -> Void)?
 }
 
@@ -386,6 +426,57 @@ public struct LiveActivityPreviousTrackIntent: LiveActivityIntent {
     @MainActor
     public func perform() async throws -> some IntentResult {
         await WidgetPlaybackBridge.handler?(.previous)
+        return .result()
+    }
+}
+
+/// Shared intents run in the app so a cold start cannot overwrite pending widget commands.
+public struct ControlToggleFavoriteIntent: SetValueIntent {
+    public static let title: LocalizedStringResource = "红心收藏"
+    public static let isDiscoverable = false
+    public static let supportedModes: IntentModes = .foreground(.immediate)
+
+    @Parameter(title: "已收藏") public var value: Bool
+    @Parameter(title: "歌曲标识") public var trackID: String
+    public init() { value = true; trackID = "" }
+    public init(trackID: String) { self.init(); self.trackID = trackID }
+
+    @MainActor public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.controlHandler?(.favorite(trackID: trackID, value: value))
+        return .result()
+    }
+}
+
+public struct ControlToggleSleepTimerIntent: SetValueIntent, AudioPlaybackIntent {
+    public static let title: LocalizedStringResource = "睡眠定时"
+    public static let isDiscoverable = false
+    @Parameter(title: "开启睡眠定时") public var value: Bool
+    @Parameter(title: "无状态切换") public var stateless: Bool
+    public init() { value = true; stateless = false }
+    public init(stateless: Bool) { self.init(); self.stateless = stateless }
+    @MainActor public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.controlHandler?(.sleepTimer(stateless ? nil : value))
+        return .result()
+    }
+}
+
+public struct ControlOpenSongRecognitionIntent: AppIntent {
+    public static let title: LocalizedStringResource = "听歌识曲"
+    public static let isDiscoverable = false
+    public static let supportedModes: IntentModes = .foreground(.immediate)
+    public init() {}
+    @MainActor public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.controlHandler?(.recognition)
+        return .result()
+    }
+}
+
+public struct ControlStartRoamRadioIntent: AudioPlaybackIntent {
+    public static let title: LocalizedStringResource = "私人漫游"
+    public static let isDiscoverable = false
+    public init() {}
+    @MainActor public func perform() async throws -> some IntentResult {
+        await WidgetPlaybackBridge.controlHandler?(.roam)
         return .result()
     }
 }

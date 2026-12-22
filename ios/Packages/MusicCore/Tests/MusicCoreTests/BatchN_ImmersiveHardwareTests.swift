@@ -121,105 +121,31 @@ struct BatchN_ImmersiveHardwareTests {
         #expect(url.absoluteString.utf8.count <= NFCVinylLinkCodec.maxEncodedBytes)
     }
 
-    // MARK: - Control Center SharedWidgetStore & Intent State Transitions
-
-    @Test("SharedWidgetStore persists playback snapshot and Control Center favorite/sleep-timer transitions")
+    @Test("A favorite request is idempotent and belongs to the exact source and song shown")
     func controlCenterSharedStateTransitions() {
-        let suiteName = "com.hjz101.music.tests.batchN.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let favoriteActiveKey = "com.hjz101.music.control.isFavorite"
-        let favoriteTrackIdKey = "com.hjz101.music.control.favoriteTrackId"
-        let sleepActiveKey = "com.hjz101.music.control.sleepTimerActive"
-        let sleepMinutesKey = "com.hjz101.music.control.sleepTimerMinutes"
-        let pendingActionKey = "com.hjz101.music.control.pendingAction"
-
-        // 1. Save active playing track snapshot via SharedWidgetStore
-        let trackA = SharedNowPlayingSnapshot(
-            trackId: "track-A",
-            title: "晴天",
-            artist: "周杰伦",
-            isPlaying: true,
-            qualityLabel: "FLAC",
-            currentTime: 45,
-            duration: 269
-        )
-        SharedWidgetStore.save(trackA, defaults: defaults)
-        let loadedA = SharedWidgetStore.load(defaults: defaults)
-        #expect(loadedA.trackId == "track-A")
-        #expect(loadedA.hasTrack)
-        #expect(loadedA.isPlaying)
-
-        // 2. ToggleFavorite Control Widget transition: mark track-A as favorite
-        defaults.set(true, forKey: favoriteActiveKey)
-        defaults.set(loadedA.trackId, forKey: favoriteTrackIdKey)
-        defaults.set("toggleFavorite", forKey: pendingActionKey)
-
-        let isTrackAFavorite = defaults.bool(forKey: favoriteActiveKey)
-            && defaults.string(forKey: favoriteTrackIdKey) == SharedWidgetStore.load(defaults: defaults).trackId
-        #expect(isTrackAFavorite)
-        #expect(defaults.string(forKey: pendingActionKey) == "toggleFavorite")
-
-        // 3. Advancing to track-B invalidates track-A's favorite match until synced
-        let trackB = SharedNowPlayingSnapshot(
-            trackId: "track-B",
-            title: "稻香",
-            artist: "周杰伦",
-            isPlaying: true,
-            qualityLabel: "FLAC",
-            currentTime: 10,
-            duration: 223
-        )
-        SharedWidgetStore.save(trackB, defaults: defaults)
-        let isTrackBFavorite = defaults.bool(forKey: favoriteActiveKey)
-            && defaults.string(forKey: favoriteTrackIdKey) == SharedWidgetStore.load(defaults: defaults).trackId
-        #expect(!isTrackBFavorite)
-
-        // 4. ToggleSleepTimer Control Widget transition: off -> 30 min -> off
-        #expect(!defaults.bool(forKey: sleepActiveKey))
-        defaults.set(true, forKey: sleepActiveKey)
-        defaults.set(30, forKey: sleepMinutesKey)
-        defaults.set("toggleSleepTimer", forKey: pendingActionKey)
-        #expect(defaults.bool(forKey: sleepActiveKey))
-        #expect(defaults.integer(forKey: sleepMinutesKey) == 30)
-
-        defaults.set(false, forKey: sleepActiveKey)
-        defaults.set(0, forKey: sleepMinutesKey)
-        #expect(!defaults.bool(forKey: sleepActiveKey))
-        #expect(defaults.integer(forKey: sleepMinutesKey) == 0)
-
-        // 5. Clear snapshot restores empty state
-        SharedWidgetStore.clear(defaults: defaults)
-        let cleared = SharedWidgetStore.load(defaults: defaults)
-        #expect(!cleared.hasTrack)
-        #expect(!cleared.isPlaying)
-    }
-
-    @Test("Control Center pending action transitions cover all 4 quick controls")
-    func controlCenterPendingActionDispatchState() {
-        let suiteName = "com.hjz101.music.tests.batchN.actions.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let pendingActionKey = "com.hjz101.music.control.pendingAction"
-        let pendingTimestampKey = "com.hjz101.music.control.pendingActionTimestamp"
-        let actions = ["toggleFavorite", "openSongRecognition", "startRoamRadio", "toggleSleepTimer"]
-
-        for action in actions {
-            let now = Date().timeIntervalSince1970
-            defaults.set(action, forKey: pendingActionKey)
-            defaults.set(now, forKey: pendingTimestampKey)
-
-            let readAction = defaults.string(forKey: pendingActionKey)
-            let readTimestamp = defaults.double(forKey: pendingTimestampKey)
-            #expect(readAction == action)
-            #expect(abs(readTimestamp - now) < 0.01)
-
-            // Consume atomically
-            defaults.removeObject(forKey: pendingActionKey)
-            defaults.removeObject(forKey: pendingTimestampKey)
-            #expect(defaults.string(forKey: pendingActionKey) == nil)
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let snapshot = SharedNowPlayingSnapshot(trackId: "providerA::1", title: "晴天", artist: "歌手", isPlaying: true, qualityLabel: "FLAC")
+        SharedWidgetStore.save(snapshot, defaults: defaults)
+        let renderedKey = SharedWidgetStore.load(defaults: defaults).trackId
+        let current = Track(id: "1", sourceId: "providerA", sourceKind: .plugin, title: "晴天", artist: "歌手")
+        let next = Track(id: "1", sourceId: "providerB", sourceKind: .plugin, title: "晴天", artist: "歌手")
+        func changeNeeded(_ track: Track, _ isFavorite: Bool, _ desired: Bool) -> Bool {
+            let state = MusicControlState(trackID: "\(track.sourceId)::\(track.id)", isFavorite: isFavorite, sleepLabel: "剩余 3 首")
+            state.saveIfChanged(defaults: defaults)
+            let saved = MusicControlState.load(defaults: defaults)
+            #expect(saved.sleepLabel == "剩余 3 首")
+            #expect(!state.saveIfChanged(defaults: defaults))
+            return saved.shouldSetFavorite(desired, for: renderedKey)
         }
+        #expect(changeNeeded(current, false, true))
+        #expect(!changeNeeded(current, true, true))
+        #expect(!changeNeeded(current, false, false))
+        #expect(changeNeeded(current, true, false))
+        #expect(!changeNeeded(next, false, true))
+        #expect(!changeNeeded(next, true, false))
+        SharedWidgetStore.clear(defaults: defaults)
+        #expect(!SharedWidgetStore.load(defaults: defaults).hasTrack)
     }
 }

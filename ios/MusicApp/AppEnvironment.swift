@@ -56,6 +56,7 @@ final class AppEnvironment {
     let lanWebRemoteServer = LANWebRemoteServer.shared
 
     var selectedTab: Int = 0
+    var showSongRecognitionSheet = false
     var activeCover: ActiveFullScreenCover?
     var showSearchSheet: Bool = false
     var shareImportBanner: String?
@@ -619,6 +620,7 @@ final class AppEnvironment {
         }
         libStore.onFavoritesChanged = { [weak self] in
             self?.playerService.refreshFavoriteCommandState()
+            if let self { ControlCenterActionBridge.syncState(from: self) }
             self?.refreshHomeQuickActions()
         }
         libStore.onLibraryChanged = { [weak self] in
@@ -636,7 +638,10 @@ final class AppEnvironment {
         WidgetPlaybackBridge.handler = { [weak self] action in
             await self?.handleWidgetAction(action)
         }
-        ControlCenterActionBridge.startObservingDarwinSignals()
+        WidgetPlaybackBridge.controlHandler = { [weak self] action in
+            guard let self else { return }
+            await ControlCenterActionBridge.handle(action, env: self)
+        }
         HapticBeatEngine.shared.attach(player: self.playerService)
         self.audioRouteObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
@@ -985,7 +990,7 @@ final class AppEnvironment {
             pomodoroManager.tick()
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                await ControlCenterActionBridge.consumePendingActionIfNeeded(env: self)
+                ControlCenterActionBridge.syncState(from: self)
                 await self.enqueueAndDrainSharedImportInbox(directURL: nil)
             }
         } else if isBackground {

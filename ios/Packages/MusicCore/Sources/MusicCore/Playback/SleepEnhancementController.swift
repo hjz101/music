@@ -129,6 +129,25 @@ public final class SleepEnhancementController {
 
     // MARK: - Stop After N Tracks
 
+    public func controlLabel(for player: AudioPlayerService) -> String? {
+        if isTrackCountdownActive { return "剩余 \(remainingTracksCount) 首" }
+        switch player.sleepTimerMode {
+        case .off: return nil
+        case .endOfTrack: return "本曲结束"
+        case .countdown(let seconds): return "定时 \(max(1, Int(ceil((player.sleepTimerRemaining ?? seconds) / 60)))) 分"
+        }
+    }
+
+    public func setSleepControl(_ enabled: Bool, player: AudioPlayerService, minutes: Int = 30) {
+        if enabled {
+            guard !isTrackCountdownActive, player.sleepTimerMode == .off else { return }
+            player.setSleepTimer(.countdown(TimeInterval(max(5, min(180, minutes)) * 60)))
+        } else {
+            cancelTrackCountdown()
+            player.cancelSleepTimer()
+        }
+    }
+
     public func startTrackCountdown(tracks: Int) {
         let clamped = max(Self.minCountdownTracks, min(Self.maxCountdownTracks, tracks))
         trackCountdown = .active(remainingTracks: clamped, initialTracks: clamped)
