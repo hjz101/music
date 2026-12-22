@@ -349,6 +349,33 @@ struct BatchM_LibraryDataTests {
         #expect(migratedPairs.contains { $0.0 == "fa" && $0.1 == "fb" })
     }
 
+    @Test("Reference cleanup counts only persisted migrations and leaves local-only copies visible")
+    @MainActor
+    func duplicateCleanupCountsRealMigrations() throws {
+        let stack = try makeBackupStack()
+        defer { try? FileManager.default.removeItem(at: stack.dir) }
+        let tracks = ["a", "b", "c"].map { Track(id: $0, sourceId: "local", sourceKind: .local, title: "回声", artist: "云桥") }
+        let clusters = LibraryDeduplicator.scanLibrary(favorites: [], playlists: [], localTracks: tracks)
+        let actions = LibraryDeduplicator.planKeepHighestQualityCleanup(clusters: clusters)
+        let action = try #require(actions.first)
+        let old = try #require(action.removeTracks.first)
+        let empty = LibraryDeduplicator.applyCleanup(actions: actions) { stack.library.replaceTrack($0, with: $1) }
+        #expect(empty.clustersProcessed == 0)
+        #expect(empty.tracksMergedOrRemoved == 0)
+        #expect(empty.referencesMigrated == 0)
+        stack.library.toggleFavorite(old)
+        _ = stack.library.importPlaylist(name: "列表", tracks: [old, action.keepTrack])
+        let actual = LibraryDeduplicator.applyCleanup(actions: actions) { stack.library.replaceTrack($0, with: $1) }
+        #expect(actual.clustersProcessed == 1)
+        #expect(actual.tracksMergedOrRemoved == 1)
+        #expect(actual.referencesMigrated == 2)
+        let reloaded = LibraryStore(modelContext: ModelContext(stack.container))
+        #expect(reloaded.favorites.map(\.id) == [action.keepTrack.id])
+        #expect(reloaded.playlists.first?.decodedTracks().map(\.id) == [action.keepTrack.id])
+        let again = LibraryDeduplicator.applyCleanup(actions: actions) { reloaded.replaceTrack($0, with: $1) }
+        #expect(again.tracksMergedOrRemoved == 0)
+    }
+
     // MARK: - Feature #8: Custom Tags & Rule-Based Smart Playlists
 
     @Test("Feature #8: Custom tags persist and composable AND/OR smart rules evaluate all fields accurately")

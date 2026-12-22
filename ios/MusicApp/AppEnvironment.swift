@@ -710,8 +710,10 @@ final class AppEnvironment {
     }
 
     @discardableResult
-    func migrateTrack(_ oldTrack: Track, to newTrack: Track) -> Int {
+    func migrateTrack(_ oldTrack: Track, to newTrack: Track, mergingDuplicate: Bool = false) -> Int {
         let updated = libraryStore.replaceTrack(oldTrack, with: newTrack)
+        // A local copy remains independently playable. Keep its own lyrics, tags and bookmarks.
+        if mergingDuplicate && (updated == 0 || oldTrack.sourceKind == .local) { return updated }
         curationStore.migrateTrack(from: oldTrack, to: newTrack)
         smartRuleStore.migrateTrack(from: oldTrack, to: newTrack)
         lyricOverrideStore.migrateLyric(from: oldTrack, to: newTrack)

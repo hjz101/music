@@ -621,12 +621,14 @@ public enum LibraryDeduplicator {
         var tracksMerged = 0
         var referencesMigrated = 0
         for action in actions {
-            guard !action.removeTracks.isEmpty else { continue }
-            clustersProcessed += 1
+            let before = tracksMerged
             for redundant in action.removeTracks {
-                referencesMigrated += migrateTrack(redundant, action.keepTrack)
+                let changed = migrateTrack(redundant, action.keepTrack)
+                guard changed > 0 else { continue }
+                referencesMigrated += changed
                 tracksMerged += 1
             }
+            if tracksMerged > before { clustersProcessed += 1 }
         }
         return DuplicateCleanupSummary(
             clustersProcessed: clustersProcessed,

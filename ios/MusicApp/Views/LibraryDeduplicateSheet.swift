@@ -9,7 +9,6 @@ struct LibraryDeduplicateSheet: View {
     @State private var enableFuzzyMatch = true
     @State private var clusters: [DuplicateCluster] = []
     @State private var customKeepByClusterId: [String: String] = [:]
-    @State private var cleanedClusterIds: Set<String> = []
     @State private var summaryBanner: String?
     @State private var hasScanned = false
 
@@ -28,7 +27,7 @@ struct LibraryDeduplicateSheet: View {
                     if let summaryBanner {
                         Section {
                             HStack {
-                                Label(summaryBanner, systemImage: "checkmark.seal.fill")
+                                Label(summaryBanner, systemImage: "info.circle.fill")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(AppTheme.accentMint)
                                 Spacer()
@@ -68,7 +67,6 @@ struct LibraryDeduplicateSheet: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("重新扫描") {
-                        cleanedClusterIds.removeAll()
                         runScan()
                     }
                 }
@@ -116,7 +114,7 @@ struct LibraryDeduplicateSheet: View {
                         Text("发现 \(clusters.count) 组重复曲目")
                             .font(.headline)
                             .foregroundStyle(AppTheme.textPrimary)
-                        Text("预计合并清理 \(totalRedundantCount) 首低音质或冗余副本，保留最高音质版本")
+                        Text("共 \(totalRedundantCount) 个其他版本。仅迁移收藏、歌单和历史引用，保留本地音频，扫描时仍会显示本地副本。")
                             .font(.caption)
                             .foregroundStyle(AppTheme.textSecondary)
                     }
@@ -124,9 +122,9 @@ struct LibraryDeduplicateSheet: View {
                 }
 
                 Button {
-                    applyAllCleanup()
+                    mergeReferences(in: clusters)
                 } label: {
-                    Label("一键保留最高音质（全部 \(clusters.count) 组）", systemImage: "wand.and.stars")
+                    Label("按所选版本合并引用（共 \(clusters.count) 组）", systemImage: "wand.and.stars")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
@@ -197,9 +195,9 @@ struct LibraryDeduplicateSheet: View {
             }
 
             Button {
-                applySingleCluster(cluster)
+                mergeReferences(in: [cluster])
             } label: {
-                Label("仅保留选中版本并合并此组引用", systemImage: "arrow.triangle.merge")
+                Label("将此组引用合并到选中版本", systemImage: "arrow.triangle.merge")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.accentPrimary)
             }
@@ -231,42 +229,28 @@ struct LibraryDeduplicateSheet: View {
             downloadedQualities: downloadedQualities,
             durationTolerance: durationTolerance,
             minTitleSimilarity: minSim
-        ).filter { !cleanedClusterIds.contains($0.id) }
+        )
 
         clusters = found
-        for cluster in found where customKeepByClusterId[cluster.id] == nil {
+        for cluster in found where !cluster.candidates.contains(where: { $0.id == customKeepByClusterId[cluster.id] }) {
             customKeepByClusterId[cluster.id] = cluster.recommendedKeepId
         }
         hasScanned = true
     }
 
-    private func applySingleCluster(_ cluster: DuplicateCluster) {
+    private func mergeReferences(in selection: [DuplicateCluster]) {
         let actions = LibraryDeduplicator.planKeepHighestQualityCleanup(
-            clusters: [cluster],
-            customKeepIdByCluster: customKeepByClusterId
+            clusters: selection, customKeepIdByCluster: customKeepByClusterId
         )
         let summary = LibraryDeduplicator.applyCleanup(actions: actions) { oldTrack, newTrack in
-            env.migrateTrack(oldTrack, to: newTrack)
-        }
-        cleanedClusterIds.insert(cluster.id)
-        runScan()
-        summaryBanner = "已清理「\(cluster.canonicalTitle)」：合并 \(summary.tracksMergedOrRemoved) 个副本，迁移 \(summary.referencesMigrated) 处引用。"
-    }
-
-    private func applyAllCleanup() {
-        let snapshot = clusters
-        let actions = LibraryDeduplicator.planKeepHighestQualityCleanup(
-            clusters: snapshot,
-            customKeepIdByCluster: customKeepByClusterId
-        )
-        let summary = LibraryDeduplicator.applyCleanup(actions: actions) { oldTrack, newTrack in
-            env.migrateTrack(oldTrack, to: newTrack)
-        }
-        for cluster in snapshot {
-            cleanedClusterIds.insert(cluster.id)
+            env.migrateTrack(oldTrack, to: newTrack, mergingDuplicate: true)
         }
         runScan()
-        summaryBanner = "全部清理完成：处理 \(summary.clustersProcessed) 组，合并 \(summary.tracksMergedOrRemoved) 个副本，迁移 \(summary.referencesMigrated) 处收藏/歌单/标签引用。"
+        if summary.tracksMergedOrRemoved == 0 {
+            summaryBanner = "未迁移任何引用。本地文件和独立版本仍保留在曲库中。"
+        } else {
+            summaryBanner = "已将 \(summary.clustersProcessed) 组中 \(summary.tracksMergedOrRemoved) 个版本的 \(summary.referencesMigrated) 处引用合并到选中版本。本地文件已保留。"
+        }
     }
 
     private func qualityTint(_ tier: TrackQualityTier) -> Color {

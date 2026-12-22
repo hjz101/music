@@ -290,7 +290,7 @@ public final class LibraryStore {
     }
 
     /// Replaces `oldTrack` with `newTrack` across favorites and all playlists, preserving order and preventing duplicates.
-    /// Returns the number of collections (favorites + playlists) modified.
+    /// Returns the number of changed favorites, playlists and play history collections.
     @discardableResult
     public func replaceTrack(_ oldTrack: Track, with newTrack: Track) -> Int {
         let oldKey = Self.trackKey(oldTrack)
@@ -416,7 +416,13 @@ public final class LibraryStore {
         }
 
         if collectionsUpdated > 0 || historyUpdated {
-            try? modelContext.save()
+            do {
+                try modelContext.save()
+            } catch {
+                modelContext.rollback()
+                reload()
+                return 0
+            }
             if historyUpdated {
                 historyRevision &+= 1
             }
