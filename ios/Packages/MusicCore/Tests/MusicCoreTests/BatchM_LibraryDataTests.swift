@@ -435,6 +435,28 @@ struct BatchM_LibraryDataTests {
 
     // MARK: - Feature #9: Offline Car/DAP Bundle Exporter (ZIP + M3U8 + LRC)
 
+    @Test("Unnumbered long titles keep distinct audio, sidecars and playlist paths after truncation")
+    func offlineBundleSharedLongPrefix() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let prefix = String(repeating: "回声", count: 41)
+        let items = (1...12).map { i in
+            let track = Track(id: "\(i)", sourceId: "local", sourceKind: .local, title: prefix + "\(i)", artist: "测试")
+            return OfflineBundleTrackInput(track: track, audioData: Data([UInt8(i)]), audioFileExtension: "wav", lrcText: "[00:01]第\(i)首")
+        }
+        let result = try OfflineBundleExporter.exportBundle(items: items, options: .init(bundleName: "车载", zeroPadTrackNumbers: false), outputDirectory: dir)
+        let files = try PureSwiftZIPWriter.inspectArchive(Data(contentsOf: result.zipURL))
+        let list = try #require(files.first { $0.path.hasSuffix(".m3u8") })
+        let paths = String(decoding: list.data, as: UTF8.self).split(separator: "\n").filter { !$0.hasPrefix("#") }
+        #expect(Set(paths).count == 12)
+        for (index, path) in paths.enumerated() {
+            let base = String(path.dropFirst("Tracks/".count).dropLast(4))
+            #expect(base.count <= 72)
+            #expect(files.first { $0.path == "车载/\(path)" }?.data == Data([UInt8(index + 1)]))
+            #expect(files.first { $0.path == "车载/Tracks/\(base).lrc" }?.data == Data("[00:01]第\(index + 1)首".utf8))
+        }
+    }
+
     @Test("Feature #9: PureSwiftZIPWriter computes IEEE CRC32 and OfflineBundleExporter creates valid ZIP with M3U8, LRC, audio, and cover")
     func offlineBundleExportStructure() throws {
         // Verify standard IEEE 802.3 CRC32 test vector: crc32("123456789") == 0xCBF43926

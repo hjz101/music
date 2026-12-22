@@ -444,6 +444,7 @@ public enum OfflineBundleExporter {
         var m3uItems: [(track: Track, relativeAudioPath: String)] = []
         var skippedTracks: [String] = []
         var usedBaseNames: Set<String> = []
+        var nextSuffix: [String: Int] = [:]
 
         var exportedAudioCount = 0
         var exportedLyricCount = 0
@@ -471,11 +472,18 @@ public enum OfflineBundleExporter {
             let numberedPrefix = options.zeroPadTrackNumbers
                 ? String(format: "%0\(digitWidth)d - ", index + 1)
                 : ""
-            var baseName = sanitizeFilename("\(numberedPrefix)\(rawBase)", maxLength: 72)
-            var dedupeCounter = 2
-            while !usedBaseNames.insert(baseName.lowercased()).inserted {
-                baseName = sanitizeFilename("\(numberedPrefix)\(rawBase) (\(dedupeCounter))", maxLength: 72)
-                dedupeCounter += 1
+            let stem = sanitizeFilename("\(numberedPrefix)\(rawBase)", maxLength: 72)
+            let key = stem.lowercased()
+            var baseName = stem
+            if !usedBaseNames.insert(key).inserted {
+                var number = nextSuffix[key] ?? 2
+                repeat {
+                    // Reserve space before truncating, so each collision produces a distinct candidate.
+                    let suffix = " (\(number))"
+                    baseName = String(stem.prefix(72 - suffix.count)) + suffix
+                    number += 1
+                } while !usedBaseNames.insert(baseName.lowercased()).inserted
+                nextSuffix[key] = number
             }
 
             let relativeAudioPath = "Tracks/\(baseName).\(item.audioFileExtension)"
