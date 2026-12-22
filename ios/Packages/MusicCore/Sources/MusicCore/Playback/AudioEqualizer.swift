@@ -129,6 +129,290 @@ public enum ReverbPreset: String, Codable, CaseIterable, Identifiable, Sendable 
     }
 }
 
+/// Independent pitch-shift configuration (±12 semitones + fine cents) decoupled from playback rate.
+public struct PitchShiftSettings: Codable, Equatable, Sendable {
+    public static let minSemitones: Double = -12.0
+    public static let maxSemitones: Double = 12.0
+    public static let minCents: Double = -100.0
+    public static let maxCents: Double = 100.0
+    public static let minTotalCents: Float = -1200.0
+    public static let maxTotalCents: Float = 1200.0
+    public static let minOverlap: Float = 3.0
+    public static let maxOverlap: Float = 32.0
+    public static let neutral = PitchShiftSettings()
+
+    public var semitones: Double
+    public var cents: Double
+    public var overlap: Float
+
+    public init(semitones: Double = 0.0, cents: Double = 0.0, overlap: Float = 8.0) {
+        self.semitones = Self.normalizedSemitones(semitones)
+        self.cents = Self.normalizedCents(cents)
+        self.overlap = Self.normalizedOverlap(overlap)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawSemi = try container.decodeIfPresent(Double.self, forKey: .semitones) ?? 0.0
+        let rawCents = try container.decodeIfPresent(Double.self, forKey: .cents) ?? 0.0
+        let rawOverlap = try container.decodeIfPresent(Float.self, forKey: .overlap) ?? 8.0
+        self.semitones = Self.normalizedSemitones(rawSemi)
+        self.cents = Self.normalizedCents(rawCents)
+        self.overlap = Self.normalizedOverlap(rawOverlap)
+    }
+
+    /// Total shift in cents clamped to `[-1200, +1200]` (±12 semitones) for `AVAudioUnitTimePitch.pitch`.
+    public var totalCents: Float {
+        let raw = Float(semitones * 100.0 + cents)
+        guard raw.isFinite else { return 0 }
+        return min(Self.maxTotalCents, max(Self.minTotalCents, raw))
+    }
+
+    public var totalSemitones: Double {
+        Double(totalCents) / 100.0
+    }
+
+    /// Frequency multiplier (`2^(semitones / 12)`), e.g. `+12` semitones -> `2.0x`, `-12` -> `0.5x`.
+    public var frequencyRatio: Double {
+        pow(2.0, totalSemitones / 12.0)
+    }
+
+    public var isActive: Bool {
+        abs(totalCents) >= 1.0
+    }
+
+    public var formattedLabel: String {
+        guard isActive else { return "原调" }
+        let roundedCents = Int(cents.rounded())
+        let semiStr = abs(semitones.rounded() - semitones) < 0.05
+            ? String(format: "%+d", Int(semitones.rounded()))
+            : String(format: "%+.1f", semitones)
+        if roundedCents == 0 {
+            return "\(semiStr) 半音"
+        }
+        return "\(semiStr) 半音 \(String(format: "%+d¢", roundedCents))"
+    }
+
+    /// Configures an `AVAudioUnitTimePitch` with independent pitch (cents) and decoupled playback rate.
+    public func apply(to timePitch: AVAudioUnitTimePitch, playbackRate: Float = 1.0) {
+        let clampedRate = min(2.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
+        timePitch.pitch = totalCents
+        timePitch.rate = clampedRate
+        timePitch.overlap = overlap
+        timePitch.bypass = !isActive && abs(clampedRate - 1.0) < 0.005
+    }
+
+    public static func normalizedSemitones(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(maxSemitones, max(minSemitones, value))
+    }
+
+    public static func normalizedCents(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(maxCents, max(minCents, value))
+    }
+
+    public static func normalizedOverlap(_ value: Float) -> Float {
+        guard value.isFinite else { return 8.0 }
+        return min(maxOverlap, max(minOverlap, value))
+    }
+}
+
+/// Real-time & offline `AVAudioUnitTimePitch` processor providing ±12 semitone pitch shift decoupled from playback rate.
+public final class TimePitchProcessor: @unchecked Sendable {
+    private let timePitch = AVAudioUnitTimePitch()
+    private let lockPtr: UnsafeMutablePointer<os_unfair_lock_s>
+    private var settings: PitchShiftSettings = .neutral
+    private var playbackRate: Float = 1.0
+    private var isPrepared = false
+    private var sampleTime: Double = 0
+    private var preparedFormat: AVAudioFormat?
+
+    public init(settings: PitchShiftSettings = .neutral, playbackRate: Float = 1.0) {
+        self.lockPtr = .allocate(capacity: 1)
+        self.lockPtr.initialize(to: os_unfair_lock_s())
+        self.settings = settings
+        self.playbackRate = min(2.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
+        settings.apply(to: timePitch, playbackRate: self.playbackRate)
+    }
+
+    deinit {
+        unprepare()
+        lockPtr.deinitialize(count: 1)
+        lockPtr.deallocate()
+    }
+
+    public var audioUnit: AVAudioUnitTimePitch { timePitch }
+
+    public var isPitchActive: Bool {
+        os_unfair_lock_lock(lockPtr)
+        defer { os_unfair_lock_unlock(lockPtr) }
+        return settings.isActive
+    }
+
+    public func update(settings: PitchShiftSettings, playbackRate: Float = 1.0) {
+        let clampedRate = min(2.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
+        os_unfair_lock_lock(lockPtr)
+        self.settings = settings
+        self.playbackRate = clampedRate
+        settings.apply(to: timePitch, playbackRate: clampedRate)
+        os_unfair_lock_unlock(lockPtr)
+    }
+
+    public func prepare(sampleRate: Double, channelCount: Int, maxFrames: Int) {
+        let sr = max(8000.0, sampleRate)
+        let ch = AVAudioChannelCount(max(1, channelCount))
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: ch) else { return }
+        os_unfair_lock_lock(lockPtr)
+        defer { os_unfair_lock_unlock(lockPtr) }
+        let au = timePitch.auAudioUnit
+        if isPrepared {
+            au.deallocateRenderResources()
+            isPrepared = false
+        }
+        au.maximumFramesToRender = AUAudioFrameCount(max(512, maxFrames))
+        do {
+            try au.inputBusses[0].setFormat(format)
+            try au.outputBusses[0].setFormat(format)
+            try au.allocateRenderResources()
+            settings.apply(to: timePitch, playbackRate: playbackRate)
+            preparedFormat = format
+            sampleTime = 0
+            isPrepared = true
+        } catch {
+            preparedFormat = nil
+            isPrepared = false
+        }
+    }
+
+    public func unprepare() {
+        os_unfair_lock_lock(lockPtr)
+        defer { os_unfair_lock_unlock(lockPtr) }
+        if isPrepared {
+            timePitch.auAudioUnit.deallocateRenderResources()
+            isPrepared = false
+            preparedFormat = nil
+        }
+    }
+
+    /// Renders `frameCount` frames via `AVAudioUnitTimePitch.auAudioUnit.renderBlock`, pulling source PCM from `tap`.
+    /// Returns `true` if pitch-shifted rendering succeeded; caller falls back to direct tap audio on `false`.
+    func renderFromTap(
+        tap: MTAudioProcessingTap,
+        numberFrames: CMItemCount,
+        bufferListInOut: UnsafeMutablePointer<AudioBufferList>,
+        numberFramesOut: UnsafeMutablePointer<CMItemCount>,
+        flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>
+    ) -> Bool {
+        guard os_unfair_lock_trylock(lockPtr) else { return false }
+        defer { os_unfair_lock_unlock(lockPtr) }
+        guard isPrepared, settings.isActive else { return false }
+
+        let au = timePitch.auAudioUnit
+        let renderBlock = au.renderBlock
+        var actionFlags = AudioUnitRenderActionFlags()
+        var ts = AudioTimeStamp()
+        ts.mSampleTime = sampleTime
+        ts.mFlags = .sampleTimeValid
+
+        let pullBlock: AURenderPullInputBlock = { _, _, inNumberFrames, _, ioData in
+            var pulledFrames: CMItemCount = 0
+            var pullFlags: MTAudioProcessingTapFlags = 0
+            let status = MTAudioProcessingTapGetSourceAudio(
+                tap,
+                CMItemCount(inNumberFrames),
+                ioData,
+                &pullFlags,
+                nil,
+                &pulledFrames
+            )
+            return status
+        }
+
+        let err = renderBlock(
+            &actionFlags,
+            &ts,
+            AUAudioFrameCount(numberFrames),
+            0,
+            bufferListInOut,
+            pullBlock
+        )
+        guard err == noErr else { return false }
+        sampleTime += Double(numberFrames)
+        numberFramesOut.pointee = numberFrames
+        flagsOut.pointee = 0
+        return true
+    }
+
+    /// Offline `AVAudioEngine` manual-rendering helper for verifying or exporting pitch-shifted PCM buffers
+    /// using `AVAudioUnitTimePitch` with independent pitch and playback rate.
+    public static func renderOffline(
+        buffer: AVAudioPCMBuffer,
+        settings: PitchShiftSettings,
+        playbackRate: Float = 1.0
+    ) throws -> AVAudioPCMBuffer {
+        let format = buffer.format
+        let engine = AVAudioEngine()
+        let playerNode = AVAudioPlayerNode()
+        let timePitch = AVAudioUnitTimePitch()
+        settings.apply(to: timePitch, playbackRate: playbackRate)
+
+        engine.attach(playerNode)
+        engine.attach(timePitch)
+        engine.connect(playerNode, to: timePitch, format: format)
+        engine.connect(timePitch, to: engine.mainMixerNode, format: format)
+
+        let maxBlockFrames: AVAudioFrameCount = 4096
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: maxBlockFrames)
+        try engine.start()
+        defer { engine.stop() }
+
+        let safeRate = max(0.5, min(2.0, playbackRate.isFinite ? playbackRate : 1.0))
+        let expectedFrames = max(1, AVAudioFrameCount((Double(buffer.frameLength) / Double(safeRate)).rounded()))
+        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: expectedFrames),
+              let renderChunk = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: maxBlockFrames) else {
+            return buffer
+        }
+
+        playerNode.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+        playerNode.play()
+
+        let channelCount = Int(format.channelCount)
+        var written: AVAudioFrameCount = 0
+        while written < expectedFrames {
+            let framesToRender = min(maxBlockFrames, expectedFrames - written)
+            let status = try engine.renderOffline(framesToRender, to: renderChunk)
+            switch status {
+            case .success:
+                let count = Int(renderChunk.frameLength)
+                if let src = renderChunk.floatChannelData, let dst = output.floatChannelData {
+                    for c in 0..<channelCount {
+                        memcpy(
+                            dst[c].advanced(by: Int(written)),
+                            src[c],
+                            count * MemoryLayout<Float>.size
+                        )
+                    }
+                }
+                written += renderChunk.frameLength
+            case .insufficientDataFromInputNode:
+                break
+            case .cannotDoInCurrentContext:
+                continue
+            case .error:
+                break
+            @unknown default:
+                break
+            }
+            if status != .success && status != .cannotDoInCurrentContext {
+                break
+            }
+        }
+        output.frameLength = written
+        return output
+    }
+}
+
 public struct EqualizerSettings: Codable, Equatable, Sendable {
     public static let bandFrequenciesHz: [Double] = [60, 230, 910, 3600, 14000]
     public static let bandLabels: [String] = ["60Hz", "230Hz", "910Hz", "3.6k", "14k"]
@@ -159,6 +443,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     public var crossfeedEnabled: Bool
     public var loudnessNormalizationEnabled: Bool
     public var replayGainEnabled: Bool
+    public var replayGainMode: ReplayGainMode
+    public var targetLUFS: Double
+    public var pitchShift: PitchShiftSettings
     public var silenceSkipEnabled: Bool
 
     public init(
@@ -178,6 +465,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         reverbPreset: ReverbPreset = .off,
         crossfeedEnabled: Bool = false,
         replayGainEnabled: Bool = false,
+        replayGainMode: ReplayGainMode = .track,
+        targetLUFS: Double = LoudnessSettings.defaultTargetLUFS,
+        pitchShift: PitchShiftSettings = .neutral,
         silenceSkipEnabled: Bool = false
     ) {
         self.isEnabled = isEnabled
@@ -196,6 +486,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.crossfeedEnabled = crossfeedEnabled
         self.loudnessNormalizationEnabled = loudnessNormalizationEnabled
         self.replayGainEnabled = replayGainEnabled
+        self.replayGainMode = replayGainMode
+        self.targetLUFS = LoudnessSettings.normalizedTargetLUFS(targetLUFS)
+        self.pitchShift = pitchShift
         self.silenceSkipEnabled = silenceSkipEnabled
     }
 
@@ -225,6 +518,10 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.crossfeedEnabled = try container.decodeIfPresent(Bool.self, forKey: .crossfeedEnabled) ?? false
         self.loudnessNormalizationEnabled = try container.decodeIfPresent(Bool.self, forKey: .loudnessNormalizationEnabled) ?? false
         self.replayGainEnabled = try container.decodeIfPresent(Bool.self, forKey: .replayGainEnabled) ?? false
+        self.replayGainMode = try container.decodeIfPresent(ReplayGainMode.self, forKey: .replayGainMode) ?? .track
+        let rawLUFS = try container.decodeIfPresent(Double.self, forKey: .targetLUFS) ?? LoudnessSettings.defaultTargetLUFS
+        self.targetLUFS = LoudnessSettings.normalizedTargetLUFS(rawLUFS)
+        self.pitchShift = try container.decodeIfPresent(PitchShiftSettings.self, forKey: .pitchShift) ?? .neutral
         self.silenceSkipEnabled = try container.decodeIfPresent(Bool.self, forKey: .silenceSkipEnabled) ?? false
     }
 
@@ -237,7 +534,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     }
 
     public var isEffectivelyActive: Bool {
-        isEnabled && (
+        (isEnabled && (
             abs(preampGainDB) >= 0.05
             || abs(balance) >= 0.01
             || abs(stereoWidth - 1.0) >= 0.01
@@ -249,7 +546,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
             || loudnessNormalizationEnabled
             || replayGainEnabled
             || hasNonFlatBands
-        )
+        )) || pitchShift.isActive
     }
 
     public static func preset(
@@ -977,6 +1274,7 @@ final class EqualizerTapInstance: @unchecked Sendable {
     private let lockPtr: UnsafeMutablePointer<os_unfair_lock_s>
     private var dsp: EqualizerDSP?
     private var spectrumAnalyzer: AudioSpectrumAnalyzer?
+    private let timePitchProcessor = TimePitchProcessor()
     private var format: AudioStreamBasicDescription?
     private var sampleRate: Double = 0
 
@@ -1011,10 +1309,15 @@ final class EqualizerTapInstance: @unchecked Sendable {
         _ = oldPlan // Destroyed off-lock
     }
 
+    func applyPitchShift(_ pitchShift: PitchShiftSettings) {
+        // AVPlayer handles playback rate independently via .spectral; keep TimePitch rate = 1.0 for pure decoupled pitch shift.
+        timePitchProcessor.update(settings: pitchShift, playbackRate: 1.0)
+    }
+
     func prepare(maxFrames: CMItemCount, format: AudioStreamBasicDescription) {
         let sr = format.mSampleRate > 0 ? format.mSampleRate : 44100
         let channels = max(1, Int(format.mChannelsPerFrame))
-        let (settings, rgDB) = controller?.currentSettingsAndReplayGain() ?? (EqualizerSettings(), 0)
+        let (settings, rgDB, pitchShift) = controller?.currentSettingsReplayGainAndPitch() ?? (EqualizerSettings(), 0, .neutral)
         // Construct DSP & pre-allocate all buffers outside the render lock
         let builtDSP = EqualizerDSP(
             sampleRate: sr,
@@ -1028,6 +1331,12 @@ final class EqualizerTapInstance: @unchecked Sendable {
             bandCount: spectrumSink.bandCount,
             sink: spectrumSink
         )
+        let isFloat32 = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0 && format.mBitsPerChannel == 32
+        let isNonInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        if isFloat32 && isNonInterleaved {
+            timePitchProcessor.update(settings: pitchShift, playbackRate: 1.0)
+            timePitchProcessor.prepare(sampleRate: sr, channelCount: channels, maxFrames: max(512, Int(maxFrames)))
+        }
         var oldDSP: EqualizerDSP?
         var oldSpectrum: AudioSpectrumAnalyzer?
         os_unfair_lock_lock(lockPtr)
@@ -1040,15 +1349,20 @@ final class EqualizerTapInstance: @unchecked Sendable {
         os_unfair_lock_unlock(lockPtr)
         _ = oldDSP
         _ = oldSpectrum
-        if let (latestSettings, latestRgDB) = controller?.registerAndFetchSettingsAndReplayGain(instance: self),
-           latestSettings != settings || abs(latestRgDB - rgDB) >= 0.05 {
-            let refreshedPlan = EqualizerBiquadPlan(sampleRate: sr, settings: latestSettings, trackReplayGainDB: latestRgDB)
-            applyPlan(refreshedPlan)
+        if let (latestSettings, latestRgDB, latestPitch) = controller?.registerAndFetchState(instance: self) {
+            if latestSettings != settings || abs(latestRgDB - rgDB) >= 0.05 {
+                let refreshedPlan = EqualizerBiquadPlan(sampleRate: sr, settings: latestSettings, trackReplayGainDB: latestRgDB)
+                applyPlan(refreshedPlan)
+            }
+            if latestPitch != pitchShift {
+                timePitchProcessor.update(settings: latestPitch, playbackRate: 1.0)
+            }
         }
     }
 
     func unprepare() {
         controller?.unregister(instance: self)
+        timePitchProcessor.unprepare()
         var oldDSP: EqualizerDSP?
         var oldSpectrum: AudioSpectrumAnalyzer?
         os_unfair_lock_lock(lockPtr)
@@ -1061,6 +1375,35 @@ final class EqualizerTapInstance: @unchecked Sendable {
         os_unfair_lock_unlock(lockPtr)
         _ = oldDSP // Destroyed off-lock
         _ = oldSpectrum
+    }
+
+    func pullAndProcess(
+        tap: MTAudioProcessingTap,
+        numberFrames: CMItemCount,
+        bufferListInOut: UnsafeMutablePointer<AudioBufferList>,
+        numberFramesOut: UnsafeMutablePointer<CMItemCount>,
+        flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>
+    ) {
+        let renderedPitch = timePitchProcessor.isPitchActive && timePitchProcessor.renderFromTap(
+            tap: tap,
+            numberFrames: numberFrames,
+            bufferListInOut: bufferListInOut,
+            numberFramesOut: numberFramesOut,
+            flagsOut: flagsOut
+        )
+        if !renderedPitch {
+            let status = MTAudioProcessingTapGetSourceAudio(
+                tap,
+                numberFrames,
+                bufferListInOut,
+                flagsOut,
+                nil,
+                numberFramesOut
+            )
+            guard status == noErr else { return }
+        }
+        let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
+        process(bufferList: buffers, frameCount: numberFramesOut.pointee)
     }
 
     func process(bufferList: UnsafeMutableAudioBufferListPointer, frameCount: CMItemCount) {
@@ -1104,6 +1447,7 @@ final class EqualizerTapController: @unchecked Sendable {
     private let lockPtr: UnsafeMutablePointer<os_unfair_lock_s>
     private var settings: EqualizerSettings = EqualizerSettings()
     private var trackReplayGainDB: Double = 0
+    private var pitchShift: PitchShiftSettings = .neutral
     private var activeInstances: [WeakTap] = []
 
     init() {
@@ -1125,7 +1469,9 @@ final class EqualizerTapController: @unchecked Sendable {
 
     var needsAudioTap: Bool {
         os_unfair_lock_lock(lockPtr)
-        let eqActive = settings.isEffectivelyActive || (settings.isEnabled && abs(trackReplayGainDB) >= 0.05)
+        let eqActive = settings.isEffectivelyActive
+            || (settings.isEnabled && abs(trackReplayGainDB) >= 0.05)
+            || pitchShift.isActive
         os_unfair_lock_unlock(lockPtr)
         return eqActive || spectrumEnabledFlag.get() || silenceMonitorFlag.get()
     }
@@ -1141,6 +1487,18 @@ final class EqualizerTapController: @unchecked Sendable {
         liveInstances = activeInstances.compactMap(\.value)
         os_unfair_lock_unlock(lockPtr)
         broadcastPlan(settings: settings, rgDB: rgDB, to: liveInstances)
+    }
+
+    func updatePitchShift(_ nextPitch: PitchShiftSettings) {
+        let liveInstances: [EqualizerTapInstance]
+        os_unfair_lock_lock(lockPtr)
+        self.pitchShift = nextPitch
+        activeInstances.removeAll { $0.value == nil }
+        liveInstances = activeInstances.compactMap(\.value)
+        os_unfair_lock_unlock(lockPtr)
+        for instance in liveInstances {
+            instance.applyPitchShift(nextPitch)
+        }
     }
 
     func updateTrackReplayGainDB(_ db: Double) {
@@ -1183,12 +1541,18 @@ final class EqualizerTapController: @unchecked Sendable {
         return (settings, trackReplayGainDB)
     }
 
-    fileprivate func registerAndFetchSettingsAndReplayGain(instance: EqualizerTapInstance) -> (EqualizerSettings, Double) {
+    func currentSettingsReplayGainAndPitch() -> (EqualizerSettings, Double, PitchShiftSettings) {
+        os_unfair_lock_lock(lockPtr)
+        defer { os_unfair_lock_unlock(lockPtr) }
+        return (settings, trackReplayGainDB, pitchShift)
+    }
+
+    fileprivate func registerAndFetchState(instance: EqualizerTapInstance) -> (EqualizerSettings, Double, PitchShiftSettings) {
         os_unfair_lock_lock(lockPtr)
         defer { os_unfair_lock_unlock(lockPtr) }
         activeInstances.removeAll { $0.value == nil || $0.value === instance }
         activeInstances.append(WeakTap(value: instance))
-        return (settings, trackReplayGainDB)
+        return (settings, trackReplayGainDB, pitchShift)
     }
 
     fileprivate func register(instance: EqualizerTapInstance) {
@@ -1281,17 +1645,13 @@ private func eqTapProcess(
     numberFramesOut: UnsafeMutablePointer<CMItemCount>,
     flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>
 ) {
-    let status = MTAudioProcessingTapGetSourceAudio(
-        tap,
-        numberFrames,
-        bufferListInOut,
-        flagsOut,
-        nil,
-        numberFramesOut
-    )
-    guard status == noErr else { return }
     let storage = MTAudioProcessingTapGetStorage(tap)
     let inst = Unmanaged<EqualizerTapInstance>.fromOpaque(storage).takeUnretainedValue()
-    let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
-    inst.process(bufferList: buffers, frameCount: numberFramesOut.pointee)
+    inst.pullAndProcess(
+        tap: tap,
+        numberFrames: numberFrames,
+        bufferListInOut: bufferListInOut,
+        numberFramesOut: numberFramesOut,
+        flagsOut: flagsOut
+    )
 }

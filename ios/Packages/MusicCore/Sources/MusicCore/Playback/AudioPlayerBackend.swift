@@ -53,6 +53,8 @@ public protocol AudioPlayerBackend: AnyObject {
     func readSpectrumBands() -> [Float]
     func readVisualizerSnapshot() -> AudioVisualizerSnapshot
     func setPlaybackRate(_ rate: Float)
+    func setPitchShift(_ settings: PitchShiftSettings)
+    func currentPitchShift() -> PitchShiftSettings
     func setVolume(_ volume: Float)
     func setLikeCommandState(isEnabled: Bool, isActive: Bool)
     func setRoutePolicy(_ policy: AudioRoutePolicy)
@@ -77,6 +79,8 @@ public extension AudioPlayerBackend {
     func readSpectrumBands() -> [Float] { [] }
     func readVisualizerSnapshot() -> AudioVisualizerSnapshot { .silent() }
     func setPlaybackRate(_ rate: Float) {}
+    func setPitchShift(_ settings: PitchShiftSettings) {}
+    func currentPitchShift() -> PitchShiftSettings { .neutral }
     func setVolume(_ volume: Float) {}
     func setLikeCommandState(isEnabled: Bool, isActive: Bool) {}
     func setRoutePolicy(_ policy: AudioRoutePolicy) {}
@@ -135,6 +139,10 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private var pendingSeekTime: TimeInterval?
     private var isCurrentItemReady = false
     private var desiredPlaybackRate: Float = 1.0
+    private var desiredPitchShift: PitchShiftSettings = .neutral
+    private var lastAppliedEQPitchShift: PitchShiftSettings = .neutral
+    /// Dedicated `AVAudioUnitTimePitch` node kept in sync with independent pitch (cents) & decoupled playback rate.
+    public let timePitchUnit = AVAudioUnitTimePitch()
     private var routePolicy: AudioRoutePolicy = AudioRoutePolicy()
     #if os(iOS)
     private var cachedArtwork: MPMediaItemArtwork?
@@ -451,10 +459,22 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     public func setPlaybackRate(_ rate: Float) {
         let clamped = min(2.0, max(0.5, rate.isFinite ? rate : 1.0))
         desiredPlaybackRate = clamped
+        desiredPitchShift.apply(to: timePitchUnit, playbackRate: clamped)
         player.defaultRate = clamped
         if player.timeControlStatus == .playing || player.rate > 0 {
             player.rate = clamped
         }
+    }
+
+    public func setPitchShift(_ settings: PitchShiftSettings) {
+        desiredPitchShift = settings
+        settings.apply(to: timePitchUnit, playbackRate: desiredPlaybackRate)
+        equalizerController.updatePitchShift(settings)
+        updateAudioTapAttachment(allowDetachOnActiveItem: true)
+    }
+
+    public func currentPitchShift() -> PitchShiftSettings {
+        desiredPitchShift
     }
 
     public func setVolume(_ volume: Float) {
@@ -479,6 +499,12 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
 
     public func applyEqualizer(_ settings: EqualizerSettings) {
         equalizerController.update(settings: settings)
+        if settings.pitchShift != lastAppliedEQPitchShift {
+            lastAppliedEQPitchShift = settings.pitchShift
+            desiredPitchShift = settings.pitchShift
+            settings.pitchShift.apply(to: timePitchUnit, playbackRate: desiredPlaybackRate)
+            equalizerController.updatePitchShift(settings.pitchShift)
+        }
         updateAudioTapAttachment(allowDetachOnActiveItem: true)
     }
 

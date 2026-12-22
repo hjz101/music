@@ -1,23 +1,123 @@
 @preconcurrency import AVFoundation
 import Foundation
 
-public struct ReplayGainInfo: Equatable, Sendable {
+/// Normalization strategy for ReplayGain / LUFS loudness leveling.
+public enum ReplayGainMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off
+    case track
+    case album
+    case auto
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "关闭"
+        case .track: return "单曲均衡"
+        case .album: return "专辑均衡"
+        case .auto: return "智能均衡"
+        }
+    }
+}
+
+public struct ReplayGainInfo: Codable, Equatable, Sendable {
+    /// Standard ReplayGain 1.0/2.0 reference loudness (-18 LUFS).
+    public static let standardReferenceLUFS: Double = -18.0
+
     public let trackGainDB: Double
     public let trackPeak: Double?
+    public let albumGainDB: Double?
+    public let albumPeak: Double?
+    public let integratedLUFS: Double?
 
-    public init(trackGainDB: Double, trackPeak: Double? = nil) {
+    public init(
+        trackGainDB: Double,
+        trackPeak: Double? = nil,
+        albumGainDB: Double? = nil,
+        albumPeak: Double? = nil,
+        integratedLUFS: Double? = nil
+    ) {
         self.trackGainDB = max(-12.0, min(12.0, trackGainDB.isFinite ? trackGainDB : 0))
         if let peak = trackPeak, peak.isFinite, peak > 0 {
             self.trackPeak = peak
         } else {
             self.trackPeak = nil
         }
+        if let albumGain = albumGainDB, albumGain.isFinite {
+            self.albumGainDB = max(-12.0, min(12.0, albumGain))
+        } else {
+            self.albumGainDB = nil
+        }
+        if let aPeak = albumPeak, aPeak.isFinite, aPeak > 0 {
+            self.albumPeak = aPeak
+        } else {
+            self.albumPeak = nil
+        }
+        if let lufs = integratedLUFS, lufs.isFinite {
+            self.integratedLUFS = lufs
+        } else {
+            self.integratedLUFS = nil
+        }
     }
 
-    /// Computes peak-safe gain in dB preventing clipping above `0 dBFS` when peak metadata is available.
+    /// Computes peak-safe track gain in dB preventing clipping above `0 dBFS` when peak metadata is available.
     public var effectiveSafeGainDB: Double {
-        var gain = trackGainDB
-        if let peak = trackPeak, peak > 0 {
+        Self.applyPeakGuard(gainDB: trackGainDB, peak: trackPeak)
+    }
+
+    /// Computes peak-safe gain in dB for the requested ReplayGain mode and target LUFS.
+    /// - Parameters:
+    ///   - mode: Off, track, album, or auto (prefers album gain when available and `preferAlbumInAuto` is true).
+    ///   - targetLUFS: Desired integrated playback loudness (e.g. `-14.0` LUFS for streaming standard, `-18.0` LUFS for ReplayGain 2.0).
+    ///   - preampDB: Additional ReplayGain preamp trim in dB.
+    ///   - preferAlbumInAuto: Whether `.auto` mode should prefer album gain (e.g., when playing an album sequentially).
+    ///   - preventClipping: Caps positive gain to keep peak below `0 dBFS`.
+    public func effectiveSafeGainDB(
+        mode: ReplayGainMode,
+        targetLUFS: Double = LoudnessSettings.defaultTargetLUFS,
+        preampDB: Double = 0.0,
+        preferAlbumInAuto: Bool = true,
+        preventClipping: Bool = true
+    ) -> Double {
+        guard mode != .off else { return 0 }
+        let safeTarget = LoudnessSettings.normalizedTargetLUFS(targetLUFS)
+        let safePreamp = preampDB.isFinite ? max(-6.0, min(6.0, preampDB)) : 0.0
+
+        let useAlbum: Bool
+        switch mode {
+        case .off:
+            return 0
+        case .track:
+            useAlbum = false
+        case .album:
+            useAlbum = (albumGainDB != nil)
+        case .auto:
+            useAlbum = preferAlbumInAuto && (albumGainDB != nil)
+        }
+
+        let baseGain: Double
+        let peak: Double?
+        if useAlbum, let aGain = albumGainDB {
+            baseGain = aGain + (safeTarget - Self.standardReferenceLUFS)
+            peak = albumPeak ?? trackPeak
+        } else if let lufs = integratedLUFS {
+            baseGain = safeTarget - lufs
+            peak = trackPeak
+        } else {
+            baseGain = trackGainDB + (safeTarget - Self.standardReferenceLUFS)
+            peak = trackPeak
+        }
+
+        let total = baseGain + safePreamp
+        if preventClipping {
+            return Self.applyPeakGuard(gainDB: total, peak: peak)
+        }
+        return max(-12.0, min(12.0, total.isFinite ? total : 0))
+    }
+
+    private static func applyPeakGuard(gainDB: Double, peak: Double?) -> Double {
+        var gain = gainDB.isFinite ? gainDB : 0
+        if let peak, peak > 0 {
             let maxGainBeforeClipDB = -20.0 * log10(peak)
             if maxGainBeforeClipDB.isFinite {
                 gain = min(gain, maxGainBeforeClipDB)
@@ -27,8 +127,8 @@ public struct ReplayGainInfo: Equatable, Sendable {
     }
 }
 
-/// Parses ReplayGain (`REPLAYGAIN_TRACK_GAIN`, `REPLAYGAIN_TRACK_PEAK`), R128 (`R128_TRACK_GAIN`),
-/// and Apple Sound Check (`iTunNORM`) metadata tags from audio files or raw tag dictionaries.
+/// Parses ReplayGain (`REPLAYGAIN_TRACK_GAIN`, `REPLAYGAIN_ALBUM_GAIN`, peaks), R128 (`R128_TRACK_GAIN`,
+/// `R128_ALBUM_GAIN`), and Apple Sound Check (`iTunNORM`) metadata tags from audio files or raw tag dictionaries.
 public enum ReplayGainReader {
     public static func parse(tags: [String: String]) -> ReplayGainInfo? {
         var normalized: [String: String] = [:]
@@ -36,25 +136,47 @@ public enum ReplayGainReader {
             normalized[k.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()] = v.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        var gainDB: Double?
+        var trackGainDB: Double?
         if let rawGain = normalized["REPLAYGAIN_TRACK_GAIN"] ?? normalized["TXXX:REPLAYGAIN_TRACK_GAIN"] {
-            gainDB = parseDecibelString(rawGain)
+            trackGainDB = parseDecibelString(rawGain)
         } else if let r128 = normalized["R128_TRACK_GAIN"], let q78 = Double(r128) {
             // Opus R128_TRACK_GAIN is Q7.8 fixed-point dB relative to -23 LUFS (+5 dB aligns to -18 LUFS ReplayGain target).
-            gainDB = (q78 / 256.0) + 5.0
+            trackGainDB = (q78 / 256.0) + 5.0
         } else if let iTunNORM = normalized["ITUNNORM"] {
-            gainDB = parseITunNORM(iTunNORM)
+            trackGainDB = parseITunNORM(iTunNORM)
         }
 
-        guard let gainDB, gainDB.isFinite else { return nil }
-        let peak: Double?
+        var albumGainDB: Double?
+        if let rawAlbumGain = normalized["REPLAYGAIN_ALBUM_GAIN"] ?? normalized["TXXX:REPLAYGAIN_ALBUM_GAIN"] {
+            albumGainDB = parseDecibelString(rawAlbumGain)
+        } else if let r128Album = normalized["R128_ALBUM_GAIN"], let q78 = Double(r128Album) {
+            albumGainDB = (q78 / 256.0) + 5.0
+        }
+
+        guard let resolvedTrackGain = trackGainDB ?? albumGainDB, resolvedTrackGain.isFinite else { return nil }
+
+        let trackPeak: Double?
         if let rawPeak = normalized["REPLAYGAIN_TRACK_PEAK"] ?? normalized["TXXX:REPLAYGAIN_TRACK_PEAK"],
            let p = Double(rawPeak), p > 0 {
-            peak = p
+            trackPeak = p
         } else {
-            peak = nil
+            trackPeak = nil
         }
-        return ReplayGainInfo(trackGainDB: gainDB, trackPeak: peak)
+
+        let albumPeak: Double?
+        if let rawAlbumPeak = normalized["REPLAYGAIN_ALBUM_PEAK"] ?? normalized["TXXX:REPLAYGAIN_ALBUM_PEAK"],
+           let p = Double(rawAlbumPeak), p > 0 {
+            albumPeak = p
+        } else {
+            albumPeak = nil
+        }
+
+        return ReplayGainInfo(
+            trackGainDB: resolvedTrackGain,
+            trackPeak: trackPeak,
+            albumGainDB: albumGainDB,
+            albumPeak: albumPeak
+        )
     }
 
     public static func parseDecibelString(_ raw: String) -> Double? {
@@ -104,8 +226,14 @@ public enum ReplayGainReader {
                         tagMap["REPLAYGAIN_TRACK_GAIN"] = val
                     } else if combinedKey.contains("REPLAYGAIN_TRACK_PEAK") {
                         tagMap["REPLAYGAIN_TRACK_PEAK"] = val
+                    } else if combinedKey.contains("REPLAYGAIN_ALBUM_GAIN") {
+                        tagMap["REPLAYGAIN_ALBUM_GAIN"] = val
+                    } else if combinedKey.contains("REPLAYGAIN_ALBUM_PEAK") {
+                        tagMap["REPLAYGAIN_ALBUM_PEAK"] = val
                     } else if combinedKey.contains("R128_TRACK_GAIN") {
                         tagMap["R128_TRACK_GAIN"] = val
+                    } else if combinedKey.contains("R128_ALBUM_GAIN") {
+                        tagMap["R128_ALBUM_GAIN"] = val
                     } else if combinedKey.contains("ITUNNORM") {
                         tagMap["ITUNNORM"] = val
                     }
@@ -113,5 +241,21 @@ public enum ReplayGainReader {
             }
         }
         return parse(tags: tagMap)
+    }
+
+    /// Resolves ReplayGain metadata from embedded tags first, falling back to ITU-R BS.1770 LUFS scanning + cache.
+    public static func resolveGainInfo(
+        for fileURL: URL,
+        cacheKey: String? = nil,
+        targetLUFS: Double = LoudnessSettings.defaultTargetLUFS,
+        analyzer: LoudnessAnalyzer = .shared
+    ) async -> ReplayGainInfo? {
+        if let tagged = await read(from: fileURL) {
+            return tagged
+        }
+        if let measurement = try? await analyzer.analyzeAndCache(fileURL: fileURL, cacheKey: cacheKey) {
+            return measurement.toReplayGainInfo(targetLUFS: targetLUFS)
+        }
+        return nil
     }
 }
