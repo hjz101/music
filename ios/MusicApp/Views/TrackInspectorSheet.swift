@@ -222,7 +222,9 @@ struct TrackInspectorSheet: View {
                             let route = env.playbackRouteDisplay(for: resolverId)
                             infoRow("播放通道", value: route.detailLabel)
                         }
-                        if let quality = activeQuality {
+                        if let format = env.playerService.localFileFormat(for: activeTrack) {
+                            infoRow("文件格式", value: format)
+                        } else if let quality = activeQuality {
                             infoRow("当前音质档位", value: quality.displayName)
                         }
                         if let duration = activeTrack.duration, duration > 0 {

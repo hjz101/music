@@ -192,6 +192,23 @@ public final class AudioPlayerService {
     }
     public var sandboxLocalPreloadLookup: (@MainActor (Track) -> ResolvedMediaSource?)?
     public private(set) var activeQuality: AudioQuality?
+    private var resolvedLocalExtension: String?
+
+    /// Local quality tiers are used for ranking. The source file determines the displayed format.
+    public func localFileFormat(for track: Track) -> String? {
+        guard track.sourceKind == .local else { return nil }
+        let name = track.rawPayload?["relativePath"]?.stringValue ?? track.rawPayload?["fileName"]?.stringValue
+        let candidates = [lastLoadedTrackKey == trackKey(track) ? resolvedLocalExtension : nil,
+                          track.rawPayload?["fileExtension"]?.stringValue, name.map { ($0 as NSString).pathExtension }]
+        for case let ext? in candidates {
+            let normalized = ext.lowercased()
+            if LocalLibraryManager.supportedExtensions.contains(normalized) {
+                return normalized == "aif" ? "AIFF" : normalized.uppercased()
+            }
+        }
+        return "原文件"
+    }
+
     public private(set) var qualityVerified: Bool = false
     public private(set) var qualityDetail: String?
     public private(set) var activeResolverId: String?
@@ -852,6 +869,7 @@ public final class AudioPlayerService {
     }
 
     public func reloadCurrentWithQuality(_ quality: AudioQuality) {
+        guard currentTrack?.sourceKind != .local else { return }
         preferredQuality = quality
         guard let idx = currentIndex, queue.indices.contains(idx) else { return }
         loadAndPlay(index: idx, seekTo: currentTime, autoResumeBookmark: false)
@@ -1119,6 +1137,7 @@ public final class AudioPlayerService {
         lastPersistedProgressTime = effectiveStartPosition
         duration = track.duration ?? 0
         activeQuality = nil
+        resolvedLocalExtension = nil
         activeResolverId = nil
         abLoopAwaitingReset = false
         abChorusEngine.resetForNewTrack()
@@ -1151,6 +1170,7 @@ public final class AudioPlayerService {
         if let immediateSource = cachedOrOffline ?? reusablePreload?.source {
             let effectiveCacheKey = (cachedOrOffline != nil) ? cacheKey : (reusablePreload?.cacheKey ?? cacheKey)
             activeQuality = immediateSource.quality
+            resolvedLocalExtension = immediateSource.url.isFileURL ? immediateSource.url.pathExtension : nil
             activeResolverId = immediateSource.resolverId
             lastLoadedTrackKey = targetKey
             backend.load(source: immediateSource, cacheKey: effectiveCacheKey)
@@ -1209,6 +1229,7 @@ public final class AudioPlayerService {
                     await MainActor.run { [weak self] in
                         guard let self, self.playbackGeneration == generation else { return }
                         self.activeQuality = resolved.quality
+                        self.resolvedLocalExtension = resolved.url.isFileURL ? resolved.url.pathExtension : nil
                         self.activeResolverId = resolved.resolverId
                         self.lastLoadedTrackKey = self.trackKey(track)
                         self.lastResolvedAt = Date()

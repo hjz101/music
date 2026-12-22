@@ -45,6 +45,32 @@ private func makeTrack(_ id: String) -> Track {
 
 @Suite("AudioPlayerService")
 struct AudioPlayerServiceTests {
+    @Test @MainActor func localFileFormatDoesNotChangeOnlineQualityOrRestartPlayback() {
+        let backend = MockAudioPlayerBackend()
+        let service = AudioPlayerService(
+            backend: backend, originProviderLookup: { _ in nil }, resolversProvider: { [] },
+            localMediaLookup: { _, _ in
+                ResolvedMediaSource(url: URL(fileURLWithPath: "/tmp/test.WAV"), quality: .flac,
+                                    isLocalFile: true, resolverId: "local")
+            }
+        )
+        let local = Track(id: "1", sourceId: "local.single", sourceKind: .local, title: "Test", artist: "",
+                          rawPayload: ["fileExtension": .string("flac")])
+        service.preferredQuality = .q320k
+        service.play(tracks: [local])
+        service.reloadCurrentWithQuality(.hires)
+        #expect(backend.loadedSources.count == 1)
+        #expect(service.preferredQuality == .q320k)
+        #expect(service.activeQuality == .flac)
+        #expect(service.localFileFormat(for: local) == "WAV")
+        let folder = Track(id: "1", sourceId: "local.folder.a", sourceKind: .local, title: "Test", artist: "",
+                           rawPayload: ["relativePath": .string("live/01.AiF")])
+        #expect(service.localFileFormat(for: folder) == "AIFF")
+        #expect(service.localFileFormat(for: makeTrack("1")) == nil)
+        service.clearQueue()
+        #expect(service.localFileFormat(for: local) == "FLAC")
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func changingQueueSavesProgressForOutgoingTrack(removeCurrent: Bool) {
         let backend = MockAudioPlayerBackend()

@@ -457,7 +457,7 @@ struct NowPlayingRecommendPage: View {
         } else if track.sourceKind == .local {
             parts.append("本地曲库")
         }
-        let quality = (player.activeQuality ?? player.preferredQuality).displayName
+        let quality = player.localFileFormat(for: track) ?? (player.activeQuality ?? player.preferredQuality).displayName
         parts.append(quality)
         if let detail = player.qualityDetail, !detail.isEmpty {
             parts.append(detail)

@@ -60,7 +60,7 @@ final class LiveActivityCoordinator {
 
         let isPlaying = player.status == .playing
         let quality = player.activeQuality ?? player.preferredQuality
-        let qualityLabel = Self.qualityBadgeText(quality)
+        let qualityLabel = player.localFileFormat(for: track) ?? Self.qualityBadgeText(quality)
         let artworkName = cachedArtworkFileName
         let snapshot = SharedNowPlayingSnapshot(
             trackId: trackKey,

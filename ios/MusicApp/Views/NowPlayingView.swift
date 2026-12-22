@@ -934,11 +934,12 @@ struct NowPlayingView: View {
     // MARK: - Top Unified Glass Capsules & More Tools Sheet
 
     private func polaroidQualityBadge(player: AudioPlayerService, track: Track?) -> String {
-        let quality = compactQualityLabel(player.activeQuality ?? player.preferredQuality)
+        let localFormat = track.flatMap { player.localFileFormat(for: $0) }
+        let quality = localFormat ?? compactQualityLabel(player.activeQuality ?? player.preferredQuality)
         if let album = track?.album?.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty {
             return "\(quality) · \(album)"
         }
-        return "\(quality) · HI-FI"
+        return localFormat ?? "\(quality) · HI-FI"
     }
 
     @ViewBuilder
@@ -946,7 +947,8 @@ struct NowPlayingView: View {
         let displayedQuality = player.activeQuality ?? player.preferredQuality
         let _ = env.longAudioBookmarkStore.revision
         let activeRate = player.effectivePlaybackRate
-        let qualityShort = compactQualityLabel(displayedQuality)
+        let localFormat = track.flatMap { player.localFileFormat(for: $0) }
+        let qualityShort = localFormat ?? compactQualityLabel(displayedQuality)
         let qualityText: String = {
             if let detail = player.qualityDetail, !detail.isEmpty {
                 return "\(qualityShort) · \(detail)"
@@ -1042,20 +1044,24 @@ struct NowPlayingView: View {
                 Label("通道：\(routeDisplay.detailLabel)", systemImage: routeDisplay.icon)
             }
 
-            Menu {
-                ForEach(AudioQuality.allCases, id: \.self) { quality in
-                    Button {
-                        player.reloadCurrentWithQuality(quality)
-                    } label: {
-                        if quality == displayedQuality {
-                            Label(quality.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(quality.displayName)
+            if let localFormat {
+                Label("文件格式：\(localFormat)", systemImage: "music.note")
+            } else {
+                Menu {
+                    ForEach(AudioQuality.allCases, id: \.self) { quality in
+                        Button {
+                            player.reloadCurrentWithQuality(quality)
+                        } label: {
+                            if quality == displayedQuality {
+                                Label(quality.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(quality.displayName)
+                            }
                         }
                     }
+                } label: {
+                    Label("切换音质（\(displayedQuality.displayName)）", systemImage: "hifispeaker")
                 }
-            } label: {
-                Label("切换音质（\(displayedQuality.displayName)）", systemImage: "hifispeaker")
             }
 
             Menu {
@@ -1135,7 +1141,8 @@ struct NowPlayingView: View {
             .background(AppTheme.surfacePill, in: Capsule())
             .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
         }
-        .accessibilityLabel("切换音质与倍速")
+        .accessibilityLabel(localFormat == nil ? "切换音质与倍速" : "文件格式与倍速")
+        .accessibilityValue(pillTitle)
     }
 
     private func topUnifiedActionCapsule(player: AudioPlayerService) -> some View {
