@@ -55,6 +55,54 @@ struct M6ListeningToolsTests {
         #expect(service.abLoop == nil)
     }
 
+    @Test("A-B controls and shortcut share one range, including manual seek and finite EOF loops")
+    @MainActor
+    func abLoopSharedControls() throws {
+        let backend = M6ToolBackend()
+        let service = AudioPlayerService(
+            backend: backend, originProviderLookup: { _ in nil }, resolversProvider: { [] },
+            localMediaLookup: { _, q in ResolvedMediaSource(url: URL(fileURLWithPath: "/tmp/ab.wav"), quality: q, resolverId: "local") }
+        )
+        let tracks = ["a", "b"].map { Track(id: $0, sourceId: "local", sourceKind: .local, title: $0, artist: "X", duration: 10) }
+        service.play(tracks: tracks)
+        let engine = service.abChorusEngine
+        #expect(service.setABLoopRange(start: 1, end: 3, maxLoops: 3))
+        backend.onTimeUpdate?(3.1)
+        #expect(engine.abState.completedLoops == 1)
+        backend.onTimeUpdate?(1.1)
+        engine.nudgeA(by: 0.5, trackDuration: 10)
+        #expect(service.abLoop == ABLoopRange(start: 1.5, end: 3))
+        #expect(engine.abState.completedLoops == 1)
+        service.cycleABLoop()
+        let seeks = backend.seeks
+        backend.onTimeUpdate?(3.2)
+        #expect(backend.seeks == seeks)
+        #expect(!engine.abState.isActive)
+        service.clearABLoop()
+        backend.onTimeUpdate?(2)
+        service.cycleABLoop()
+        #expect(engine.abState.phase == .markASet(start: 2))
+        backend.onTimeUpdate?(4)
+        service.cycleABLoop()
+        #expect(engine.abState.isLooping)
+        service.seek(to: 5)
+        #expect(!engine.abState.isActive)
+        #expect(service.setABLoopRange(start: 1, end: 9, maxLoops: 3))
+        service.markABStart()
+        #expect(service.abLoop == ABLoopRange(start: 5, end: nil))
+        backend.onTimeUpdate?(6)
+        #expect(service.markABEnd(maxLoops: 3))
+        #expect(backend.seeks.last == 5)
+        #expect(engine.abState.maxLoops == 3)
+        #expect(service.setABLoopRange(start: 2, end: 10, maxLoops: 2))
+        backend.onDidPlayToEnd?()
+        #expect(engine.abState.completedLoops == 1)
+        backend.onTimeUpdate?(2.1)
+        backend.onDidPlayToEnd?()
+        #expect(service.currentTrack?.id == "b")
+        #expect(service.abLoop == nil)
+    }
+
     @Test("EqualizerDSP applies preamp gain (+6dB / -6dB) and decodes legacy JSON without preampGainDB")
     func preampGainAndLegacyDecode() throws {
         let legacyJSON = Data(#"{"isEnabled":true,"preset":"flat","bandGainsDB":[0,0,0,0,0]}"#.utf8)

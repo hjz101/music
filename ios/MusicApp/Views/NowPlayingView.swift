@@ -297,17 +297,9 @@ struct NowPlayingView: View {
             }
         }
         .sheet(isPresented: $showPitchAndABSheet) {
-            PitchAndABControlSheet(
-                engine: player.abChorusEngine,
-                onApplyABLoop: { start, end, maxLoops in
-                    player.setABLoopRange(start: start, end: end, maxLoops: maxLoops)
-                },
-                onClearABLoop: {
-                    player.clearABLoop()
-                }
-            )
-            .environment(env)
-            .preferredColorScheme(env.appearanceMode.colorScheme)
+            PitchAndABControlSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
         }
         .sheet(isPresented: $showTrackCreditsSheet) {
             if let track {

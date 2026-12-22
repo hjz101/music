@@ -573,6 +573,10 @@ public final class ABRepeatAndChorusEngine {
         abMachine.reset()
     }
 
+    func confirmSeekCompleted() {
+        abMachine.confirmSeekCompleted()
+    }
+
     public func onPlaybackTick(_ currentTime: TimeInterval) -> ABRepeatAction {
         abMachine.evaluatePlaybackTime(currentTime)
     }

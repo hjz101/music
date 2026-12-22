@@ -219,7 +219,7 @@ public final class AudioPlayerService {
             }
         }
     }
-    public private(set) var abLoop: ABLoopRange?
+    public var abLoop: ABLoopRange? { abChorusEngine.abState.asABLoopRange }
     public let abChorusEngine = ABRepeatAndChorusEngine()
 
     public var onNowPlayingPresentationChanged: (@MainActor () -> Void)?
@@ -707,7 +707,6 @@ public final class AudioPlayerService {
         playbackGeneration &+= 1
         queue = []
         queueEntryIds = []
-        abLoop = nil
         abLoopAwaitingReset = false
         abChorusEngine.resetForNewTrack()
         pausedByHeadphoneDisconnect = false
@@ -815,8 +814,10 @@ public final class AudioPlayerService {
             silenceDetectedSince = nil
             lastSilenceCheckTime = nil
             abLoopAwaitingReset = false
-            if let loop = abLoop, let end = loop.end, clamped >= end {
-                abLoop = nil
+            if let end = abLoop?.end, clamped >= end {
+                clearABLoop()
+            } else if abLoop != nil {
+                abChorusEngine.confirmSeekCompleted()
             }
         } else {
             abLoopAwaitingReset = true
@@ -966,33 +967,30 @@ public final class AudioPlayerService {
     }
 
     public func cycleABLoop() {
-        guard currentTrack != nil else {
-            abLoop = nil
-            abLoopAwaitingReset = false
-            return
-        }
-        if let existing = abLoop {
-            if existing.end == nil {
-                if currentTime > existing.start + 0.5 {
-                    abLoop = ABLoopRange(start: existing.start, end: currentTime)
-                    invalidatePreload()
-                    performSeek(to: existing.start, isLoopJump: true)
-                } else {
-                    abLoop = nil
-                    abLoopAwaitingReset = false
-                }
-            } else {
-                abLoop = nil
-                abLoopAwaitingReset = false
-            }
-        } else {
-            abLoopAwaitingReset = false
-            abLoop = ABLoopRange(start: max(0, currentTime), end: nil)
+        guard currentTrack != nil else { return clearABLoop() }
+        abLoopAwaitingReset = false
+        if case .looping(let start, _, _, _) = abChorusEngine.cycleAB(at: currentTime) {
+            invalidatePreload()
+            performSeek(to: start, isLoopJump: true)
         }
     }
 
+    public func markABStart() {
+        clearABLoop()
+        guard currentTrack != nil else { return }
+        abChorusEngine.markA(at: currentTime)
+    }
+
+    @discardableResult
+    public func markABEnd(maxLoops: Int?) -> Bool {
+        guard currentTrack != nil, let start = abLoop?.start,
+              abChorusEngine.markB(at: currentTime, maxLoops: maxLoops) else { return false }
+        invalidatePreload()
+        performSeek(to: start, isLoopJump: true)
+        return true
+    }
+
     public func clearABLoop() {
-        abLoop = nil
         abLoopAwaitingReset = false
         abChorusEngine.clearAB()
     }
@@ -1002,7 +1000,6 @@ public final class AudioPlayerService {
         guard currentTrack != nil else { return false }
         let ok = abChorusEngine.setABRange(start: start, end: end, maxLoops: maxLoops)
         if ok {
-            abLoop = abChorusEngine.abState.asABLoopRange
             abLoopAwaitingReset = false
             invalidatePreload()
         }
@@ -1115,7 +1112,6 @@ public final class AudioPlayerService {
         duration = track.duration ?? 0
         activeQuality = nil
         activeResolverId = nil
-        abLoop = nil
         abLoopAwaitingReset = false
         abChorusEngine.resetForNewTrack()
         pausedByHeadphoneDisconnect = false
@@ -1646,6 +1642,7 @@ public final class AudioPlayerService {
             if let loop = self.abLoop, let end = loop.end, self.abLoopAwaitingReset {
                 if seconds < end - 0.1 || Date().timeIntervalSince(self.abLoopSeekInitiatedAt) >= 1.0 {
                     self.abLoopAwaitingReset = false
+                    self.abChorusEngine.confirmSeekCompleted()
                 } else {
                     self.lastObservedTime = seconds
                     return
@@ -1664,26 +1661,12 @@ public final class AudioPlayerService {
             self.lastObservedTime = seconds
             self.currentTime = seconds
             self.lastTimeAnchorDate = Date()
-            if self.status == .playing {
-                if self.abChorusEngine.abState.isLooping {
-                    switch self.abChorusEngine.onPlaybackTick(seconds) {
-                    case .seekTo(let target):
-                        self.performSeek(to: target, isLoopJump: true)
-                        return
-                    case .completedAllLoops:
-                        self.abLoop = nil
-                        self.abLoopAwaitingReset = false
-                    case .none:
-                        break
-                    }
-                } else if let loop = self.abLoop,
-                          let end = loop.end,
-                          seconds >= end {
-                    self.performSeek(to: loop.start, isLoopJump: true)
-                    return
-                }
+            if self.status == .playing, self.abChorusEngine.abState.isLooping,
+               case .seekTo(let target) = self.abChorusEngine.onPlaybackTick(seconds) {
+                self.performSeek(to: target, isLoopJump: true)
+                return
             }
-            let isABLooping = self.abLoop?.isComplete == true || self.abChorusEngine.abState.isLooping
+            let isABLooping = self.abChorusEngine.abState.isLooping
             if !isABLooping && self.status == .playing {
                 let countdownFade = SleepEnhancementController.shared.trackCountdownFadeVolumeFactor(
                     currentTrackTime: seconds,
@@ -1783,12 +1766,15 @@ public final class AudioPlayerService {
         }
         backend.onDidPlayToEnd = { [weak self] in
             guard let self, self.status == .playing else { return }
-            if (self.abLoop?.isComplete == true || self.abChorusEngine.abState.isLooping),
-               self.sleepTimerMode != .endOfTrack {
-                let target = self.abChorusEngine.abState.startTime ?? self.abLoop?.start ?? 0
-                self.performSeek(to: target, isLoopJump: true)
-                self.backend.play()
-                return
+            if let end = self.abLoop?.end, self.sleepTimerMode != .endOfTrack {
+                // A periodic tick at B and EOF can describe the same pass. Count it only once.
+                if self.abLoopAwaitingReset && Date().timeIntervalSince(self.abLoopSeekInitiatedAt) < 1 { return }
+                self.abChorusEngine.confirmSeekCompleted()
+                if case .seekTo(let target) = self.abChorusEngine.onPlaybackTick(end) {
+                    self.performSeek(to: target, isLoopJump: true)
+                    self.backend.play()
+                    return
+                }
             }
             if SleepEnhancementController.shared.handleTrackDidFinish() == .stopNow {
                 self.pause()

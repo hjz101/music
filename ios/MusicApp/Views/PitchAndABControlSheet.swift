@@ -7,14 +7,9 @@ struct PitchAndABControlSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
 
-    /// Optional shared engine supplied by Phase 2 integrator; falls back to an internal instance.
-    @State private var engine: ABRepeatAndChorusEngine
+    private var engine: ABRepeatAndChorusEngine { env.playerService.abChorusEngine }
     @State private var selectedMaxLoops: Int? = nil
     @State private var statusBanner: String?
-
-    private let onPitchShiftChanged: ((PitchShiftSettings) -> Void)?
-    private let onApplyABLoop: ((TimeInterval, TimeInterval, Int?) -> Void)?
-    private let onClearABLoop: (() -> Void)?
 
     private let pitchPresets: [(label: String, semitones: Double)] = [
         ("-5 降纯四", -5),
@@ -34,18 +29,6 @@ struct PitchAndABControlSheet: View {
         ("5 次", 5),
         ("10 次", 10)
     ]
-
-    init(
-        engine: ABRepeatAndChorusEngine? = nil,
-        onPitchShiftChanged: ((PitchShiftSettings) -> Void)? = nil,
-        onApplyABLoop: ((TimeInterval, TimeInterval, Int?) -> Void)? = nil,
-        onClearABLoop: (() -> Void)? = nil
-    ) {
-        self._engine = State(initialValue: engine ?? ABRepeatAndChorusEngine())
-        self.onPitchShiftChanged = onPitchShiftChanged
-        self.onApplyABLoop = onApplyABLoop
-        self.onClearABLoop = onClearABLoop
-    }
 
     var body: some View {
         NavigationStack {
@@ -86,7 +69,7 @@ struct PitchAndABControlSheet: View {
                 }
             }
             .onAppear {
-                syncFromPlayerABLoop()
+                selectedMaxLoops = engine.abState.maxLoops
             }
         }
     }
@@ -300,18 +283,10 @@ struct PitchAndABControlSheet: View {
                     title: "起点 A",
                     time: state.startTime,
                     onMark: {
-                        let now = env.playerService.currentTime
-                        engine.markA(at: now)
-                        if env.playerService.abLoop?.end != nil {
-                            env.playerService.clearABLoop()
-                        }
-                        if env.playerService.abLoop == nil {
-                            env.playerService.cycleABLoop()
-                        }
+                        env.playerService.markABStart()
                     },
                     onNudge: { delta in
                         engine.nudgeA(by: delta, trackDuration: duration)
-                        notifyLoopRangeChanged()
                     }
                 )
 
@@ -320,11 +295,7 @@ struct PitchAndABControlSheet: View {
                     time: state.endTime,
                     onMark: {
                         let now = env.playerService.currentTime
-                        if engine.markB(at: now, maxLoops: selectedMaxLoops) {
-                            if env.playerService.abLoop?.end == nil {
-                                env.playerService.cycleABLoop()
-                            }
-                            notifyLoopRangeChanged()
+                        if env.playerService.markABEnd(maxLoops: selectedMaxLoops) {
                             statusBanner = "已开启 A-B 循环（\(formatTime(engine.abState.startTime ?? 0)) – \(formatTime(now))）"
                         } else {
                             statusBanner = "请先设 A 点，且 B 点需晚于 A 点至少 0.5 秒"
@@ -332,7 +303,6 @@ struct PitchAndABControlSheet: View {
                     },
                     onNudge: { delta in
                         engine.nudgeB(by: delta, trackDuration: duration)
-                        notifyLoopRangeChanged()
                     }
                 )
             }
@@ -344,7 +314,6 @@ struct PitchAndABControlSheet: View {
                     Button {
                         selectedMaxLoops = opt.value
                         engine.setMaxLoops(opt.value)
-                        notifyLoopRangeChanged()
                     } label: {
                         Text(opt.label)
                             .font(.caption2.weight(.semibold))
@@ -358,11 +327,9 @@ struct PitchAndABControlSheet: View {
 
                 Spacer()
 
-                if state.isActive || env.playerService.abLoop != nil {
+                if state.isActive {
                     Button(role: .destructive) {
-                        engine.clearAB()
                         env.playerService.clearABLoop()
-                        onClearABLoop?()
                         statusBanner = "已清除 A-B 复读区间"
                     } label: {
                         Label("清除", systemImage: "xmark.circle")
@@ -471,8 +438,7 @@ struct PitchAndABControlSheet: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        if engine.applyDetectedChorusAsABLoop(maxLoops: selectedMaxLoops) {
-                            notifyLoopRangeChanged()
+                        if env.playerService.setABLoopRange(start: chorus.startTime, end: chorus.endTime, maxLoops: selectedMaxLoops) {
                             env.playerService.seek(to: chorus.startTime)
                             statusBanner = "已将副歌段设为 A-B 复读区间"
                         }
@@ -543,22 +509,6 @@ struct PitchAndABControlSheet: View {
         var next = env.equalizerSettings
         next.pitchShift = nextPitch
         env.equalizerSettings = next
-        onPitchShiftChanged?(nextPitch)
-    }
-
-    private func syncFromPlayerABLoop() {
-        guard let existing = env.playerService.abLoop else { return }
-        if let end = existing.end, end > existing.start {
-            engine.setABRange(start: existing.start, end: end, maxLoops: selectedMaxLoops)
-        } else {
-            engine.markA(at: existing.start)
-        }
-    }
-
-    private func notifyLoopRangeChanged() {
-        if let start = engine.abState.startTime, let end = engine.abState.endTime {
-            onApplyABLoop?(start, end, engine.abState.maxLoops)
-        }
     }
 
     private func runChorusDetection() async {
