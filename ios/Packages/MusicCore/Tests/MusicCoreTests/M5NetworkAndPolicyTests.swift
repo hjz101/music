@@ -42,6 +42,48 @@ private final class M5StubDownloadTransport: FileDownloadTransport, @unchecked S
 
 @Suite("M5 Network Policy & Data Saver Tests")
 struct M5NetworkAndPolicyTests {
+    @Test("Automatic offline sync reacts to Wi-Fi and playlist changes without resuming user pauses")
+    @MainActor
+    func automaticPlaylistWiFiTransition() throws {
+        let schema = Schema([DownloadedTrackRecord.self])
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manager = DownloadManager(modelContext: container.mainContext, downloadsDirectory: dir,
+            maxConcurrentDownloads: 1, transport: M5StubDownloadTransport(),
+            originProviderLookup: { _ in nil }, resolversProvider: { [M5QualityRecordingResolver()] })
+        let local = Track(id: "x", sourceId: "local", sourceKind: .local, title: "本地", artist: "A")
+        let songs = ["a", "b", "c", "manual"].map { Track(id: $0, sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: $0, artist: "A") }
+        let list = UserPlaylistRecord(name: "同步", tracksJSON: try JSONEncoder().encode([songs[0], local, songs[1]]))
+        let other = UserPlaylistRecord(name: "另一张", tracksJSON: try JSONEncoder().encode([songs[1], songs[2]]))
+        var enabled: Set<String> = [list.playlistId]
+        func sync(_ wifi: Bool) -> Int {
+            manager.synchronizeAutoOffline(playlists: [list, other], enabledIDs: enabled, wiFiAvailable: wifi, preferredQuality: .flac)
+        }
+        defer { manager.pauseAll() }
+        #expect(sync(false) == 0)
+        #expect(manager.activeTasks.isEmpty)
+        #expect(sync(true) == 2)
+        #expect(manager.taskStatus(for: local) == nil)
+        #expect(sync(true) == 0)
+        manager.pause(trackKey: DownloadManager.trackKey(songs[1]))
+        #expect(sync(false) == 0)
+        manager.resumeAll()
+        #expect(manager.taskStatus(for: songs[0]) == .paused)
+        manager.enqueue(track: songs[3], preferredQuality: .q320k)
+        #expect(manager.taskStatus(for: songs[3]) == .downloading(0))
+        enabled.insert(other.playlistId)
+        #expect(sync(true) == 1)
+        #expect(manager.taskStatus(for: songs[1]) == .paused)
+        #expect(manager.taskStatus(for: songs[0]) == .queued)
+        list.tracksJSON = Data("[]".utf8)
+        #expect(sync(true) == 0)
+        #expect(manager.taskStatus(for: songs[0]) == nil)
+        enabled.removeAll()
+        #expect(sync(true) == 0)
+        #expect(manager.activeTasks.map(\.track.id) == ["manual"])
+    }
+
     @Test("DataSaverSettings caps cellular quality without upgrading lower preference and leaves Wi-Fi uncapped")
     func dataSaverQualityCappingLogic() {
         let settings = DataSaverSettings(cellularQualityCap: .q320k, wifiOnlyDownloads: true)

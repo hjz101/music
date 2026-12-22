@@ -28,7 +28,8 @@ public struct DataSaverSettings: Codable, Equatable, Sendable {
 @Observable
 @MainActor
 public final class NetworkMonitor {
-    public private(set) var isConnected: Bool = true
+    public private(set) var isConnected: Bool = false
+    public private(set) var isUnmeteredWiFi = false
     public private(set) var isCellular: Bool = false
     public var onNetworkChanged: (@MainActor (_ isConnected: Bool, _ isCellular: Bool) -> Void)?
 
@@ -45,9 +46,11 @@ public final class NetworkMonitor {
         monitor.pathUpdateHandler = { [weak owner] path in
             let connected = (path.status == .satisfied)
             let cellular = path.usesInterfaceType(.cellular) || path.isExpensive
+            let wifi = connected && path.usesInterfaceType(.wifi) && !cellular
             Task { @MainActor [weak owner] in
                 guard let owner else { return }
-                let changed = (owner.isConnected != connected) || (owner.isCellular != cellular)
+                let changed = (owner.isConnected != connected) || (owner.isCellular != cellular) || owner.isUnmeteredWiFi != wifi
+                owner.isUnmeteredWiFi = wifi
                 owner.isConnected = connected
                 owner.isCellular = cellular
                 if changed {

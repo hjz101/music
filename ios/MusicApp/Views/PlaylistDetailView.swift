@@ -369,11 +369,11 @@ struct PlaylistDetailView: View {
                         Button {
                             let next = !autoOffline
                             env.playlistOfflineSyncStore.setAutoOffline(next, for: playlistId)
+                            let count = env.syncAutoOfflinePlaylists()
                             if next {
-                                let count = env.syncAutoOfflinePlaylistIfOnWiFi(playlistId: playlistId)
                                 noticeMessage = count > 0
                                     ? "已开启 Wi-Fi 自动离线保活，正在缓存 \(count) 首缺失曲目"
-                                    : (env.networkMonitor.isCellular ? "已开启 Wi-Fi 自动离线保活（连上 Wi-Fi 后自动缓存）" : "已开启 Wi-Fi 自动离线保活，歌单曲目均已离线")
+                                    : (!env.networkMonitor.isUnmeteredWiFi ? "已开启，回到前台并连接非计费 Wi-Fi 后自动缓存" : "已开启 Wi-Fi 自动离线，暂无新增下载任务")
                             } else {
                                 noticeMessage = "已关闭此歌单的 Wi-Fi 自动离线保活"
                             }
@@ -422,7 +422,7 @@ struct PlaylistDetailView: View {
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
         .onAppear {
-            _ = env.syncAutoOfflinePlaylistIfOnWiFi(playlistId: playlistId)
+            env.syncAutoOfflinePlaylists()
         }
         .onChange(of: selectedPhotoItem) { _, item in
             guard let item else { return }

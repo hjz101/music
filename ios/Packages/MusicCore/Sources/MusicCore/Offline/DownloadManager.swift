@@ -39,6 +39,7 @@ public struct DownloadTaskItem: Identifiable, Equatable, Sendable {
     public let track: Track
     public let preferredQuality: AudioQuality
     public var status: DownloadTaskStatus
+    fileprivate var automaticWiFiOnly = false
 
     public init(id: String, track: Track, preferredQuality: AudioQuality, status: DownloadTaskStatus) {
         self.id = id
@@ -72,7 +73,9 @@ public final class URLSessionFileDownloadTransport: FileDownloadTransport, @unch
     private static let defaultUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
-    public init() {}
+    private let wifiOnly: Bool
+
+    public init(wifiOnly: Bool = false) { self.wifiOnly = wifiOnly }
 
     public func download(
         url: URL,
@@ -105,6 +108,10 @@ public final class URLSessionFileDownloadTransport: FileDownloadTransport, @unch
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 600
+        if wifiOnly {
+            config.allowsCellularAccess = false
+            config.allowsExpensiveNetworkAccess = false
+        }
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         let downloadTask = session.downloadTask(with: req)
 
@@ -254,6 +261,7 @@ public final class DownloadManager {
     private var runningSwiftTasks: [String: Task<Void, Never>] = [:]
     private var runningTaskTokens: [String: UUID] = [:]
     private var userPausedKeys: Set<String> = []
+    private var automaticWiFiAvailable = false
     private var downloadedByKey: [String: DownloadedTrackRecord] = [:]
 
     public var preferExternalResolvers: Bool {
@@ -319,11 +327,53 @@ public final class DownloadManager {
         return nil
     }
 
+    /// Reconcile only automatic requests. User-initiated downloads retain their own network policy.
+    @discardableResult
+    public func synchronizeAutoOffline(
+        playlists: [UserPlaylistRecord], enabledIDs: Set<String>, wiFiAvailable: Bool, preferredQuality: AudioQuality
+    ) -> Int {
+        let reconnected = wiFiAvailable && !automaticWiFiAvailable
+        automaticWiFiAvailable = wiFiAvailable
+        let tracks = playlists.filter { enabledIDs.contains($0.playlistId) }
+            .flatMap { $0.decodedTracks() }.filter { $0.sourceKind != .local }
+        let wanted = Set(tracks.map(Self.trackKey))
+        for index in activeTasks.indices where activeTasks[index].automaticWiFiOnly {
+            let key = activeTasks[index].id
+            if !wiFiAvailable || !wanted.contains(key) {
+                runningSwiftTasks.removeValue(forKey: key)?.cancel()
+                runningTaskTokens.removeValue(forKey: key)
+                activeTasks[index].status = .paused
+                if !wanted.contains(key) { userPausedKeys.remove(key) }
+            } else if !userPausedKeys.contains(key) {
+                switch activeTasks[index].status {
+                case .paused: activeTasks[index].status = .queued
+                case .failed where reconnected: activeTasks[index].status = .queued
+                default: break
+                }
+            }
+        }
+        activeTasks.removeAll { $0.automaticWiFiOnly && !wanted.contains($0.id) }
+        guard wiFiAvailable else { return 0 }
+        var queued = Set(activeTasks.map(\.id))
+        var count = 0
+        for track in tracks {
+            let key = Self.trackKey(track)
+            guard queued.insert(key).inserted, !isDownloaded(track) else { continue }
+            var item = DownloadTaskItem(id: key, track: track, preferredQuality: preferredQuality, status: .queued)
+            item.automaticWiFiOnly = true
+            activeTasks.append(item)
+            count += 1
+        }
+        pumpQueue()
+        return count
+    }
+
     public func enqueue(track: Track, preferredQuality: AudioQuality) {
         let key = Self.trackKey(track)
         if isDownloaded(track) { return }
         userPausedKeys.remove(key)
         if let idx = activeTasks.firstIndex(where: { $0.id == key }) {
+            activeTasks[idx].automaticWiFiOnly = false
             switch activeTasks[idx].status {
             case .queued, .downloading:
                 return
@@ -455,6 +505,11 @@ public final class DownloadManager {
     }
 
     private func pumpQueue() {
+        if !automaticWiFiAvailable {
+            for index in activeTasks.indices where activeTasks[index].automaticWiFiOnly && activeTasks[index].status == .queued {
+                activeTasks[index].status = .paused
+            }
+        }
         let networkAllowed = canDownloadNow?() ?? true
         if !networkAllowed {
             // Still promote already-cached local files immediately (uses zero network data).
@@ -494,7 +549,8 @@ public final class DownloadManager {
         let failoverLookup = crossSourceTrackLookup
         let cachedCandidate = cachedMediaLookup?(item.track, item.preferredQuality)
         let resolverEngine = playbackResolver
-        let transportRef = transport
+        let transportRef: any FileDownloadTransport = item.automaticWiFiOnly && transport is URLSessionFileDownloadTransport
+            ? URLSessionFileDownloadTransport(wifiOnly: true) : transport
         let destDir = downloadsDirectory
 
         let progressCallback: @Sendable (Double) -> Void = { [weak self] progress in

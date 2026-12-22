@@ -221,6 +221,7 @@ final class AppEnvironment {
     private var lastShakeSkipAt: Date = .distantPast
     private var lastQuickActionsFingerprint: String?
     private var bootstrapTask: Task<Void, Never>?
+    private var downloadSourcesReady = false
     private let dataSaverBox: DataSaverBox
     var isSceneActive: Bool = false
 
@@ -342,7 +343,7 @@ final class AppEnvironment {
             originProviderLookup: providerLookup,
             resolversProvider: combinedResolversProvider,
             canDownloadNow: {
-                dsBox.value.allowsDownload(isCellular: netMonitor.isCellular)
+                netMonitor.isConnected && dsBox.value.allowsDownload(isCellular: netMonitor.isCellular)
             },
             cachedMediaLookup: { track, quality in
                 guard track.sourceKind != .local else { return nil }
@@ -622,6 +623,7 @@ final class AppEnvironment {
         }
         libStore.onLibraryChanged = { [weak self] in
             self?.scheduleSpotlightReindex()
+            self?.syncAutoOfflinePlaylists()
         }
         self.localLibraryManager.onTracksChanged = { [weak self] in
             self?.scheduleSpotlightReindex()
@@ -722,25 +724,15 @@ final class AppEnvironment {
         return updated
     }
 
-    func syncAutoOfflinePlaylistIfOnWiFi(playlistId: String) -> Int {
-        guard playlistOfflineSyncStore.isAutoOfflineEnabled(for: playlistId),
-              !networkMonitor.isCellular,
-              let playlist = libraryStore.playlists.first(where: { $0.playlistId == playlistId }) else {
-            return 0
-        }
-        var enqueued = 0
-        let quality = playerService.preferredQuality
-        for track in playlist.decodedTracks() {
-            guard track.sourceKind != .local,
-                  !downloadManager.isDownloaded(track),
-                  downloadManager.taskStatus(for: track) == nil else {
-                continue
-            }
-            downloadManager.enqueue(track: track, preferredQuality: quality)
-            enqueued += 1
-        }
-        enforceOfflineDownloadStorageCap()
-        return enqueued
+    @discardableResult
+    func syncAutoOfflinePlaylists() -> Int {
+        guard isSceneActive, downloadSourcesReady else { return 0 }
+        let count = downloadManager.synchronizeAutoOffline(
+            playlists: libraryStore.playlists, enabledIDs: playlistOfflineSyncStore.autoOfflinePlaylistIds,
+            wiFiAvailable: networkMonitor.isUnmeteredWiFi, preferredQuality: playerService.preferredQuality
+        )
+        if count > 0 { enforceOfflineDownloadStorageCap() }
+        return count
     }
 
     @discardableResult
@@ -1011,7 +1003,8 @@ final class AppEnvironment {
     }
 
     private func applyDownloadNetworkPolicy() {
-        if isSceneActive && dataSaverSettings.allowsDownload(isCellular: networkMonitor.isCellular) {
+        syncAutoOfflinePlaylists()
+        if isSceneActive && networkMonitor.isConnected && dataSaverSettings.allowsDownload(isCellular: networkMonitor.isCellular) {
             downloadManager.resumeAll()
         } else {
             downloadManager.pauseAll()
@@ -1218,6 +1211,8 @@ final class AppEnvironment {
         }
         let task = Task { @MainActor in
             await pluginManager.loadAllEnabledPlugins()
+            downloadSourcesReady = true
+            syncAutoOfflinePlaylists()
             if UserDefaults.standard.object(forKey: "com.hjz101.music.autoRefreshPluginSubs") == nil
                 || UserDefaults.standard.bool(forKey: "com.hjz101.music.autoRefreshPluginSubs"),
                !pluginManager.subscriptions.isEmpty {
