@@ -462,6 +462,14 @@ public final class AudioPlayerService {
     private var isFadingOut: Bool = false
     private var crossfadeVolumeFactor: Float = 1.0
     private var sleepTimerVolumeFactor: Float = 1.0
+    /// Relative to the user's system volume, independent of crossfade and sleep fades.
+    public private(set) var alarmVolumeFactor: Float = 1
+
+    public func setAlarmVolumeFactor(_ value: Float) {
+        alarmVolumeFactor = value.isFinite ? max(0, min(1, value)) : 1
+        applyCombinedVolume()
+    }
+
     private var trackCountdownVolumeFactor: Float = 1.0
     private var lastLoadedTrackKey: String?
     private var lastResolvedAt: Date?
@@ -1951,7 +1959,7 @@ public final class AudioPlayerService {
 
     private func applyCombinedVolume() {
         let effective = max(0.0, min(1.0, min(crossfadeVolumeFactor, min(sleepTimerVolumeFactor, trackCountdownVolumeFactor))))
-        backend.setVolume(effective)
+        backend.setVolume(effective * alarmVolumeFactor)
     }
 
     private func flushPendingListenSeconds() {

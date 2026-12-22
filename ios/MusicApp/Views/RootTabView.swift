@@ -40,6 +40,10 @@ struct RootTabView: View {
             }
         }
         .safeAreaInset(edge: .top) {
+            if env.musicAlarmStore.activeRingingAlarmId != nil {
+                Button("停止音乐闹钟", systemImage: "alarm.fill") { env.stopMusicAlarm() }
+                    .buttonStyle(.borderedProminent)
+            }
             if let banner = env.shareImportBanner {
                 HStack(spacing: 10) {
                     Image(systemName: "square.and.arrow.down.fill")

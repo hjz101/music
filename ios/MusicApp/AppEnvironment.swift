@@ -980,6 +980,7 @@ final class AppEnvironment {
         playerService.spectrumVisualizerEnabled = spectrumVisualizerEnabled && isForegroundActive
         HapticBeatEngine.shared.handleScenePhaseChanged(isActive: isForegroundActive)
         if isForegroundActive {
+            musicAlarmStore.expireMissedOneShots()
             applyDownloadNetworkPolicy()
             pomodoroManager.tick()
             Task { @MainActor [weak self] in
@@ -1008,6 +1009,47 @@ final class AppEnvironment {
             downloadManager.resumeAll()
         } else {
             downloadManager.pauseAll()
+        }
+    }
+
+    /// Standby, previews and notification taps share the same playback and volume lifecycle.
+    @discardableResult
+    func startMusicAlarm(_ schedule: MusicAlarmSchedule) -> Bool {
+        let tracks: [Track]
+        switch schedule.targetSource {
+        case .favorites:
+            tracks = libraryStore.favorites.isEmpty ? localLibraryManager.allTracks : libraryStore.favorites
+        case .playlist(let id, _):
+            let selected = libraryStore.playlists.first { $0.playlistId == id }?.decodedTracks() ?? []
+            tracks = selected.isEmpty ? libraryStore.favorites : selected
+        case .daily:
+            let pool = libraryStore.favorites + libraryStore.playHistory + localLibraryManager.allTracks
+            var seen = Set<String>()
+            tracks = Array(pool.filter { seen.insert(DownloadManager.trackKey($0)).inserted }.shuffled().prefix(30))
+        }
+        guard !tracks.isEmpty || playerService.currentTrack != nil else { return false }
+        if musicAlarmStore.activeRingingAlarmId != nil { stopMusicAlarm() }
+        let player = playerService
+        musicAlarmStore.startFadeIn(for: schedule, previousVolume: player.alarmVolumeFactor,
+            applyVolume: { [weak player] in player?.setAlarmVolumeFactor($0) },
+            onStartPlayback: { _ in
+                if !tracks.isEmpty { player.play(tracks: tracks, startIndex: 0) }
+                else if player.status != .playing { player.togglePlayPause() }
+            })
+        return true
+    }
+
+    func stopMusicAlarm() {
+        guard musicAlarmStore.activeRingingAlarmId != nil else { return }
+        playerService.pause()
+        musicAlarmStore.stopActiveAlarm()
+    }
+
+    func handleAlarmNotification(identifier: String, deliveredAt: Date) async {
+        await bootstrapIfNeeded()
+        guard let schedule = musicAlarmStore.consumeNotification(identifier: identifier, deliveredAt: deliveredAt) else { return }
+        if !startMusicAlarm(schedule) {
+            shareImportBanner = "音乐闹钟：暂无可播放的唤醒曲目，请先添加歌曲。"
         }
     }
 

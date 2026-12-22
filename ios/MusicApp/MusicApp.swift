@@ -28,6 +28,21 @@ struct MusicApp: App {
                 .task {
                     await env.bootstrapIfNeeded()
                 }
+                .onChange(of: env.playerService.status) { _, status in
+                    guard env.musicAlarmStore.activeRingingAlarmId != nil else { return }
+                    switch status {
+                    case .idle, .paused, .failed: env.musicAlarmStore.stopActiveAlarm()
+                    case .loading, .playing: break
+                    }
+                }
+                .task(id: env.musicAlarmStore.schedules) {
+                    let dates = env.musicAlarmStore.schedules.filter(\.isEnabled).compactMap(\.oneShotFireDate)
+                    guard let first = dates.min() else { return }
+                    do {
+                        try await Task.sleep(for: .seconds(max(0, first.timeIntervalSinceNow + 60)))
+                        env.musicAlarmStore.expireMissedOneShots()
+                    } catch { return }
+                }
                 .onOpenURL { url in
                     Task {
                         await env.handleDeepLink(url)

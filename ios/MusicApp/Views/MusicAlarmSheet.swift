@@ -1,4 +1,3 @@
-import MediaPlayer
 import MusicCore
 import SwiftUI
 import UIKit
@@ -9,22 +8,13 @@ struct MusicAlarmSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var store: MusicAlarmStore
-    private let onResolveTracks: (@MainActor (MusicAlarmTargetSource) async -> [Track])?
-    private let applyVolumeOverride: (@MainActor (Float) -> Void)?
-
     @State private var editingSchedule: MusicAlarmSchedule?
     @State private var showStandbyOverlay = false
     @State private var notificationDenied = false
     @State private var statusBanner: String?
 
-    init(
-        store: MusicAlarmStore = .shared,
-        onResolveTracks: (@MainActor (MusicAlarmTargetSource) async -> [Track])? = nil,
-        applyVolume: (@MainActor (Float) -> Void)? = nil
-    ) {
+    init(store: MusicAlarmStore = .shared) {
         self._store = State(initialValue: store)
-        self.onResolveTracks = onResolveTracks
-        self.applyVolumeOverride = applyVolume
     }
 
     var body: some View {
@@ -78,10 +68,7 @@ struct MusicAlarmSheet: View {
                                 ProgressView(value: store.activeFadeProgress)
                                     .tint(AppTheme.accentPrimary)
                                 Button(role: .destructive) {
-                                    store.stopActiveAlarm { restored in
-                                        applyAlarmVolume(restored)
-                                    }
-                                    env.playerService.pause()
+                                    env.stopMusicAlarm()
                                 } label: {
                                     Label("停止当前唤醒", systemImage: "stop.circle.fill")
                                         .font(.caption.weight(.semibold))
@@ -118,6 +105,7 @@ struct MusicAlarmSheet: View {
                                     .listRowBackground(AppTheme.surfaceRow)
                                     .swipeActions(edge: .trailing) {
                                         Button("删除", role: .destructive) {
+                                            if store.activeRingingAlarmId == schedule.id { env.stopMusicAlarm() }
                                             store.delete(id: schedule.id)
                                             Task { await syncNotifications() }
                                         }
@@ -170,11 +158,11 @@ struct MusicAlarmSheet: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "bolt.badge.clock.fill")
                                     .foregroundStyle(AppTheme.accentMint)
-                                Text("iOS 快捷指令自动化提示（锁屏兜底）")
+                                Text("锁屏与后台提醒")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.textPrimary)
                             }
-                            Text("1. 打开系统「快捷指令」App →「自动化」→「+」→「特定时间」\n2. 设置唤醒时间与重复周期，勾选「立即运行」\n3. 添加操作「打开 App」选择本应用（同时我们已自动注册本地通知，锁屏到点也会弹出提醒，轻点即可开播）。")
+                            Text("允许通知后，锁屏或后台到点会收到系统提醒。轻点提醒才会打开应用并渐入播放。渐入只调节播放器音量，请提前确认手机音量和音频输出设备。")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.textSecondary)
                         }
@@ -204,9 +192,10 @@ struct MusicAlarmSheet: View {
                     initialSchedule: draft,
                     playlists: env.libraryStore.playlists
                 ) { saved in
+                    if store.activeRingingAlarmId == saved.id { env.stopMusicAlarm() }
                     store.update(saved)
                     Task { await syncNotifications() }
-                    statusBanner = "已保存 \(saved.formattedTime)（渐入 \(Int(saved.fadeInDurationSeconds)) 秒）并更新系统提醒"
+                    statusBanner = "已保存 \(saved.formattedTime)（渐入 \(Int(saved.fadeInDurationSeconds)) 秒）"
                 }
             }
             .fullScreenCover(isPresented: $showStandbyOverlay) {
@@ -216,10 +205,7 @@ struct MusicAlarmSheet: View {
                         triggerAlarmPlayback(schedule)
                     },
                     onStopAlarm: {
-                        store.stopActiveAlarm { restored in
-                            applyAlarmVolume(restored)
-                        }
-                        env.playerService.pause()
+                        env.stopMusicAlarm()
                     }
                 )
             }
@@ -271,6 +257,7 @@ struct MusicAlarmSheet: View {
             Toggle("", isOn: Binding(
                 get: { schedule.isEnabled },
                 set: { _ in
+                    if store.activeRingingAlarmId == schedule.id { env.stopMusicAlarm() }
                     store.toggleEnabled(id: schedule.id)
                     Task { await syncNotifications() }
                 }
@@ -284,57 +271,17 @@ struct MusicAlarmSheet: View {
     private func previewFadeIn(schedule: MusicAlarmSchedule) {
         var preview = schedule
         preview.fadeInDurationSeconds = MusicAlarmSchedule.minFadeInSeconds
-        triggerAlarmPlayback(preview)
-        statusBanner = "正在试听 15 秒平滑渐入唤醒（目标音量 \(Int(preview.maxVolume * 100))%）"
+        if env.startMusicAlarm(preview) {
+            statusBanner = "正在试听 15 秒平滑渐入唤醒（目标音量 \(Int(preview.maxVolume * 100))%）"
+        } else {
+            statusBanner = "暂无可播放的唤醒曲目，请先添加歌曲。"
+        }
     }
 
     private func triggerAlarmPlayback(_ schedule: MusicAlarmSchedule) {
-        Task { @MainActor in
-            let tracks = await resolveTracks(for: schedule.targetSource)
-            store.startFadeIn(
-                for: schedule,
-                applyVolume: { volume in
-                    applyAlarmVolume(volume)
-                },
-                onStartPlayback: { _ in
-                    if !tracks.isEmpty {
-                        env.playerService.play(tracks: tracks, startIndex: 0)
-                    } else if env.playerService.currentTrack != nil, env.playerService.status != .playing {
-                        env.playerService.togglePlayPause()
-                    }
-                }
-            )
-        }
-    }
-
-    private func resolveTracks(for source: MusicAlarmTargetSource) async -> [Track] {
-        if let onResolveTracks {
-            let custom = await onResolveTracks(source)
-            if !custom.isEmpty { return custom }
-        }
-        switch source {
-        case .favorites:
-            let favs = env.libraryStore.favorites
-            return favs.isEmpty ? env.localLibraryManager.allTracks : favs
-        case .playlist(let id, _):
-            if let record = env.libraryStore.playlists.first(where: { $0.playlistId == id }) {
-                let items = record.decodedTracks()
-                if !items.isEmpty { return items }
-            }
-            return env.libraryStore.favorites
-        case .daily:
-            var pool = env.libraryStore.favorites + env.libraryStore.playHistory + env.localLibraryManager.allTracks
-            var seen = Set<String>()
-            pool = pool.filter { seen.insert("\($0.sourceId)::\($0.id)").inserted }
-            return Array(pool.shuffled().prefix(30))
-        }
-    }
-
-    private func applyAlarmVolume(_ level: Float) {
-        if let applyVolumeOverride {
-            applyVolumeOverride(level)
-        } else {
-            AlarmSystemVolumeBridge.shared.setVolume(level)
+        if !env.startMusicAlarm(schedule) {
+            showStandbyOverlay = false
+            statusBanner = "暂无可播放的唤醒曲目，请先添加歌曲。"
         }
     }
 
@@ -351,6 +298,7 @@ struct MusicAlarmSheet: View {
             center.removePendingNotificationRequests(withIdentifiers: oldIds)
         }
 
+        store.expireMissedOneShots()
         let enabledSchedules = store.schedules.filter(\.isEnabled)
         guard !enabledSchedules.isEmpty else { return }
 
@@ -358,6 +306,7 @@ struct MusicAlarmSheet: View {
         notificationDenied = !granted
         guard granted else { return }
 
+        var failures = 0
         for schedule in enabledSchedules {
             let content = UNMutableNotificationContent()
             content.title = schedule.label.isEmpty ? "音乐闹钟" : schedule.label
@@ -365,16 +314,15 @@ struct MusicAlarmSheet: View {
             content.sound = .default
 
             if schedule.weekdays.isEmpty {
-                var comps = DateComponents()
-                comps.hour = schedule.hour
-                comps.minute = schedule.minute
+                guard let fire = schedule.oneShotFireDate, fire > Date() else { continue }
+                let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fire)
                 let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
                 let req = UNNotificationRequest(
                     identifier: "music.alarm.\(schedule.id.uuidString).once",
                     content: content,
                     trigger: trigger
                 )
-                try? await center.add(req)
+                do { try await center.add(req) } catch { failures += 1 }
             } else {
                 for weekday in schedule.weekdays.sorted() {
                     var comps = DateComponents()
@@ -387,10 +335,11 @@ struct MusicAlarmSheet: View {
                         content: content,
                         trigger: trigger
                     )
-                    try? await center.add(req)
+                    do { try await center.add(req) } catch { failures += 1 }
                 }
             }
         }
+        if failures > 0 { statusBanner = "有 \(failures) 条系统提醒未能注册，请检查通知权限后重试。" }
     }
 }
 
@@ -536,7 +485,7 @@ private struct MusicAlarmEditorSheet: View {
 
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("目标唤醒音量")
+                                Text("播放器目标音量（相对系统音量）")
                                 Spacer()
                                 Text("\(Int(maxVolume * 100))%")
                                     .font(.subheadline.monospacedDigit().weight(.semibold))
@@ -721,19 +670,6 @@ private struct BedsideStandbyOverlayView: View {
                 }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
-        }
-    }
-}
-
-@MainActor
-private final class AlarmSystemVolumeBridge {
-    static let shared = AlarmSystemVolumeBridge()
-    private let volumeView = MPVolumeView(frame: .zero)
-
-    func setVolume(_ value: Float) {
-        let clamped = max(0.0, min(1.0, value))
-        if let slider = volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-            slider.value = clamped
         }
     }
 }

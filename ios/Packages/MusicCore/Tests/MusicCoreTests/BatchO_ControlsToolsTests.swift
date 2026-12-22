@@ -92,10 +92,10 @@ struct BatchO_ControlsToolsTests {
         let later = MusicAlarmSchedule(label: "午间", hour: 12, minute: 0, weekdays: [2], fadeInDurationSeconds: 45, targetSource: .playlist(id: "pl-1", name: "晨间活力"))
         let earlier = MusicAlarmSchedule(label: "早安", hour: 7, minute: 15, weekdays: [], fadeInDurationSeconds: 60, targetSource: .favorites)
         store.add(later)
-        store.add(earlier)
+        store.add(earlier, now: dateUTC(2026, 12, 21, 7, 0), calendar: cal)
 
         // Reload from UserDefaults and verify persistence + sort order
-        let reloaded = MusicAlarmStore(defaults: defaults, storageKey: key)
+        let reloaded = MusicAlarmStore(defaults: defaults, storageKey: key, now: dateUTC(2026, 12, 21, 7, 0), calendar: cal)
         #expect(reloaded.schedules.count == 2)
         #expect(reloaded.schedules[0].id == earlier.id)
         #expect(reloaded.schedules[1].targetSource == .playlist(id: "pl-1", name: "晨间活力"))
@@ -111,6 +111,73 @@ struct BatchO_ControlsToolsTests {
         #expect(triggered?.id == earlier.id)
         #expect(reloaded.schedules.first(where: { $0.id == earlier.id })?.isEnabled == false)
         #expect(reloaded.checkDueAlarm(now: dateUTC(2026, 12, 21, 7, 15, 45), calendar: cal) == nil)
+    }
+
+    @Test("An unattended one-shot does not roll over to the next day after relaunch")
+    @MainActor
+    func alarmMissedOneShot() throws {
+        let defaults = makeIsolatedDefaults("missed")
+        let cal = makeCalendarUTC()
+        let initial = dateUTC(2026, 12, 21, 7, 0)
+        let due = dateUTC(2026, 12, 21, 7, 15)
+        let store = MusicAlarmStore(defaults: defaults)
+        let once = MusicAlarmSchedule(hour: 7, minute: 15)
+        store.add(once, now: initial, calendar: cal)
+        #expect(store.nextScheduledAlarm(after: initial, calendar: cal)?.fireDate == due)
+        let restored = MusicAlarmStore(defaults: defaults, now: due.addingTimeInterval(62), calendar: cal)
+        let missed = due.addingTimeInterval(62)
+        #expect(restored.checkDueAlarm(now: missed, calendar: cal) == nil)
+        #expect(restored.nextScheduledAlarm(after: missed, calendar: cal) == nil)
+        #expect(restored.schedules.first?.isEnabled == false)
+        #expect(restored.checkDueAlarm(now: due.addingTimeInterval(86400), calendar: cal) == nil)
+    }
+
+    @Test("Notification taps consume only the matching occurrence, including a delayed launch after expiry")
+    @MainActor
+    func alarmNotificationRouting() throws {
+        let defaults = makeIsolatedDefaults("notification")
+        let cal = makeCalendarUTC()
+        let now = dateUTC(2026, 12, 21, 7, 0)
+        let fire = dateUTC(2026, 12, 21, 7, 30)
+        let once = MusicAlarmSchedule(hour: 7, minute: 30, targetSource: .favorites)
+        let weekly = MusicAlarmSchedule(hour: 7, minute: 30, weekdays: [2])
+        let store = MusicAlarmStore(defaults: defaults)
+        store.add(once, now: now, calendar: cal)
+        store.add(weekly, now: now, calendar: cal)
+        let id = "music.alarm.\(once.id.uuidString).once"
+        let weekID = "music.alarm.\(weekly.id.uuidString).w2"
+        let reopened = MusicAlarmStore(defaults: defaults, now: fire.addingTimeInterval(180), calendar: cal)
+        #expect(reopened.consumeNotification(identifier: "invalid", deliveredAt: fire, calendar: cal) == nil)
+        #expect(reopened.consumeNotification(identifier: id, deliveredAt: fire.addingTimeInterval(-86400), calendar: cal) == nil)
+        #expect(reopened.consumeNotification(identifier: id, deliveredAt: fire.addingTimeInterval(1), calendar: cal)?.targetSource == .favorites)
+        #expect(reopened.consumeNotification(identifier: id, deliveredAt: fire, calendar: cal) == nil)
+        #expect(reopened.checkDueAlarm(now: fire, calendar: cal)?.id == weekly.id)
+        let again = MusicAlarmStore(defaults: defaults, now: fire, calendar: cal)
+        #expect(again.consumeNotification(identifier: weekID, deliveredAt: fire, calendar: cal) == nil)
+        let nextWeek = fire.addingTimeInterval(7 * 86400)
+        #expect(again.consumeNotification(identifier: weekID, deliveredAt: nextWeek, calendar: cal)?.id == weekly.id)
+        again.toggleEnabled(id: once.id, now: fire.addingTimeInterval(120), calendar: cal)
+        #expect(again.nextScheduledAlarm(after: fire, calendar: cal)?.fireDate == fire.addingTimeInterval(86400))
+        again.toggleEnabled(id: once.id)
+        #expect(again.consumeNotification(identifier: id, deliveredAt: fire.addingTimeInterval(86400), calendar: cal) == nil)
+        again.delete(id: weekly.id)
+        #expect(again.consumeNotification(identifier: weekID, deliveredAt: nextWeek, calendar: cal) == nil)
+    }
+
+    @Test("Dismissing an alarm restores the starting gain once, even on deletion")
+    @MainActor
+    func alarmRestoresOnlyItsOwnGain() {
+        let store = MusicAlarmStore(defaults: makeIsolatedDefaults("gain"))
+        let alarm = MusicAlarmSchedule()
+        store.add(alarm)
+        var volume: Float = 0.37
+        store.startFadeIn(for: alarm, previousVolume: volume, applyVolume: { volume = $0 }, onStartPlayback: { _ in })
+        #expect(volume == 0.02)
+        store.delete(id: alarm.id)
+        #expect(volume == 0.37)
+        volume = 0.5
+        store.stopActiveAlarm()
+        #expect(volume == 0.5)
     }
 
     // MARK: - Feature #17: SleepEnhancementController
