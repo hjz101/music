@@ -31,6 +31,8 @@ APP_GROUP_IDENTIFIER = group.com.yourname.music
 // CODE_SIGN_ENTITLEMENTS =
 ```
 
+实体黑胶标签读写需要主应用的签名描述文件支持 NFC Tag Reading 和 App Group。具备这两项能力时，在上述本地配置中加入 `MusicApp_ENTITLEMENTS = Config/MusicAppNFC.entitlements`，保留扩展原有的签名配置。默认自签包可以使用黑胶二维码，未启用 NFC 时无需增加这项配置。
+
 ### 2. 运行核心单元测试
 
 ```bash

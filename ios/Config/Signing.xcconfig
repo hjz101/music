@@ -4,5 +4,8 @@
 PRODUCT_BUNDLE_IDENTIFIER = com.hjz101.music
 APP_GROUP_IDENTIFIER = group.com.hjz101.music
 CODE_SIGN_STYLE = Automatic
-CODE_SIGN_ENTITLEMENTS = $(TARGET_NAME)/$(TARGET_NAME).entitlements
+MusicApp_ENTITLEMENTS = MusicApp/MusicApp.entitlements
+MusicWidgetExtension_ENTITLEMENTS = MusicWidgetExtension/MusicWidgetExtension.entitlements
+MusicShareExtension_ENTITLEMENTS = MusicShareExtension/MusicShareExtension.entitlements
+CODE_SIGN_ENTITLEMENTS = $($(TARGET_NAME)_ENTITLEMENTS)
 #include? "LocalSigning.xcconfig"

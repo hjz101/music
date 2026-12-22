@@ -34,6 +34,23 @@ public struct NFCVinylPayload: Codable, Hashable, Sendable {
         self.artist = artist
         self.sourceId = sourceId
     }
+
+    public func matchingTrack(in tracks: [Track]) -> Track? {
+        guard kind == .track else { return nil }
+        let candidates = tracks.filter { $0.id == id }
+        if let exact = candidates.first(where: { $0.sourceId == sourceId }) { return exact }
+        // Early cards omitted the source or stored only its first 32 characters.
+        let legacy = candidates.filter { track in
+            guard let sourceId else { return true }
+            return sourceId.count == NFCVinylLinkCodec.maxSecondaryFieldLength && track.sourceId.hasPrefix(sourceId)
+        }
+        guard let first = legacy.first, legacy.allSatisfy({ $0.sourceId == first.sourceId }) else { return nil }
+        return first
+    }
+
+    public var identityOnly: Self {
+        Self(kind: kind, id: id, sourceId: sourceId)
+    }
 }
 
 public enum NFCVinylCodecError: Error, Equatable, LocalizedError, Sendable {
@@ -122,7 +139,7 @@ public enum NFCVinylLinkCodec: Sendable {
         if let artist = normalizedOptional(payload.artist, maxLength: maxSecondaryFieldLength) {
             items.append(URLQueryItem(name: "artist", value: artist))
         }
-        if let sourceId = normalizedOptional(payload.sourceId, maxLength: maxSecondaryFieldLength) {
+        if let sourceId = normalizedOptional(payload.sourceId, maxLength: nil) {
             items.append(URLQueryItem(name: "sourceId", value: sourceId))
         }
 
@@ -136,6 +153,7 @@ public enum NFCVinylLinkCodec: Sendable {
         }
         let byteCount = url.absoluteString.utf8.count
         if byteCount > maxEncodedBytes {
+            if payload.title != nil || payload.artist != nil { return try encode(payload.identityOnly) }
             throw NFCVinylCodecError.payloadTooLarge(byteCount)
         }
         return url

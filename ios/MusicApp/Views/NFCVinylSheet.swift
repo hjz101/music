@@ -54,6 +54,7 @@ struct NFCVinylSheet: View {
             }
             .onDisappear {
                 nfcService.onPayloadScanned = nil
+                nfcService.invalidateActiveSession()
             }
         }
     }
@@ -190,7 +191,7 @@ struct NFCVinylSheet: View {
                             .font(.headline)
                             .foregroundStyle(AppTheme.textPrimary)
                         GlassBadge(
-                            text: nfcService.isHardwareNFCAvailable ? "NFC 就绪" : "降级模式",
+                            text: nfcService.isHardwareNFCAvailable ? "NFC 就绪" : "二维码模式",
                             tint: nfcService.isHardwareNFCAvailable ? AppTheme.accentMint : AppTheme.accentRose
                         )
                     }
@@ -235,6 +236,8 @@ struct NFCVinylSheet: View {
                 }
                 .buttonStyle(TactileScaleButtonStyle())
             }
+            .disabled(!nfcService.isHardwareNFCAvailable)
+            .opacity(nfcService.isHardwareNFCAvailable ? 1 : 0.45)
 
             nfcStatusRow
         }
@@ -367,7 +370,7 @@ struct NFCVinylSheet: View {
                     }
                 }
             } else {
-                Text("请先选择一首歌曲或创建一个歌单，以生成专属黑胶 URI 与二维码。")
+                Text(currentPayload == nil ? "请先选择一首歌曲或创建一个歌单，以生成专属黑胶 URI 与二维码。" : "无法生成二维码，曲目或歌单标识过长或无效。")
                     .font(.caption)
                     .foregroundStyle(AppTheme.textSecondary)
                     .padding(.vertical, 8)
@@ -411,12 +414,7 @@ struct NFCVinylSheet: View {
                 + env.libraryStore.favorites
                 + env.localLibraryManager.allTracks
                 + env.allCuratableTracks
-            if let matched = candidates.first(where: { track in
-                if let src = payload.sourceId, !src.isEmpty {
-                    return track.id == payload.id && track.sourceId == src
-                }
-                return track.id == payload.id
-            }) ?? candidates.first(where: { $0.id == payload.id }) {
+            if let matched = payload.matchingTrack(in: candidates) {
                 env.playerService.play(tracks: [matched], startIndex: 0)
                 showToast("黑胶触发播放：「\(matched.title)」")
             } else {

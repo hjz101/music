@@ -5,6 +5,23 @@ import Testing
 
 @Suite("Batch N — Immersive Hardware: NFC Vinyl Codec & Control Center State")
 struct BatchN_ImmersiveHardwareTests {
+    @Test("Vinyl links retain complete source identifiers even for folder tracks")
+    func longSourceIdentity() throws {
+        let source = "local.folder.658649DD-B881-4687-846E-D621F9F00B23"
+        let track = Track(id: "42", sourceId: source, sourceKind: .local, title: "夜曲", artist: "歌手")
+        let url = try NFCVinylLinkCodec.encode(.init(kind: .track, id: track.id, sourceId: source))
+        let decoded = try NFCVinylLinkCodec.decode(url)
+        #expect(decoded.sourceId == source)
+        let other = Track(id: "42", sourceId: source + "-other", sourceKind: .local, title: "Other", artist: "")
+        #expect(decoded.matchingTrack(in: [other, track]) == track)
+        #expect(decoded.matchingTrack(in: [other]) == nil)
+        let old = NFCVinylPayload(kind: .track, id: track.id, sourceId: String(source.prefix(32)))
+        #expect(old.matchingTrack(in: [track, track]) == track)
+        #expect(old.matchingTrack(in: [track, other]) == nil)
+        let shortURL = try NFCVinylLinkCodec.encode(NFCVinylLinkCodec.payload(for: track).identityOnly)
+        #expect(try NFCVinylLinkCodec.decode(shortURL).matchingTrack(in: [other, track]) == track)
+    }
+
 
     // MARK: - NFCVinylLinkCodec Tests
 

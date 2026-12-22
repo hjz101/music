@@ -879,12 +879,7 @@ final class AppEnvironment {
                 + libraryStore.favorites
                 + localLibraryManager.allTracks
                 + allCuratableTracks
-            if let matched = candidates.first(where: { track in
-                if let src = payload.sourceId, !src.isEmpty {
-                    return track.id == payload.id && track.sourceId == src
-                }
-                return track.id == payload.id
-            }) ?? candidates.first(where: { $0.id == payload.id }) {
+            if let matched = payload.matchingTrack(in: candidates) {
                 playerService.play(tracks: [matched], startIndex: 0)
                 shareImportBanner = "黑胶触发播放：「\(matched.title)」"
             } else {

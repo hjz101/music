@@ -55,6 +55,7 @@ final class NFCVinylTagService {
     }
 
     #if canImport(CoreNFC) && !targetEnvironment(simulator)
+    private var sessionID = UUID()
     private var activeSession: NFCNDEFReaderSession?
     private var sessionDelegate: NFCVinylSessionDelegateBridge?
     #endif
@@ -73,21 +74,24 @@ final class NFCVinylTagService {
         }
 
         invalidateActiveSession()
+        let requestID = sessionID
         let bridge = NFCVinylSessionDelegateBridge(
             mode: .read,
             onReadResult: { [weak self] result in
                 Task { @MainActor [weak self] in
+                    guard self?.sessionID == requestID else { return }
                     self?.handleReadResult(result)
                 }
             },
             onWriteResult: { _ in },
             onInvalidateError: { [weak self] error in
                 Task { @MainActor [weak self] in
+                    guard self?.sessionID == requestID else { return }
                     self?.handleSessionError(error)
                 }
             }
         )
-        let session = NFCNDEFReaderSession(delegate: bridge, queue: nil, invalidateAfterFirstRead: true)
+        let session = NFCNDEFReaderSession(delegate: bridge, queue: nil, invalidateAfterFirstRead: false)
         session.alertMessage = "请将实体黑胶 NFC 标签轻触手机顶部。"
         self.sessionDelegate = bridge
         self.activeSession = session
@@ -118,16 +122,19 @@ final class NFCVinylTagService {
         }
 
         invalidateActiveSession()
+        let requestID = sessionID
         let bridge = NFCVinylSessionDelegateBridge(
             mode: .write(encodedURL),
             onReadResult: { _ in },
             onWriteResult: { [weak self] result in
                 Task { @MainActor [weak self] in
+                    guard self?.sessionID == requestID else { return }
                     self?.handleWriteResult(result, title: payload.title ?? payload.id)
                 }
             },
             onInvalidateError: { [weak self] error in
                 Task { @MainActor [weak self] in
+                    guard self?.sessionID == requestID else { return }
                     self?.handleSessionError(error)
                 }
             }
@@ -148,8 +155,10 @@ final class NFCVinylTagService {
         state = .idle
     }
 
-    private func invalidateActiveSession() {
+    func invalidateActiveSession() {
         #if canImport(CoreNFC) && !targetEnvironment(simulator)
+        sessionID = UUID()
+        if state == .reading || state == .writing { state = .idle }
         activeSession?.invalidate()
         activeSession = nil
         sessionDelegate = nil
@@ -274,6 +283,13 @@ private final class NFCVinylSessionDelegateBridge: NSObject, NFCNDEFReaderSessio
         onReadResult(.failure(NFCVinylCodecError.invalidURL))
     }
 
+    // CoreNFC invokes the delegate and these completion handlers on the same serial session
+    // queue. Keep the Objective-C handles there and send only the decoded results to the UI.
+    private struct TagConnection: @unchecked Sendable {
+        let session: NFCNDEFReaderSession
+        let tag: NFCNDEFTag
+    }
+
     func readerSession(_ session: NFCNDEFReaderSession, didDetect tags: [NFCNDEFTag]) {
         guard let tag = tags.first else { return }
         if tags.count > 1 {
@@ -282,37 +298,38 @@ private final class NFCVinylSessionDelegateBridge: NSObject, NFCNDEFReaderSessio
             return
         }
 
+        let connection = TagConnection(session: session, tag: tag)
         switch mode {
         case .read:
-            session.connect(to: tag) { error in
+            connection.session.connect(to: connection.tag) { error in
                 if let error {
-                    session.invalidate(errorMessage: "连接标签失败：\(error.localizedDescription)")
+                    connection.session.invalidate(errorMessage: "连接标签失败：\(error.localizedDescription)")
                     return
                 }
-                tag.readNDEF { message, readError in
+                connection.tag.readNDEF { message, readError in
                     if let readError {
-                        session.invalidate(errorMessage: "读取标签失败：\(readError.localizedDescription)")
+                        connection.session.invalidate(errorMessage: "读取标签失败：\(readError.localizedDescription)")
                         return
                     }
                     guard let message else {
-                        session.invalidate(errorMessage: "标签内未包含有效黑胶数据。")
+                        connection.session.invalidate(errorMessage: "标签内未包含有效黑胶数据。")
                         return
                     }
-                    self.readerSession(session, didDetectNDEFs: [message])
-                    session.invalidate()
+                    self.readerSession(connection.session, didDetectNDEFs: [message])
+                    connection.session.invalidate()
                 }
             }
 
         case .write(let targetURL):
-            session.connect(to: tag) { error in
+            connection.session.connect(to: connection.tag) { error in
                 if let error {
-                    session.invalidate(errorMessage: "连接标签失败：\(error.localizedDescription)")
+                    connection.session.invalidate(errorMessage: "连接标签失败：\(error.localizedDescription)")
                     self.onWriteResult(.failure(error))
                     return
                 }
-                tag.queryNDEFStatus { status, capacity, statusError in
+                connection.tag.queryNDEFStatus { status, capacity, statusError in
                     if let statusError {
-                        session.invalidate(errorMessage: "查询标签状态失败：\(statusError.localizedDescription)")
+                        connection.session.invalidate(errorMessage: "查询标签状态失败：\(statusError.localizedDescription)")
                         self.onWriteResult(.failure(statusError))
                         return
                     }
@@ -322,29 +339,36 @@ private final class NFCVinylSessionDelegateBridge: NSObject, NFCNDEFReaderSessio
                             code: -2,
                             userInfo: [NSLocalizedDescriptionKey: status == .readOnly ? "该标签已被锁定为只读，无法覆盖写入。" : "该标签不支持 NDEF 格式。"]
                         )
-                        session.invalidate(errorMessage: err.localizedDescription)
+                        connection.session.invalidate(errorMessage: err.localizedDescription)
                         self.onWriteResult(.failure(err))
                         return
                     }
                     guard let uriRecord = NFCNDEFPayload.wellKnownTypeURIPayload(url: targetURL) else {
-                        session.invalidate(errorMessage: "无法构建 NDEF URI 载荷。")
+                        connection.session.invalidate(errorMessage: "无法构建 NDEF URI 载荷。")
                         self.onWriteResult(.failure(NFCVinylCodecError.invalidURL))
                         return
                     }
-                    let message = NFCNDEFMessage(records: [uriRecord])
+                    var message = NFCNDEFMessage(records: [uriRecord])
+                    // On a small tag omit only the display metadata, never part of the track identity.
+                    if message.length > capacity,
+                       let payload = try? NFCVinylLinkCodec.decode(targetURL),
+                       let compact = try? NFCVinylLinkCodec.encode(payload.identityOnly),
+                       let record = NFCNDEFPayload.wellKnownTypeURIPayload(url: compact) {
+                        message = NFCNDEFMessage(records: [record])
+                    }
                     guard message.length <= capacity else {
                         let err = NFCVinylCodecError.payloadTooLarge(message.length)
-                        session.invalidate(errorMessage: "标签容量不足（需要 \(message.length) 字节，标签仅支持 \(capacity) 字节）。")
+                        connection.session.invalidate(errorMessage: "标签容量不足（需要 \(message.length) 字节，标签仅支持 \(capacity) 字节）。")
                         self.onWriteResult(.failure(err))
                         return
                     }
-                    tag.writeNDEF(message) { writeError in
+                    connection.tag.writeNDEF(message) { writeError in
                         if let writeError {
-                            session.invalidate(errorMessage: "写入失败：\(writeError.localizedDescription)")
+                            connection.session.invalidate(errorMessage: "写入失败：\(writeError.localizedDescription)")
                             self.onWriteResult(.failure(writeError))
                         } else {
-                            session.alertMessage = "黑胶 NFC 标签写入成功！"
-                            session.invalidate()
+                            connection.session.alertMessage = "黑胶 NFC 标签写入成功！"
+                            connection.session.invalidate()
                             self.onWriteResult(.success(()))
                         }
                     }
