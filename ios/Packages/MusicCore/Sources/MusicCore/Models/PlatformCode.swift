@@ -1,6 +1,6 @@
 import Foundation
 
-public enum PlatformCode: Codable, Hashable, Sendable {
+public enum PlatformCode: Codable, Hashable, Sendable, Identifiable {
     case tx
     case wy
     case kg
@@ -8,6 +8,8 @@ public enum PlatformCode: Codable, Hashable, Sendable {
     case mg
     case qs
     case custom(String)
+
+    public var id: String { code }
 
     public var code: String {
         switch self {

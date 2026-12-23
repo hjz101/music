@@ -119,10 +119,11 @@ struct CustomThemeEditorSheet: View {
                     }
 
                     Section("自定义背景壁纸") {
+                        let hasWallpaper = env.customThemeStore.hasWallpaper
                         PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                            Label(env.customThemeStore.hasWallpaper ? "更换背景壁纸照片" : "从相册选择背景壁纸", systemImage: "photo.on.rectangle.angled")
+                            Label(hasWallpaper ? "更换背景壁纸照片" : "从相册选择背景壁纸", systemImage: "photo.on.rectangle.angled")
                         }
-                        if env.customThemeStore.hasWallpaper {
+                        if hasWallpaper {
                             Button("清除自定义壁纸", role: .destructive) {
                                 env.customThemeStore.removeWallpaper()
                                 wallpaperPreview = nil

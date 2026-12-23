@@ -1262,8 +1262,8 @@ final class AppEnvironment {
                 let last = UserDefaults.standard.double(forKey: lastRefreshKey)
                 if Date().timeIntervalSince1970 - last >= 86400 {
                     UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastRefreshKey)
-                    Task { @MainActor [weak self] in
-                        _ = await self?.pluginManager.refreshAllSubscriptions()
+                    Task { @MainActor [pluginManager] in
+                        _ = await pluginManager.refreshAllSubscriptions()
                     }
                 }
             }

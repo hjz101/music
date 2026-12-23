@@ -354,10 +354,6 @@ struct PlatformAccountsView: View {
     }
 }
 
-extension PlatformCode: Identifiable {
-    public var id: String { code }
-}
-
 // MARK: - Embedded Official Web Login Sheet (WKWebView)
 
 private struct PlatformLoginOption: Identifiable, Equatable {

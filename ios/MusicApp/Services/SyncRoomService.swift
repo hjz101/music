@@ -53,8 +53,9 @@ final class SyncRoomService: NSObject {
     private var isApplyingRemoteEvent = false
     private let serviceType = "xinran-sync"
     private let delegateLock = NSLock()
-    private nonisolated(unsafe) var delegateRoomCode: String = ""
-    private nonisolated(unsafe) var delegateSession: MCSession?
+    // Only accessed under delegateLock, including callbacks outside the main actor.
+    @ObservationIgnored private nonisolated(unsafe) var delegateRoomCode: String = ""
+    @ObservationIgnored private nonisolated(unsafe) var delegateSession: MCSession?
     private var peerID: MCPeerID
     private var session: MCSession?
     private var advertiser: MCNearbyServiceAdvertiser?

@@ -533,16 +533,16 @@ private final class LocalDLNAHTTPProxy: @unchecked Sendable {
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
             let iface = current.pointee
-            if iface.ifa_addr.pointee.sa_family == UInt8(AF_INET) {
-                let name = String(cString: iface.ifa_name)
-                if name == "en0" || name == "en1" {
-                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    getnameinfo(iface.ifa_addr, socklen_t(iface.ifa_addr.pointee.sa_len), &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST)
-                    let ip = String(cString: hostname)
-                    if !ip.isEmpty && !ip.hasPrefix("127.") { return ip }
-                }
-            }
             ptr = iface.ifa_next
+            guard let address = iface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  let interfaceName = iface.ifa_name else { continue }
+            let name = String(cString: interfaceName)
+            guard name == "en0" || name == "en1" else { continue }
+            var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &hostname,
+                              socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(decoding: hostname.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            if !ip.isEmpty && !ip.hasPrefix("127.") { return ip }
         }
         return nil
     }
