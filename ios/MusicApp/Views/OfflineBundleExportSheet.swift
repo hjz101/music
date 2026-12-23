@@ -14,7 +14,8 @@ struct OfflineBundleExportSheet: View {
     @State private var includeCoverArt = true
     @State private var includeM3U8 = true
     @State private var zeroPadNumbers = true
-    @State private var isExporting = false
+    @State private var exportTask: Task<Void, Never>?
+    private var isExporting: Bool { exportTask != nil }
     @State private var exportProgress: Double = 0
     @State private var exportResult: OfflineBundleExportResult?
     @State private var errorMessage: String?
@@ -59,6 +60,7 @@ struct OfflineBundleExportSheet: View {
                                     Text("歌单：\(pl.name)（\(pl.decodedTracks().count) 首）").tag(pl.playlistId)
                                 }
                             }
+                            .disabled(isExporting)
                             .listRowBackground(AppTheme.surfaceRow)
                         }
                     }
@@ -92,12 +94,13 @@ struct OfflineBundleExportSheet: View {
                     } header: {
                         Text("车载 U 盘 / 便携播放器 (DAP) 打包选项")
                     } footer: {
-                        Text("仅打包本地音频或已离线下载的曲目；自动清洗文件名非法字符以兼容 FAT32 / exFAT 车载系统。")
+                        Text("仅打包本地或已下载的音频。单个 ZIP 须小于 4 GiB，大歌单请分批导出。")
                     }
+                    .disabled(isExporting)
 
                     Section {
                         Button {
-                            Task { await runExport() }
+                            exportTask = Task { await runExport() }
                         } label: {
                             HStack {
                                 Label(isExporting ? "正在打包 ZIP 离线包…" : "生成 ZIP + M3U8 + LRC 离线包", systemImage: "shippingbox.fill")
@@ -141,7 +144,7 @@ struct OfflineBundleExportSheet: View {
                                     .foregroundStyle(AppTheme.textSecondary)
 
                                 if !result.skippedTracks.isEmpty {
-                                    Text("已跳过 \(result.skippedTracks.count) 首未下载在线曲目。")
+                                    Text("已跳过 \(result.skippedTracks.count) 首未下载或文件不可用的曲目。")
                                         .font(.caption2)
                                         .foregroundStyle(AppTheme.textTertiary)
                                 }
@@ -174,7 +177,9 @@ struct OfflineBundleExportSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(isExporting ? "取消导出" : "关闭") {
+                        if let exportTask { exportTask.cancel() } else { dismiss() }
+                    }
                 }
             }
             .onAppear {
@@ -182,7 +187,13 @@ struct OfflineBundleExportSheet: View {
                     bundleName = initialPlaylistName ?? defaultNameForSelection()
                 }
             }
+            .onDisappear {
+                exportTask?.cancel()
+                discardExport()
+            }
             .onChange(of: selectedSourceKey) { _, _ in
+                discardExport()
+                errorMessage = nil
                 if initialPlaylistName == nil {
                     bundleName = defaultNameForSelection()
                 }
@@ -196,7 +207,7 @@ struct OfflineBundleExportSheet: View {
         if let pl = env.libraryStore.playlists.first(where: { $0.playlistId == selectedSourceKey }) {
             return pl.name
         }
-        return "心然离线音乐包"
+        return "欣然离线音乐包"
     }
 
     private func isTrackOfflineAvailable(_ track: Track) -> Bool {
@@ -206,85 +217,70 @@ struct OfflineBundleExportSheet: View {
         return track.sourceKind == .local
     }
 
+    private func discardExport() {
+        if let exportResult { try? FileManager.default.removeItem(at: exportResult.zipURL) }
+        exportResult = nil
+    }
+
     private func runExport() async {
+        defer { exportTask = nil }
         let tracks = activeTracks
-        guard !tracks.isEmpty else {
-            errorMessage = "当前列表为空。"
-            return
-        }
-        isExporting = true
+        discardExport()
         exportProgress = 0
         errorMessage = nil
-        exportResult = nil
-        defer { isExporting = false }
-
-        var inputs: [OfflineBundleTrackInput] = []
-        let total = max(1, tracks.count)
-
-        for (idx, track) in tracks.enumerated() {
-            var audioData: Data?
-            var audioExt: String?
-
-            if let downloaded = env.downloadManager.localMediaSource(for: track), downloaded.url.isFileURL {
-                audioData = try? Data(contentsOf: downloaded.url)
-                audioExt = downloaded.url.pathExtension
-            } else if track.sourceKind == .local {
-                let loaded: (Data, String)? = try? await env.localLibraryManager.withTransientLocalURL(for: track) { url in
-                    let data = try Data(contentsOf: url)
-                    return (data, url.pathExtension)
-                }
-                if let loaded {
-                    audioData = loaded.0
-                    audioExt = loaded.1
-                }
-            }
-
-            var lrcText: String?
-            if includeLyrics {
-                if let overrideDoc = env.lyricOverrideStore.loadLyric(for: track) {
-                    lrcText = OfflineBundleExporter.serializeLRC(from: overrideDoc, track: track)
-                } else if let cached = env.lyricCacheStore.loadPayload(for: track) {
-                    lrcText = cached.rawLyric
-                }
-            }
-
-            var coverData: Data?
-            if includeCoverArt, let artworkURL = track.artworkURL {
-                if artworkURL.isFileURL {
-                    coverData = try? Data(contentsOf: artworkURL)
-                } else if let cachedImage = ArtworkImageCache.shared.cachedImage(for: artworkURL, maxPixelSize: 600) {
-                    coverData = cachedImage.jpegData(compressionQuality: 0.88)
-                }
-            }
-
-            inputs.append(
-                OfflineBundleTrackInput(
-                    track: track,
-                    audioData: audioData,
-                    audioFileExtension: audioExt,
-                    lrcText: lrcText,
-                    coverData: coverData,
-                    coverFileExtension: "jpg"
-                )
-            )
-            exportProgress = Double(idx + 1) / Double(total) * 0.85
-        }
-
         let cleanName = bundleName.trimmingCharacters(in: .whitespacesAndNewlines)
         let options = OfflineBundleOptions(
-            bundleName: cleanName.isEmpty ? "心然车载离线包" : cleanName,
-            includeLyrics: includeLyrics,
-            includeCoverArt: includeCoverArt,
-            includeM3U8: includeM3U8,
-            zeroPadTrackNumbers: zeroPadNumbers
+            bundleName: cleanName.isEmpty ? "欣然车载离线包" : cleanName,
+            includeLyrics: includeLyrics, includeCoverArt: includeCoverArt,
+            includeM3U8: includeM3U8, zeroPadTrackNumbers: zeroPadNumbers
         )
-
         do {
-            let result = try OfflineBundleExporter.exportBundle(items: inputs, options: options)
-            exportProgress = 1.0
+            let session = try OfflineBundleExporter.Session(count: tracks.count, options: options)
+            for (index, track) in tracks.enumerated() {
+                try Task.checkCancellation()
+                var lyric: String?
+                if options.includeLyrics {
+                    if let doc = env.lyricOverrideStore.loadLyric(for: track) {
+                        lyric = OfflineBundleExporter.serializeLRC(from: doc, track: track)
+                    } else {
+                        lyric = env.lyricCacheStore.loadPayload(for: track)?.rawLyric
+                    }
+                }
+                var cover: Data?
+                if options.includeCoverArt, let url = track.artworkURL {
+                    let cache = ArtworkImageCache.shared
+                    let image = url.isFileURL ? await cache.loadImage(from: url, maxPixelSize: 600)
+                                              : cache.cachedImage(for: url, maxPixelSize: 600)
+                    cover = image?.jpegData(compressionQuality: 0.88)
+                }
+                func input(_ url: URL?) -> OfflineBundleTrackInput {
+                    OfflineBundleTrackInput(track: track, audioFileURL: url, lrcText: lyric, coverData: cover)
+                }
+                if let downloaded = env.downloadManager.localMediaSource(for: track), downloaded.url.isFileURL {
+                    try await session.append(input(downloaded.url))
+                } else if track.sourceKind == .local {
+                    do {
+                        try await env.localLibraryManager.withTransientLocalURL(for: track) { url in
+                            try await session.append(input(url))
+                        }
+                    } catch is LocalLibraryError {
+                        try await session.append(input(nil))
+                    }
+                } else {
+                    try await session.append(input(nil))
+                }
+                exportProgress = Double(index + 1) / Double(tracks.count)
+            }
+            let result = try await session.finish()
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: result.zipURL)
+                return
+            }
             exportResult = result
+        } catch is CancellationError {
+            exportProgress = 0
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = LogRedactor.redact(error.localizedDescription)
         }
     }
 }

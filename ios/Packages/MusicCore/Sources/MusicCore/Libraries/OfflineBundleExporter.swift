@@ -1,6 +1,7 @@
 import Foundation
+import zlib
 
-// MARK: - Pure-Swift ZIP Writer (STORE + IEEE 802.3 CRC32)
+// MARK: - ZIP Writer (STORE + IEEE 802.3 CRC32)
 
 public struct ZIPArchiveEntry: Sendable {
     public let path: String
@@ -18,6 +19,7 @@ public enum ZIPArchiveError: Error, LocalizedError, Equatable, Sendable {
     case emptyPath
     case duplicatePath(String)
     case invalidArchive
+    case sizeLimit
 
     public var errorDescription: String? {
         switch self {
@@ -25,6 +27,8 @@ public enum ZIPArchiveError: Error, LocalizedError, Equatable, Sendable {
             return "ZIP 条目路径不能为空"
         case .duplicatePath(let path):
             return "ZIP 内存在重复路径：\(path)"
+        case .sizeLimit:
+            return "超出普通 ZIP 限制（总大小须小于 4 GiB、条目少于 65,535 个），请分批导出或缩短文件名。"
         case .invalidArchive:
             return "ZIP 归档格式无效或已损坏"
         }
@@ -37,125 +41,150 @@ public enum PureSwiftZIPWriter {
     private static let endOfCentralDirSignature: UInt32 = 0x0605_4B50
     private static let utf8FlagBit: UInt16 = 0x0800
 
-    private static let crc32Table: [UInt32] = {
-        (0..<256).map { index in
-            var c = UInt32(index)
-            for _ in 0..<8 {
-                if (c & 1) != 0 {
-                    c = 0xEDB8_8320 ^ (c >> 1)
-                } else {
-                    c >>= 1
-                }
-            }
-            return c
-        }
-    }()
+    /// Standard IEEE CRC-32. zlib ships with iOS and supports incremental checksums.
+    public static func crc32(_ data: Data) -> UInt32 { checksum(data, startingAt: 0) }
 
-    /// Standard IEEE 802.3 CRC-32 checksum.
-    public static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        data.withUnsafeBytes { rawBuffer in
-            guard let bytes = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
-            for i in 0..<rawBuffer.count {
-                let lookupIdx = Int((crc ^ UInt32(bytes[i])) & 0xFF)
-                crc = crc32Table[lookupIdx] ^ (crc >> 8)
-            }
+    private static func checksum(_ data: Data, startingAt seed: UInt32) -> UInt32 {
+        data.withUnsafeBytes { bytes in
+            UInt32(zlib.crc32_z(uLong(seed), bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count))
         }
-        return crc ^ 0xFFFF_FFFF
     }
 
+    /// Compatibility API for callers that explicitly want the archive in memory.
     public static func buildArchive(entries: [ZIPArchiveEntry]) throws -> Data {
-        struct CentralDirRecord {
-            let nameData: Data
-            let crc: UInt32
-            let size: UInt32
-            let dosTime: UInt16
-            let dosDate: UInt16
-            let localHeaderOffset: UInt32
-        }
-
-        var archive = Data()
-        var records: [CentralDirRecord] = []
-        records.reserveCapacity(entries.count)
-        var seenPaths: Set<String> = []
-
+        let stream = try Stream(directory: FileManager.default.temporaryDirectory)
         for entry in entries {
-            let normalizedPath = entry.path
-                .replacingOccurrences(of: "\\", with: "/")
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !normalizedPath.isEmpty else {
-                throw ZIPArchiveError.emptyPath
+            try stream.append(path: entry.path, date: entry.modifiedAt, data: entry.data)
+        }
+        _ = try stream.finish()
+        return try Data(contentsOf: stream.temporaryURL)
+    }
+
+    /// Single-owner, seekable STORE writer. Retains the central directory, never the audio files.
+    fileprivate final class Stream {
+        let temporaryURL: URL
+        private let output: FileHandle
+        private var directory = Data()
+        private var seen = Set<String>()
+        private(set) var paths: [String] = []
+
+        init(directory: URL) throws {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent(".\(UUID().uuidString).partial")
+            try Data().write(to: url, options: .withoutOverwriting)
+            do {
+                output = try FileHandle(forWritingTo: url)
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                throw error
             }
-            guard seenPaths.insert(normalizedPath).inserted else {
-                throw ZIPArchiveError.duplicatePath(normalizedPath)
-            }
-
-            let nameData = Data(normalizedPath.utf8)
-            let crc = crc32(entry.data)
-            let size = UInt32(truncatingIfNeeded: entry.data.count)
-            let (dosTime, dosDate) = dosDateTime(from: entry.modifiedAt)
-            let localOffset = UInt32(truncatingIfNeeded: archive.count)
-
-            archive.appendUInt32LE(localFileHeaderSignature)
-            archive.appendUInt16LE(20)
-            archive.appendUInt16LE(utf8FlagBit)
-            archive.appendUInt16LE(0)
-            archive.appendUInt16LE(dosTime)
-            archive.appendUInt16LE(dosDate)
-            archive.appendUInt32LE(crc)
-            archive.appendUInt32LE(size)
-            archive.appendUInt32LE(size)
-            archive.appendUInt16LE(UInt16(truncatingIfNeeded: nameData.count))
-            archive.appendUInt16LE(0)
-            archive.append(nameData)
-            archive.append(entry.data)
-
-            records.append(
-                CentralDirRecord(
-                    nameData: nameData,
-                    crc: crc,
-                    size: size,
-                    dosTime: dosTime,
-                    dosDate: dosDate,
-                    localHeaderOffset: localOffset
-                )
-            )
+            temporaryURL = url
         }
 
-        let centralDirOffset = UInt32(truncatingIfNeeded: archive.count)
-        for rec in records {
-            archive.appendUInt32LE(centralDirHeaderSignature)
-            archive.appendUInt16LE(0x0314)
-            archive.appendUInt16LE(20)
-            archive.appendUInt16LE(utf8FlagBit)
-            archive.appendUInt16LE(0)
-            archive.appendUInt16LE(rec.dosTime)
-            archive.appendUInt16LE(rec.dosDate)
-            archive.appendUInt32LE(rec.crc)
-            archive.appendUInt32LE(rec.size)
-            archive.appendUInt32LE(rec.size)
-            archive.appendUInt16LE(UInt16(truncatingIfNeeded: rec.nameData.count))
-            archive.appendUInt16LE(0)
-            archive.appendUInt16LE(0)
-            archive.appendUInt16LE(0)
-            archive.appendUInt16LE(0)
-            archive.appendUInt32LE(0x81A4_0000)
-            archive.appendUInt32LE(rec.localHeaderOffset)
-            archive.append(rec.nameData)
+        deinit {
+            try? output.close()
+            try? FileManager.default.removeItem(at: temporaryURL)
         }
-        let centralDirSize = UInt32(truncatingIfNeeded: archive.count) - centralDirOffset
 
-        let entryCount = UInt16(truncatingIfNeeded: records.count)
-        archive.appendUInt32LE(endOfCentralDirSignature)
-        archive.appendUInt16LE(0)
-        archive.appendUInt16LE(0)
-        archive.appendUInt16LE(entryCount)
-        archive.appendUInt16LE(entryCount)
-        archive.appendUInt32LE(centralDirSize)
-        archive.appendUInt32LE(centralDirOffset)
-        archive.appendUInt16LE(0)
+        func append(path: String, date: Date, data: Data) throws {
+            try append(path: path, date: date, size: UInt64(data.count)) {
+                try output.write(contentsOf: data)
+                return crc32(data)
+            }
+        }
 
-        return archive
+        func appendFile(path: String, date: Date, url: URL) throws -> Bool {
+            guard url.isFileURL, let input = try? FileHandle(forReadingFrom: url) else { return false }
+            defer { try? input.close() }
+            let size = try input.seekToEnd()
+            guard size > 0 else { return false }
+            try input.seek(toOffset: 0)
+            try append(path: path, date: date, size: size) {
+                var crc: UInt32 = 0
+                var remaining = size
+                while remaining > 0 {
+                    try Task.checkCancellation()
+                    // Release Foundation's autoreleased read buffers even inside a long actor turn.
+                    try autoreleasepool {
+                        let count = Int(min(remaining, 256 * 1024))
+                        guard let chunk = try input.read(upToCount: count), !chunk.isEmpty else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                        crc = checksum(chunk, startingAt: crc)
+                        try output.write(contentsOf: chunk)
+                        remaining -= UInt64(chunk.count)
+                    }
+                }
+                return crc
+            }
+            return true
+        }
+
+        private func append(path: String, date: Date, size: UInt64, writePayload: () throws -> UInt32) throws {
+            try Task.checkCancellation()
+            let path = path.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !path.isEmpty else { throw ZIPArchiveError.emptyPath }
+            guard !path.split(separator: "/").contains(".."), !path.utf8.contains(0) else { throw ZIPArchiveError.invalidArchive }
+            guard seen.insert(path).inserted else { throw ZIPArchiveError.duplicatePath(path) }
+            let name = Data(path.utf8)
+            let start = try output.offset()
+            let metadataBytes = UInt64(30 + 46 + 2 * name.count + directory.count + 22)
+            // Reserve the classic ZIP sentinel values for ZIP64, which this writer doesn't emit.
+            guard size < UInt32.max, start < UInt32.max, paths.count + 1 < UInt16.max,
+                  let nameLength = UInt16(exactly: name.count),
+                  start + size + metadataBytes < UInt32.max else { throw ZIPArchiveError.sizeLimit }
+            let (time, day) = dosDateTime(from: date)
+            var header = Data()
+            header.appendUInt32LE(localFileHeaderSignature)
+            header.appendUInt16LE(20)
+            header.appendUInt16LE(utf8FlagBit)
+            header.appendUInt16LE(0)
+            header.appendUInt16LE(time)
+            header.appendUInt16LE(day)
+            header.appendUInt32LE(0) // Backfilled after streaming the payload.
+            header.appendUInt32LE(UInt32(size))
+            header.appendUInt32LE(UInt32(size))
+            header.appendUInt16LE(nameLength)
+            header.appendUInt16LE(0)
+            try output.write(contentsOf: header)
+            try output.write(contentsOf: name)
+            let crc = try writePayload()
+            try output.seek(toOffset: start + 14)
+            var checksumBytes = Data()
+            checksumBytes.appendUInt32LE(crc)
+            try output.write(contentsOf: checksumBytes)
+            try output.seek(toOffset: start + UInt64(header.count + name.count) + size)
+
+            directory.appendUInt32LE(centralDirHeaderSignature)
+            directory.appendUInt16LE(0x0314)
+            directory.append(header[4..<14])
+            directory.append(checksumBytes)
+            directory.append(header[18...])
+            directory.appendUInt16LE(0) // Comment length.
+            directory.appendUInt16LE(0) // Disk number.
+            directory.appendUInt16LE(0) // Internal attributes.
+            directory.appendUInt32LE(0x81A4_0000)
+            directory.appendUInt32LE(UInt32(start))
+            directory.append(name)
+            paths.append(path)
+        }
+
+        func finish() throws -> Int {
+            try Task.checkCancellation()
+            let offset = try output.offset()
+            let directorySize = directory.count
+            directory.appendUInt32LE(endOfCentralDirSignature)
+            directory.appendUInt16LE(0)
+            directory.appendUInt16LE(0)
+            directory.appendUInt16LE(UInt16(paths.count))
+            directory.appendUInt16LE(UInt16(paths.count))
+            directory.appendUInt32LE(UInt32(directorySize))
+            directory.appendUInt32LE(UInt32(offset))
+            directory.appendUInt16LE(0)
+            try output.write(contentsOf: directory)
+            try output.close()
+            return Int(offset) + directory.count
+        }
     }
 
     public static func inspectArchive(_ zipData: Data) throws -> [(path: String, crc32: UInt32, size: UInt32, data: Data)] {
@@ -422,39 +451,65 @@ public enum OfflineBundleExporter {
         bundleCoverExtension: String = "jpg",
         now: Date = Date()
     ) throws -> OfflineBundleExportResult {
-        guard !items.isEmpty else {
-            throw OfflineBundleExportError.emptyTrackList
+        let writer = try Writer(count: items.count, options: options, outputDirectory: outputDirectory,
+                                bundleCoverData: bundleCoverData, bundleCoverExtension: bundleCoverExtension, now: now)
+        for item in items { try writer.append(item) }
+        return try writer.finish()
+    }
+
+    /// The UI awaits each write while the source file's security-scoped access is still valid.
+    public actor Session {
+        private var writer: Writer?
+
+        public init(count: Int, options: OfflineBundleOptions, outputDirectory: URL? = nil) throws {
+            writer = try Writer(count: count, options: options, outputDirectory: outputDirectory)
         }
 
-        let safeBundleName = sanitizeFilename(options.bundleName, maxLength: 60)
-        var entries: [ZIPArchiveEntry] = []
+        public func append(_ item: OfflineBundleTrackInput) throws {
+            guard let writer else { throw ZIPArchiveError.invalidArchive }
+            do { try writer.append(item) } catch {
+                self.writer = nil
+                throw error
+            }
+        }
+
+        public func finish() throws -> OfflineBundleExportResult {
+            guard let writer else { throw ZIPArchiveError.invalidArchive }
+            self.writer = nil
+            return try writer.finish()
+        }
+
+        public func cancel() { writer = nil }
+    }
+
+    private final class Writer {
+        let options: OfflineBundleOptions
+        let now: Date
+        let safeBundleName: String
+        let digitWidth: Int
+        let stream: PureSwiftZIPWriter.Stream
         var m3uItems: [(track: Track, relativeAudioPath: String)] = []
         var skippedTracks: [String] = []
         var usedBaseNames: Set<String> = []
         var nextSuffix: [String: Int] = [:]
-
-        var exportedAudioCount = 0
         var exportedLyricCount = 0
         var exportedCoverCount = 0
-        var fallbackCover: (data: Data, ext: String)? = bundleCoverData.map { ($0, bundleCoverExtension) }
+        var fallbackCover: (data: Data, ext: String)?
 
-        let digitWidth = max(2, String(items.count).count)
+        init(count: Int, options: OfflineBundleOptions, outputDirectory: URL?,
+             bundleCoverData: Data? = nil, bundleCoverExtension: String = "jpg", now: Date = Date()) throws {
+            guard count > 0 else { throw OfflineBundleExportError.emptyTrackList }
+            self.options = options
+            self.now = now
+            safeBundleName = sanitizeFilename(options.bundleName, maxLength: 60)
+            digitWidth = max(2, String(count).count)
+            fallbackCover = bundleCoverData.map { ($0, bundleCoverExtension) }
+            stream = try PureSwiftZIPWriter.Stream(directory: outputDirectory ?? FileManager.default.temporaryDirectory)
+        }
 
-        for (index, item) in items.enumerated() {
-            let audioBytes: Data?
-            if let inline = item.audioData, !inline.isEmpty {
-                audioBytes = inline
-            } else if let url = item.audioFileURL {
-                audioBytes = try? Data(contentsOf: url)
-            } else {
-                audioBytes = nil
-            }
-
-            guard let resolvedAudio = audioBytes, !resolvedAudio.isEmpty else {
-                skippedTracks.append("\(item.track.artist) - \(item.track.title)")
-                continue
-            }
-
+        func append(_ item: OfflineBundleTrackInput) throws {
+            try Task.checkCancellation()
+            let index = m3uItems.count + skippedTracks.count
             let rawBase = "\(item.track.artist) - \(item.track.title)"
             let numberedPrefix = options.zeroPadTrackNumbers
                 ? String(format: "%0\(digitWidth)d - ", index + 1)
@@ -462,91 +517,75 @@ public enum OfflineBundleExporter {
             let stem = sanitizeFilename("\(numberedPrefix)\(rawBase)", maxLength: 72)
             let key = stem.lowercased()
             var baseName = stem
-            if !usedBaseNames.insert(key).inserted {
+            if usedBaseNames.contains(key) {
                 var number = nextSuffix[key] ?? 2
                 repeat {
-                    // Reserve space before truncating, so each collision produces a distinct candidate.
                     let suffix = " (\(number))"
                     baseName = String(stem.prefix(72 - suffix.count)) + suffix
                     number += 1
-                } while !usedBaseNames.insert(baseName.lowercased()).inserted
+                } while usedBaseNames.contains(baseName.lowercased())
                 nextSuffix[key] = number
             }
 
             let relativeAudioPath = "Tracks/\(baseName).\(item.audioFileExtension)"
             let zipAudioPath = "\(safeBundleName)/\(relativeAudioPath)"
-            entries.append(ZIPArchiveEntry(path: zipAudioPath, data: resolvedAudio, modifiedAt: now))
-            exportedAudioCount += 1
+            if let data = item.audioData, !data.isEmpty {
+                try stream.append(path: zipAudioPath, date: now, data: data)
+            } else {
+                guard let url = item.audioFileURL,
+                      try stream.appendFile(path: zipAudioPath, date: now, url: url) else {
+                    skippedTracks.append(rawBase)
+                    return
+                }
+            }
+            usedBaseNames.insert(baseName.lowercased())
             m3uItems.append((track: item.track, relativeAudioPath: relativeAudioPath))
 
             if options.includeLyrics,
-               let rawLRC = item.lrcText?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !rawLRC.isEmpty {
-                let zipLRCPath = "\(safeBundleName)/Tracks/\(baseName).lrc"
-                entries.append(ZIPArchiveEntry(path: zipLRCPath, data: Data(rawLRC.utf8), modifiedAt: now))
+               let rawLRC = item.lrcText?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLRC.isEmpty {
+                try stream.append(path: "\(safeBundleName)/Tracks/\(baseName).lrc", date: now, data: Data(rawLRC.utf8))
                 exportedLyricCount += 1
             }
-
             if options.includeCoverArt, let cover = item.coverData, !cover.isEmpty {
-                if fallbackCover == nil {
-                    fallbackCover = (cover, item.coverFileExtension)
-                }
-                let zipCoverPath = "\(safeBundleName)/Covers/\(baseName).\(item.coverFileExtension)"
-                entries.append(ZIPArchiveEntry(path: zipCoverPath, data: cover, modifiedAt: now))
+                if fallbackCover == nil { fallbackCover = (cover, item.coverFileExtension) }
+                try stream.append(path: "\(safeBundleName)/Covers/\(baseName).\(item.coverFileExtension)", date: now, data: cover)
                 exportedCoverCount += 1
             }
         }
 
-        guard exportedAudioCount > 0 else {
-            throw OfflineBundleExportError.noExportableAudioFiles
-        }
-
-        if options.includeCoverArt, let mainCover = fallbackCover {
-            let ext = mainCover.ext.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
-            let safeExt = ext.isEmpty ? "jpg" : ext
-            entries.append(
-                ZIPArchiveEntry(
-                    path: "\(safeBundleName)/cover.\(safeExt)",
-                    data: mainCover.data,
-                    modifiedAt: now
-                )
-            )
-            if exportedCoverCount == 0 {
-                exportedCoverCount = 1
+        func finish() throws -> OfflineBundleExportResult {
+            guard !m3uItems.isEmpty else { throw OfflineBundleExportError.noExportableAudioFiles }
+            if options.includeCoverArt, let mainCover = fallbackCover {
+                let ext = mainCover.ext.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+                let safeExt = ext.isEmpty ? "jpg" : ext
+                try stream.append(path: "\(safeBundleName)/cover.\(safeExt)", date: now, data: mainCover.data)
+                exportedCoverCount = max(1, exportedCoverCount)
             }
-        }
+            var m3uRelativePath: String?
+            if options.includeM3U8 {
+                let text = buildM3U8(playlistName: options.bundleName, items: m3uItems)
+                let path = "\(safeBundleName)/\(safeBundleName).m3u8"
+                try stream.append(path: path, date: now, data: Data(text.utf8))
+                m3uRelativePath = path
+            }
 
-        var m3uRelativePath: String?
-        if options.includeM3U8 {
-            let m3uText = buildM3U8(playlistName: options.bundleName, items: m3uItems)
-            let relPath = "\(safeBundleName)/\(safeBundleName).m3u8"
-            entries.insert(
-                ZIPArchiveEntry(path: relPath, data: Data(m3uText.utf8), modifiedAt: now),
-                at: 0
+            let size = try stream.finish()
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let directory = stream.temporaryURL.deletingLastPathComponent()
+            let stem = "\(safeBundleName)-\(formatter.string(from: now))"
+            var url = directory.appendingPathComponent(stem + ".zip")
+            if FileManager.default.fileExists(atPath: url.path) {
+                url = directory.appendingPathComponent("\(stem)-\(UUID().uuidString.prefix(8)).zip")
+            }
+            try Task.checkCancellation()
+            try FileManager.default.moveItem(at: stream.temporaryURL, to: url)
+            return OfflineBundleExportResult(
+                zipURL: url, zipByteCount: size, exportedAudioCount: m3uItems.count,
+                exportedLyricCount: exportedLyricCount, exportedCoverCount: exportedCoverCount,
+                skippedTracks: skippedTracks, m3u8RelativePath: m3uRelativePath, archiveEntryPaths: stream.paths
             )
-            m3uRelativePath = relPath
         }
-
-        let zipData = try PureSwiftZIPWriter.buildArchive(entries: entries)
-        let targetDir = outputDirectory ?? FileManager.default.temporaryDirectory
-        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
-
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let zipFileName = "\(safeBundleName)-\(formatter.string(from: now)).zip"
-        let zipURL = targetDir.appendingPathComponent(zipFileName)
-        try zipData.write(to: zipURL, options: .atomic)
-
-        return OfflineBundleExportResult(
-            zipURL: zipURL,
-            zipByteCount: zipData.count,
-            exportedAudioCount: exportedAudioCount,
-            exportedLyricCount: exportedLyricCount,
-            exportedCoverCount: exportedCoverCount,
-            skippedTracks: skippedTracks,
-            m3u8RelativePath: m3uRelativePath,
-            archiveEntryPaths: entries.map(\.path)
-        )
     }
 
     private static func sanitizeLine(_ text: String) -> String {

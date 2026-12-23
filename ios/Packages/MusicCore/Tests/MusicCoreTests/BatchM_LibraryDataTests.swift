@@ -462,6 +462,66 @@ struct BatchM_LibraryDataTests {
 
     // MARK: - Feature #9: Offline Car/DAP Bundle Exporter (ZIP + M3U8 + LRC)
 
+    @Test("ZIP refuses oversize classic fields rather than wrapping entry names")
+    func offlineBundleRejectsOversizeName() {
+        let excessive = ZIPArchiveEntry(path: String(repeating: "x", count: 65536), data: Data([1]))
+        #expect(throws: ZIPArchiveError.self) { try PureSwiftZIPWriter.buildArchive(entries: [excessive]) }
+    }
+
+    @Test("Cancelled, empty and oversized exports leave no partial archives")
+    func offlineBundleCleansUpFailures() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let track = Track(id: "t", sourceId: "local", sourceKind: .local, title: "Track", artist: "XR")
+        let options = OfflineBundleOptions(bundleName: "Test")
+        let session = try OfflineBundleExporter.Session(count: 2, options: options, outputDirectory: dir)
+        try await session.append(.init(track: track, audioData: Data([1])))
+        await session.cancel()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+
+        let missing = dir.appendingPathComponent("missing.mp3")
+        #expect(throws: OfflineBundleExportError.noExportableAudioFiles) {
+            try OfflineBundleExporter.exportBundle(items: [.init(track: track, audioFileURL: missing)],
+                                                  options: options, outputDirectory: dir)
+        }
+        let huge = dir.appendingPathComponent("oversize.wav")
+        try Data().write(to: huge)
+        let handle = try FileHandle(forWritingTo: huge)
+        try handle.truncate(atOffset: UInt64(UInt32.max) + 1)
+        try handle.close()
+        #expect(throws: ZIPArchiveError.sizeLimit) {
+            try OfflineBundleExporter.exportBundle(items: [.init(track: track, audioFileURL: huge)],
+                                                  options: options, outputDirectory: dir)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["oversize.wav"])
+    }
+
+    @Test("Repeated file-backed exports keep earlier archives and exact file bytes")
+    func offlineBundleFromDiskDoesNotOverwrite() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("original.wav")
+        var audio = Data(repeating: 48, count: 1_048_577)
+        audio.append(contentsOf: [0, 1, 3, 255])
+        try audio.write(to: source)
+        let track = Track(id: "one", sourceId: "local", sourceKind: .local, title: "Test", artist: "XR")
+        let instant = Date()
+        func export() throws -> OfflineBundleExportResult {
+            try OfflineBundleExporter.exportBundle(items: [.init(track: track, audioFileURL: source)],
+                                                  options: .init(bundleName: "音乐"), outputDirectory: dir, now: instant)
+        }
+        let first = try export()
+        try Data([42]).write(to: source)
+        let second = try export()
+        #expect(first.zipURL != second.zipURL)
+        let files = try PureSwiftZIPWriter.inspectArchive(Data(contentsOf: first.zipURL))
+        let encoded = try #require(files.first { $0.path.hasSuffix(".wav") })
+        #expect(encoded.data.count == audio.count)
+        #expect(encoded.data == audio)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 3)
+    }
+
     @Test("Unnumbered long titles keep distinct audio, sidecars and playlist paths after truncation")
     func offlineBundleSharedLongPrefix() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
