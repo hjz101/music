@@ -138,6 +138,38 @@ struct LocalLibraryTests {
         #expect(throws: LocalLibraryError.downloadingFromICloud) {
             _ = try manager.resolveLocalMediaSource(for: track)
         }
+        await #expect(throws: LocalLibraryError.downloadingFromICloud) {
+            _ = try await manager.withTransientLocalURL(for: track, downloadIfNeeded: true) { $0 }
+        }
+        let passiveURL = try await manager.withTransientLocalURL(for: track) { $0 }
+        #expect(passiveURL.lastPathComponent == cloudFile.lastPathComponent)
+    }
+
+    @Test @MainActor func transientFolderAccessWaitsForCloudFilesAndCanReadLocalAudio() async throws {
+        let container = try makeLocalContainer()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["local.flac", "cloud.flac"] {
+            try Data(name.utf8).write(to: folder.appendingPathComponent(name))
+        }
+        let manager = LocalLibraryManager(
+            modelContext: container.mainContext,
+            artworkDirectory: folder.appendingPathComponent("art"),
+            metadataReader: StubMetadataReader(artworkData: nil),
+            ubiquitousChecker: StubUbiquitousChecker(evictedFilenames: ["cloud.flac"])
+        )
+        _ = try await manager.importFolder(url: folder)
+        let local = try #require(manager.allTracks.first { $0.title == "local" })
+        let cloud = try #require(manager.allTracks.first { $0.title == "cloud" })
+        let bytes = try await manager.withTransientLocalURL(for: local, downloadIfNeeded: true) { url in
+            await Task.yield()
+            return try Data(contentsOf: url)
+        }
+        #expect(bytes == Data("local.flac".utf8))
+        await #expect(throws: LocalLibraryError.downloadingFromICloud) {
+            _ = try await manager.withTransientLocalURL(for: cloud, downloadIfNeeded: true) { $0 }
+        }
     }
 
     @Test @MainActor func removeTrackAndFolderDeletesRecordsAndCleansArtwork() async throws {

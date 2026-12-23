@@ -514,25 +514,18 @@ struct PitchAndABControlSheet: View {
     private func runChorusDetection() async {
         guard let track = env.playerService.currentTrack else { return }
         let quality = env.playerService.activeQuality ?? env.playerService.preferredQuality
+        let key = "\(track.sourceId)::\(track.id)"
         do {
-            let localURL: URL
-            var stopAccess: (() -> Void)?
             if track.sourceKind == .local {
-                let resolved = try env.localLibraryManager.resolveLocalMediaSource(for: track)
-                localURL = resolved.url
-                if localURL.startAccessingSecurityScopedResource() {
-                    stopAccess = { localURL.stopAccessingSecurityScopedResource() }
+                try await env.localLibraryManager.withTransientLocalURL(for: track, downloadIfNeeded: true) { url in
+                    await engine.analyzeChorus(fileURL: url, trackKey: key)
                 }
-            } else if let dl = env.downloadManager.localMediaSource(for: track) {
-                localURL = dl.url
-            } else if let cached = env.streamCacheManager.completeCachedSource(for: track, quality: quality) {
-                localURL = cached.url
+            } else if let source = env.downloadManager.localMediaSource(for: track)
+                ?? env.streamCacheManager.completeCachedSource(for: track, quality: quality) {
+                await engine.analyzeChorus(fileURL: source.url, trackKey: key)
             } else {
                 statusBanner = "在线流媒体尚未缓存完整文件，请等待缓存完成或下载后再扫描副歌"
-                return
             }
-            defer { stopAccess?() }
-            await engine.analyzeChorus(fileURL: localURL, trackKey: track.id)
         } catch {
             statusBanner = "无法读取本地音频文件：\(error.localizedDescription)"
         }

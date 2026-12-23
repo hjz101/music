@@ -101,6 +101,7 @@ struct ClipExportSheet: View {
                         }
                         .padding(16)
                         .glassCard(cornerRadius: 20)
+                        .disabled(isExporting)
 
                         VStack(spacing: 10) {
                             Button {
@@ -213,65 +214,51 @@ struct ClipExportSheet: View {
         statusMessage = nil
         exportedURL = nil
 
+        let start = startSeconds
+        let end = endSeconds
         Task {
+            defer { isExporting = false }
             do {
-                let localAudioURL = try await resolveLocalAudioFileForExport()
-                let outURL: URL
-                switch mode {
-                case .ringtone:
-                    outURL = try await ClipAndVideoExportService.exportAudioClip(
-                        from: localAudioURL,
-                        title: track.title,
-                        startTime: startSeconds,
-                        endTime: endSeconds,
-                        asRingtone: true
-                    )
-                    statusMessage = "铃声片段已就绪：\(outURL.lastPathComponent)"
-                case .audioM4A:
-                    outURL = try await ClipAndVideoExportService.exportAudioClip(
-                        from: localAudioURL,
-                        title: track.title,
-                        startTime: startSeconds,
-                        endTime: endSeconds,
-                        asRingtone: false
-                    )
-                    statusMessage = "音频片段已就绪：\(outURL.lastPathComponent)"
-                case .lyricVideo:
-                    let artworkImg = await loadArtworkUIImage()
-                    let accentColor = env.artworkPaletteStore.activePalette?.primary.swiftUIColor ?? env.skinTheme.primaryColor
-                    let accent = UIColor(accentColor)
-                    outURL = try await ClipAndVideoExportService.exportLyricVideo(
-                        audioURL: localAudioURL,
-                        track: track,
-                        artwork: artworkImg,
-                        lyrics: lyrics,
-                        startTime: startSeconds,
-                        endTime: endSeconds,
-                        accentColor: accent,
-                        onProgress: { p in
-                            self.exportProgress = p
-                        }
-                    )
-                    statusMessage = "竖屏歌词视频已生成：\(outURL.lastPathComponent)"
+                exportedURL = try await withAudioFileForExport { url in
+                    switch mode {
+                    case .ringtone, .audioM4A:
+                        return try await ClipAndVideoExportService.exportAudioClip(
+                            from: url, title: track.title, startTime: start, endTime: end,
+                            asRingtone: mode == .ringtone
+                        )
+                    case .lyricVideo:
+                        let image = await loadArtworkUIImage()
+                        let accent = env.artworkPaletteStore.activePalette?.primary.swiftUIColor ?? env.skinTheme.primaryColor
+                        return try await ClipAndVideoExportService.exportLyricVideo(
+                            audioURL: url, track: track, artwork: image, lyrics: lyrics,
+                            startTime: start, endTime: end, accentColor: UIColor(accent),
+                            onProgress: { exportProgress = $0 }
+                        )
+                    }
                 }
-                exportedURL = outURL
+                if let name = exportedURL?.lastPathComponent {
+                    switch mode {
+                    case .ringtone: statusMessage = "铃声片段已就绪：\(name)"
+                    case .audioM4A: statusMessage = "音频片段已就绪：\(name)"
+                    case .lyricVideo: statusMessage = "竖屏歌词视频已生成：\(name)"
+                    }
+                }
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = LogRedactor.redact(error.localizedDescription)
             }
-            isExporting = false
         }
     }
 
-    private func resolveLocalAudioFileForExport() async throws -> URL {
+    private func withAudioFileForExport(_ export: (URL) async throws -> URL) async throws -> URL {
         if track.sourceKind == .local {
-            return try env.localLibraryManager.resolveLocalMediaSource(for: track).url
+            return try await env.localLibraryManager.withTransientLocalURL(for: track, downloadIfNeeded: true, export)
         }
         if let downloaded = env.downloadManager.localMediaSource(for: track)?.url {
-            return downloaded
+            return try await export(downloaded)
         }
         let quality = env.playerService.activeQuality ?? env.playerService.preferredQuality
         if let cached = env.streamCacheManager.completeCachedSource(for: track, quality: quality)?.url {
-            return cached
+            return try await export(cached)
         }
         // Fallback: resolve online stream URL and download to temp file for AVAssetExportSession
         let origin = env.pluginManager.enabledCatalogProviders().first(where: { $0.sourceId == track.sourceId })
@@ -285,19 +272,20 @@ struct ClipExportSheet: View {
             preferredResolverId: env.playerService.preferredResolverId
         )
         if resolved.isLocalFile {
-            return resolved.url
+            return try await export(resolved.url)
         }
         var req = URLRequest(url: resolved.url)
         for (k, v) in resolved.headers { req.setValue(v, forHTTPHeaderField: k) }
         let (tmpFile, resp) = try await URLSession.shared.download(for: req)
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw ClipExportError.exportFailed("音源下载失败（HTTP \(http.statusCode)）")
         }
         let ext = resolved.url.pathExtension.isEmpty ? "m4a" : resolved.url.pathExtension
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("clip-src-\(UUID().uuidString.prefix(8)).\(ext)")
-        try? FileManager.default.removeItem(at: dest)
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("clip-src-\(UUID().uuidString).\(ext)")
         try FileManager.default.moveItem(at: tmpFile, to: dest)
-        return dest
+        defer { try? FileManager.default.removeItem(at: dest) }
+        return try await export(dest)
     }
 
     private func loadArtworkUIImage() async -> UIImage? {

@@ -152,25 +152,22 @@ struct LosslessSpectrogramSheet: View {
         defer { isAnalyzing = false }
 
         let quality = env.playerService.activeQuality ?? env.playerService.preferredQuality
+        func analyze(_ url: URL) async throws -> AudioSpectrogramResult {
+            try await Task.detached(priority: .userInitiated) {
+                try AudioSpectrogramAnalyzer.analyze(fileURL: url)
+            }.value
+        }
         do {
-            let localURL: URL
-            var stopAccess: (() -> Void)?
             if track.sourceKind == .local {
-                let resolved = try env.localLibraryManager.resolveLocalMediaSource(for: track)
-                localURL = resolved.url
-            } else if let dl = env.downloadManager.localMediaSource(for: track) {
-                localURL = dl.url
-            } else if let cached = env.streamCacheManager.completeCachedSource(for: track, quality: quality) {
-                localURL = cached.url
+                result = try await env.localLibraryManager.withTransientLocalURL(
+                    for: track, downloadIfNeeded: true, analyze
+                )
+            } else if let source = env.downloadManager.localMediaSource(for: track)
+                ?? env.streamCacheManager.completeCachedSource(for: track, quality: quality) {
+                result = try await analyze(source.url)
             } else {
                 errorMessage = "频谱鉴定需要读取完整音频文件。请先下载本曲，或完整播放一次触发「边听边存」后再鉴定。"
-                return
             }
-            defer { stopAccess?() }
-            let analyzed = try await Task.detached(priority: .userInitiated) {
-                try AudioSpectrogramAnalyzer.analyze(fileURL: localURL)
-            }.value
-            result = analyzed
         } catch {
             errorMessage = "无法解析该音频频谱：\(error.localizedDescription)"
         }

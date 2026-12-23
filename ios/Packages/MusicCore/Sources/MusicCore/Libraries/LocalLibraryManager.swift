@@ -860,7 +860,19 @@ public final class LocalLibraryManager {
     }
 
     /// Resolves a local track's URL transiently without mutating `scopeHolder` (safe during active playback of another track).
-    public func withTransientLocalURL<T>(for track: Track, _ body: (URL) async throws -> T) async throws -> T {
+    /// Only explicit user actions should request an iCloud download. Scans must remain passive.
+    public func withTransientLocalURL<T>(
+        for track: Track, downloadIfNeeded: Bool = false, _ body: (URL) async throws -> T
+    ) async throws -> T {
+        func checkAvailability(_ url: URL) throws {
+            if downloadIfNeeded, try !ubiquitousChecker.ensureLocalOrTriggerDownload(url: url) {
+                throw LocalLibraryError.downloadingFromICloud
+            }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw LocalLibraryError.fileUnavailable
+            }
+        }
+
         if let record = trackRecordsById[track.id] {
             let resolved: (url: URL, isStale: Bool)
             do {
@@ -870,9 +882,7 @@ public final class LocalLibraryManager {
             }
             let didStart = resolved.url.startAccessingSecurityScopedResource()
             defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
-            guard FileManager.default.fileExists(atPath: resolved.url.path) else {
-                throw LocalLibraryError.fileUnavailable
-            }
+            try checkAvailability(resolved.url)
             return try await body(resolved.url)
         }
 
@@ -888,9 +898,7 @@ public final class LocalLibraryManager {
             let didStart = resolvedFolder.url.startAccessingSecurityScopedResource()
             defer { if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() } }
             let fileURL = try Self.safeDescendantURL(root: resolvedFolder.url, relativePath: relPath)
-            guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                throw LocalLibraryError.fileUnavailable
-            }
+            try checkAvailability(fileURL)
             return try await body(fileURL)
         }
 
