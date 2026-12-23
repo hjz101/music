@@ -4,6 +4,26 @@ import Testing
 
 @Suite("Batch J: Spectrogram & Offline Playlist Sync")
 struct BatchJSpectrogramAndOfflineTests {
+    @Test("Low sample rates, silence and an ambiguous M4A container cannot establish a transcode")
+    func inconclusiveSpectra() {
+        let full = [Double](repeating: -40, count: 1024)
+        let silent = [Double](repeating: -120, count: 1024)
+        for (bins, rate, ext) in [(full, 24000.0, "wav"), (silent, 44100, "flac"), (full, 48000, "m4a")] {
+            let result = AudioSpectrogramAnalyzer.evaluateSpectrum(avgSpectrumDB: bins, sampleRate: rate, fileExtension: ext)
+            #expect(result.verdict == .inconclusive)
+        }
+        let mp3 = AudioSpectrogramAnalyzer.evaluateSpectrum(avgSpectrumDB: full, sampleRate: 24000, fileExtension: "mp3")
+        #expect(mp3.verdict == .lossySource)
+        let aac = AudioSpectrogramAnalyzer.evaluateSpectrum(
+            avgSpectrumDB: full, sampleRate: 48000, fileExtension: "m4a", codec: "AAC"
+        )
+        let alac = AudioSpectrogramAnalyzer.evaluateSpectrum(
+            avgSpectrumDB: full, sampleRate: 48000, fileExtension: "m4a", codec: "ALAC"
+        )
+        #expect(aac.verdict == .lossySource)
+        #expect(alac.verdict == .hiResAuthentic)
+    }
+
     @Test("AudioSpectrogramAnalyzer distinguishes true CD/Hi-Res lossless from brickwalled fake lossless")
     func evaluateSpectrogramVerdicts() {
         // 44.1 kHz (Nyquist 22.05 kHz), 1024 bins (~21.5 Hz/bin)

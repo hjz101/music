@@ -3,18 +3,21 @@ import Accelerate
 import AVFoundation
 
 public enum LosslessAuthenticityVerdict: String, Sendable {
-    case hiResAuthentic = "真 Hi-Res 高解析无损"
-    case cdLosslessAuthentic = "真 CD 级无损"
+    case inconclusive = "频谱证据不足，无法判断"
+    case hiResAuthentic = "频谱符合高解析音频特征"
+    case cdLosslessAuthentic = "频谱符合 CD 级音频特征"
     case suspected320kTranscode = "疑似 320k 有损转压（假无损）"
     case suspectedLowBitrateTranscode = "疑似 128k–192k 低码率假无损"
     case lossySource = "有损压缩音频"
 
     public var summary: String {
         switch self {
+        case .inconclusive:
+            return "采样频率、有效信号或编码信息不足，无法据此判断音频是否经过有损转码。"
         case .hiResAuthentic:
-            return "频谱能量自然延伸超过 22 kHz，具备真实高解析采样特征。"
+            return "检测到频谱延伸至 22 kHz 或以上。仅凭频谱无法确定母带来源或转码历史。"
         case .cdLosslessAuthentic:
-            return "高频延伸超过 19.5 kHz 且无明显一刀切低通截断，符合真 CD 无损特征。"
+            return "检测到频谱延伸至 19.5 kHz 或以上。仅凭频谱无法确定母带来源或转码历史。"
         case .suspected320kTranscode:
             return "在 18.5–19.8 kHz 附近出现较陡峭高频截止，可能由 MP3 320k / AAC 转压而来（部分偏暗录音亦可能有类似表现）。"
         case .suspectedLowBitrateTranscode:
@@ -148,14 +151,14 @@ public enum AudioSpectrogramAnalyzer {
             columns.append(col)
         }
 
-        if validSlices > 0 {
-            for k in 0..<halfN {
-                avgSpectrumDB[k] /= Double(validSlices)
-            }
+        guard validSlices > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        for k in 0..<halfN {
+            avgSpectrumDB[k] /= Double(validSlices)
         }
 
         let ext = fileURL.pathExtension.lowercased()
-        let evaluation = evaluateSpectrum(avgSpectrumDB: avgSpectrumDB, sampleRate: sr, fileExtension: ext)
+        let codec = AudioFileInfoReader.codecName(for: file.fileFormat.streamDescription.pointee.mFormatID)
+        let evaluation = evaluateSpectrum(avgSpectrumDB: avgSpectrumDB, sampleRate: sr, fileExtension: ext, codec: codec)
         return AudioSpectrogramResult(
             sampleRate: sr,
             nyquistHz: nyquist,
@@ -173,12 +176,14 @@ public enum AudioSpectrogramAnalyzer {
     public static func evaluateSpectrum(
         avgSpectrumDB: [Double],
         sampleRate: Double,
-        fileExtension: String
+        fileExtension: String,
+        codec: String? = nil
     ) -> (cutoffHz: Double, above16kDB: Double, above20kDB: Double, verdict: LosslessAuthenticityVerdict) {
         let halfN = avgSpectrumDB.count
         let nyquist = sampleRate / 2.0
-        guard halfN > 16, nyquist > 4000 else {
-            return (0, -100, -100, .lossySource)
+        guard halfN > 16, nyquist.isFinite, nyquist > 4000, nyquist <= 1_000_000,
+              avgSpectrumDB.allSatisfy(\.isFinite) else {
+            return (0, -100, -100, .inconclusive)
         }
 
         func binForHz(_ hz: Double) -> Int {
@@ -209,12 +214,14 @@ public enum AudioSpectrogramAnalyzer {
             f += 500
         }
 
-        let losslessContainers: Set<String> = ["flac", "wav", "aiff", "aif", "alac", "m4a"]
-        let isLossyExt = !losslessContainers.contains(fileExtension.lowercased())
-
+        // M4A can hold both AAC and ALAC. Prefer the actual file codec over its extension.
+        let format = (codec ?? fileExtension).lowercased()
         let verdict: LosslessAuthenticityVerdict
-        if isLossyExt {
+        if ["mp3", "aac", "opus", "mp2", "vorbis"].contains(format) {
             verdict = .lossySource
+        } else if !["flac", "wav", "aiff", "aif", "alac", "pcm"].contains(format)
+                    || nyquist < 20000 || cutoffHz == 0 {
+            verdict = .inconclusive
         } else if sampleRate >= 48000 && cutoffHz >= 22000 {
             verdict = .hiResAuthentic
         } else if cutoffHz >= 19500 {

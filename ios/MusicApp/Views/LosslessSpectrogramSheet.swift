@@ -63,8 +63,11 @@ struct LosslessSpectrogramSheet: View {
                                     .foregroundStyle(AppTheme.textSecondary)
 
                                 HStack(spacing: 12) {
-                                    metricChip("有效高频截止", value: String(format: "%.1f kHz", res.estimatedCutoffHz / 1000.0))
-                                    metricChip("16–20kHz 均值", value: String(format: "%.0f dB", res.energyAbove16kDB))
+                                    metricChip("有效高频截止", value: res.estimatedCutoffHz > 0
+                                        ? String(format: "%.1f kHz", res.estimatedCutoffHz / 1000.0) : "未测得")
+                                    if res.nyquistHz >= 20000 {
+                                        metricChip("16–20kHz 均值", value: String(format: "%.0f dB", res.energyAbove16kDB))
+                                    }
                                     metricChip("容器格式", value: res.fileExtension.uppercased())
                                 }
                             }
@@ -77,9 +80,11 @@ struct LosslessSpectrogramSheet: View {
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(AppTheme.textPrimary)
                                     Spacer()
-                                    Text("虚线：16k / 20kHz")
-                                        .font(.caption2)
-                                        .foregroundStyle(AppTheme.textTertiary)
+                                    if res.nyquistHz > 16000 {
+                                        Text(res.nyquistHz > 20000 ? "虚线：16 / 20 kHz" : "虚线：16 kHz")
+                                            .font(.caption2)
+                                            .foregroundStyle(AppTheme.textTertiary)
+                                    }
                                 }
 
                                 SpectrogramHeatmapCanvas(result: res)
@@ -125,6 +130,7 @@ struct LosslessSpectrogramSheet: View {
 
     private func verdictColor(_ verdict: LosslessAuthenticityVerdict) -> Color {
         switch verdict {
+        case .inconclusive: return AppTheme.textSecondary
         case .hiResAuthentic, .cdLosslessAuthentic: return AppTheme.accentMint
         case .suspected320kTranscode: return Color.orange
         case .suspectedLowBitrateTranscode: return AppTheme.accentRose
