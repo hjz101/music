@@ -295,9 +295,15 @@ struct StorageAndPluginManagerTests {
         #expect(!rec.userVariablesSpecJSON.contains("SUPER_SECRET_VALUE"))
     }
 
-    @Test @MainActor func decodedTracksFollowPayloadChangesAndRollbackWithoutDirtyingRecords() throws {
+    @Test(arguments: [true, false])
+    @MainActor func decodedTracksFollowPayloadChangesAndRollbackWithoutDirtyingRecords(inMemory: Bool) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let config = inMemory ? ModelConfiguration(isStoredInMemoryOnly: true)
+                              : ModelConfiguration(url: dir.appendingPathComponent("rollback.store"), cloudKitDatabase: .none)
         let container = try ModelContainer(for: UserPlaylistRecord.self, DownloadedTrackRecord.self,
-                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+                                           configurations: config)
         // Seed through a separate context so rollback exercises fetched records, not pending inserts.
         let seed = ModelContext(container)
         let a = Track(id: "1", sourceId: "test", sourceKind: .plugin, title: "A", artist: "Singer")
@@ -327,12 +333,60 @@ struct StorageAndPluginManagerTests {
         #expect(download.decodedTrack() == nil)
         context.processPendingChanges()
         #expect(context.hasChanges)
-        context.rollback()
+        context.rollbackTrackChanges()
         #expect(!context.hasChanges)
         #expect(playlist.tracksJSON == tracksData)
         #expect(download.trackJSON == trackData)
         #expect(playlist.decodedTracks() == [a])
         #expect(download.decodedTrack() == a)
+        #expect(!context.hasChanges)
+        let reader = ModelContext(container)
+        let savedPlaylist = try #require(reader.fetch(FetchDescriptor<UserPlaylistRecord>()).first)
+        let savedDownload = try #require(reader.fetch(FetchDescriptor<DownloadedTrackRecord>()).first)
+        #expect(savedPlaylist.tracksJSON == tracksData)
+        #expect(savedDownload.trackJSON == trackData)
+        #expect(savedPlaylist.decodedTracks() == [a])
+        #expect(savedDownload.decodedTrack() == a)
+        #expect(!reader.hasChanges)
+    }
+
+    @Test @MainActor func trackMigrationRollbackRestoresHistoryAndDiscardsPendingInsertsAndDeletes() throws {
+        let container = try ModelContainer(for: PlayHistoryRecord.self, DailyListenRecord.self, FavoriteTrackRecord.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let seed = ModelContext(container)
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+        let bytes = Data("original".utf8)
+        seed.insert(PlayHistoryRecord(trackKey: "a", trackJSON: bytes, playedAt: stamp, playCount: 2, totalListenSeconds: 12))
+        seed.insert(DailyListenRecord(bucketKey: "day|a", dayStart: stamp, trackKey: "a", trackJSON: bytes,
+                                      playCount: 2, listenSeconds: 12))
+        seed.insert(FavoriteTrackRecord(trackKey: "a", trackJSON: bytes))
+        try seed.save()
+        let context = ModelContext(container)
+        let history = try #require(context.fetch(FetchDescriptor<PlayHistoryRecord>()).first)
+        let daily = try #require(context.fetch(FetchDescriptor<DailyListenRecord>()).first)
+        let favorite = try #require(context.fetch(FetchDescriptor<FavoriteTrackRecord>()).first)
+        history.playCount = 7
+        history.playedAt = Date()
+        history.totalListenSeconds = 98
+        history.trackJSON = Data()
+        daily.playCount = 7
+        daily.listenSeconds = 98
+        daily.trackJSON = Data()
+        context.delete(favorite)
+        context.insert(FavoriteTrackRecord(trackKey: "b", trackJSON: Data()))
+        context.rollbackTrackChanges()
+        #expect(!context.hasChanges)
+        #expect(history.trackJSON == bytes)
+        #expect(history.playedAt == stamp)
+        #expect(history.playCount == 2)
+        #expect(history.totalListenSeconds == 12)
+        #expect(daily.trackJSON == bytes)
+        #expect(daily.playCount == 2)
+        #expect(daily.listenSeconds == 12)
+        let reader = ModelContext(container)
+        #expect(try reader.fetch(FetchDescriptor<FavoriteTrackRecord>()).map(\.trackKey) == ["a"])
+        #expect(try reader.fetch(FetchDescriptor<PlayHistoryRecord>()).first?.trackJSON == bytes)
+        #expect(try reader.fetch(FetchDescriptor<DailyListenRecord>()).first?.trackJSON == bytes)
     }
 
     @Test @MainActor func playbackCheckpointsSkipDuplicatesAndRefreshEditedQueues() throws {

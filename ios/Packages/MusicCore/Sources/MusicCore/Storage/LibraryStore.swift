@@ -419,7 +419,7 @@ public final class LibraryStore {
             do {
                 try modelContext.save()
             } catch {
-                modelContext.rollback()
+                modelContext.rollbackTrackChanges()
                 reload()
                 return 0
             }

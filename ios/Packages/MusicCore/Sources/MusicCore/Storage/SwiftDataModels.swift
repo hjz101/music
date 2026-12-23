@@ -1,6 +1,47 @@
 import Foundation
 import SwiftData
 
+extension ModelContext {
+    /// On macOS 26 a rollback can clear hasChanges while a retained model still exposes
+    /// the edited Data. Rehydrate changed track payloads from the committed store first.
+    func rollbackTrackChanges() {
+        processPendingChanges()
+        let reader = ModelContext(container)
+        func saved<T: PersistentModel>(_ record: T) -> T? {
+            let id = record.persistentModelID
+            return try? reader.fetch(FetchDescriptor<T>(predicate: #Predicate { $0.persistentModelID == id })).first
+        }
+
+        let inserted = Set(insertedModelsArray.map(\.persistentModelID))
+        for record in changedModelsArray where !record.isDeleted && !inserted.contains(record.persistentModelID) {
+            switch record {
+            case let row as UserPlaylistRecord:
+                if let original = saved(row) {
+                    row.tracksJSON = original.tracksJSON
+                    row.updatedAt = original.updatedAt
+                }
+            case let row as DownloadedTrackRecord:
+                if let original = saved(row) { row.trackJSON = original.trackJSON }
+            case let row as PlayHistoryRecord:
+                if let original = saved(row) {
+                    row.trackJSON = original.trackJSON
+                    row.playedAt = original.playedAt
+                    row.playCount = original.playCount
+                    row.totalListenSeconds = original.totalListenSeconds
+                }
+            case let row as DailyListenRecord:
+                if let original = saved(row) {
+                    row.trackJSON = original.trackJSON
+                    row.playCount = original.playCount
+                    row.listenSeconds = original.listenSeconds
+                }
+            default: break
+            }
+        }
+        rollback()
+    }
+}
+
 @Model
 public final class InstalledPluginRecord {
     @Attribute(.unique) public var pluginId: String
