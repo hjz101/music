@@ -5,6 +5,7 @@ struct NowPlayingView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private enum NowPlayingPage: Int, CaseIterable, Hashable {
         case recommend = 0
@@ -126,26 +127,56 @@ struct NowPlayingView: View {
                 .contentShape(Rectangle())
                 .simultaneousGesture(globalSwipeAndDismissGesture(allowDismiss: true))
 
-                if isCompactHeight {
-                    HStack(alignment: .center, spacing: 20) {
-                        centerPager(player: player, track: track, isCompact: true)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        controlsCluster(player: player, track: track, isCompact: true)
-                            .frame(maxWidth: .infinity)
-                            .contentShape(Rectangle())
-                            .simultaneousGesture(globalSwipeAndDismissGesture(allowDismiss: activePage == .song))
+                GeometryReader { geo in
+                    let useIPadSplit = iPadSplitNowPlayingStage<EmptyView, EmptyView, EmptyView>.prefersSplitLayout(
+                        horizontalSizeClass: horizontalSizeClass,
+                        containerSize: geo.size
+                    )
+                    if useIPadSplit {
+                        iPadSplitNowPlayingStage(
+                            accentPrimary: dynamicAccentPrimary,
+                            cover: {
+                                songCenterStage(player: player, track: track, isCompact: false)
+                            },
+                            lyrics: {
+                                LyricsView(
+                                    track: track,
+                                    document: player.lyrics,
+                                    player: player,
+                                    lyricOffsetSeconds: $lyricOffsetSeconds,
+                                    hasCustomLyric: track.map { env.lyricOverrideStore.hasCustomLyric(for: $0) } ?? false,
+                                    onTapBackground: {},
+                                    onPickLyricSource: track == nil ? nil : { showLyricSourcePicker = true }
+                                )
+                            },
+                            transport: {
+                                controlsCluster(player: player, track: track, isCompact: false)
+                            }
+                        )
+                    } else if isCompactHeight {
+                        HStack(alignment: .center, spacing: 20) {
+                            centerPager(player: player, track: track, isCompact: true)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            controlsCluster(player: player, track: track, isCompact: true)
+                                .frame(maxWidth: .infinity)
+                                .contentShape(Rectangle())
+                                .simultaneousGesture(globalSwipeAndDismissGesture(allowDismiss: activePage == .song))
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 8)
+                    } else {
+                        VStack(spacing: 12) {
+                            centerPager(player: player, track: track, isCompact: false)
+                            controlsCluster(player: player, track: track, isCompact: false)
+                                .contentShape(Rectangle())
+                                .simultaneousGesture(globalSwipeAndDismissGesture(allowDismiss: activePage == .song))
+                        }
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 8)
-                } else {
-                    centerPager(player: player, track: track, isCompact: false)
-                    controlsCluster(player: player, track: track, isCompact: false)
-                        .contentShape(Rectangle())
-                        .simultaneousGesture(globalSwipeAndDismissGesture(allowDismiss: activePage == .song))
                 }
             }
             .offset(y: max(0, dismissDragY))
         }
+        .externalMusicKeyboardShortcuts(env: env, allowBareSpaceToggle: true)
         .onChange(of: player.currentTrack.map { "\($0.sourceId)::\($0.id)" }, initial: true) { _, newKey in
             let saved = newKey.map { Self.loadSavedLyricOffset(forKey: $0) } ?? 0
             lyricOffsetSeconds = saved

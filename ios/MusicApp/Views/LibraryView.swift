@@ -631,6 +631,28 @@ struct LibraryView: View {
         let ratedCount = env.curationStore.ratingsByTrackKey.count
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
+                NavigationLink {
+                    SystemMusicLibraryView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "music.note.house.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentRose)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("系统音乐库")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("Finder 同步曲目")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 16, tint: AppTheme.accentRose)
+                }
+                .buttonStyle(TactileScaleButtonStyle())
+
                 Button {
                     showPlaylistFoldersSheet = true
                 } label: {

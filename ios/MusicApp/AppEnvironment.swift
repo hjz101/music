@@ -455,6 +455,10 @@ final class AppEnvironment {
             resolversProvider: combinedResolversProvider,
             localMediaLookup: { track, quality in
                 if track.sourceKind == .local {
+                    if let mpMediaSource = SystemMusicLibraryBridge.resolveMediaSource(for: track) {
+                        localManager.releaseActiveScopedAccess()
+                        return mpMediaSource
+                    }
                     return try localManager.resolveLocalMediaSource(for: track)
                 }
                 localManager.releaseActiveScopedAccess()
@@ -471,6 +475,9 @@ final class AppEnvironment {
                     return await LocalLibraryManager.readEmbeddedOrSiblingLyrics(from: fileURL)
                 }
                 if track.sourceKind == .local {
+                    if track.sourceId == SystemMusicLibraryBridge.sourceId {
+                        return nil
+                    }
                     return await localManager.readLocalLyrics(for: track)
                 }
                 if let dlURL = dlManager.localMediaSource(for: track)?.url {
