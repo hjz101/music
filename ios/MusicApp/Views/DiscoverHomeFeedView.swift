@@ -9,6 +9,7 @@ import UIKit
 struct DiscoverHomeFeedView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.colorScheme) private var colorScheme
+    private let experienceModes = AppExperienceModesStore.shared
 
     @AppStorage("com.hjz101.music.discoverHomePlatform") private var selectedPlatformCode: String = PlatformCode.kg.code
 
@@ -220,58 +221,96 @@ struct DiscoverHomeFeedView: View {
         featuredCharts.isEmpty && allCharts.isEmpty && freshTracks.isEmpty && dailyTracks.isEmpty && recommendSheets.isEmpty && newAlbums.isEmpty
     }
 
+    private var offlineLocalTracks: [Track] {
+        env.localLibraryManager.allTracks
+    }
+
+    private var offlineDownloadedTracks: [Track] {
+        env.downloadManager.downloadedRecords.compactMap { $0.decodedTrack() }
+    }
+
+    private var offlineFavoriteTracks: [Track] {
+        env.libraryStore.favorites.filter { track in
+            track.sourceKind == .local || env.downloadManager.isDownloaded(track)
+        }
+    }
+
+    private var offlineAvailableTracks: [Track] {
+        var seen = Set<String>()
+        var result: [Track] = []
+        for track in offlineLocalTracks + offlineDownloadedTracks {
+            let key = "\(track.sourceId)::\(track.id)"
+            if seen.insert(key).inserted {
+                result.append(track)
+            }
+        }
+        return result
+    }
+
+    private var backgroundArtworkURL: URL? {
+        guard let url = env.playerService.currentTrack?.artworkURL else { return nil }
+        if experienceModes.pureOfflineModeEnabled && !url.isFileURL {
+            return nil
+        }
+        return url
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
                 PastelMeshBackground(
-                    artworkURL: env.playerService.currentTrack?.artworkURL,
+                    artworkURL: backgroundArtworkURL,
                     artworkOpacity: 0.18
                 )
 
-                VStack(spacing: 0) {
-                    stickyPlatformSearchHeader
+                if experienceModes.pureOfflineModeEnabled {
+                    offlineDirectHomeView
+                } else {
+                    VStack(spacing: 0) {
+                        stickyPlatformSearchHeader
 
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 24) {
-                            ForEach(env.uiLayoutStore.visibleDiscoverSections) { section in
-                                discoverSectionView(for: section)
-                            }
-
-                            if let roamToastMessage {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "radio.fill")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(AppTheme.accentMint)
-                                    Text(roamToastMessage)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(AppTheme.textPrimary)
-                                        .lineLimit(2)
-                                    Spacer(minLength: 4)
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 24) {
+                                ForEach(env.uiLayoutStore.visibleDiscoverSections) { section in
+                                    discoverSectionView(for: section)
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .glassCard(cornerRadius: 14, tint: AppTheme.accentMint)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                            }
 
-                            if let errorMessage, isFeedCompletelyEmpty {
-                                Text(errorMessage)
-                                    .font(.footnote)
-                                    .foregroundStyle(AppTheme.accentRose)
-                                    .padding(14)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .glassCard(cornerRadius: 16)
-                            } else if hasCompletedInitialLoad && !isLoading && isFeedCompletelyEmpty {
-                                emptyStateCard
+                                if let roamToastMessage {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "radio.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(AppTheme.accentMint)
+                                        Text(roamToastMessage)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                            .lineLimit(2)
+                                        Spacer(minLength: 4)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 9)
+                                    .glassCard(cornerRadius: 14, tint: AppTheme.accentMint)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
+
+                                if let errorMessage, isFeedCompletelyEmpty {
+                                    Text(errorMessage)
+                                        .font(.footnote)
+                                        .foregroundStyle(AppTheme.accentRose)
+                                        .padding(14)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .glassCard(cornerRadius: 16)
+                                } else if hasCompletedInitialLoad && !isLoading && isFeedCompletelyEmpty {
+                                    emptyStateCard
+                                }
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                            .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .refreshable {
-                        await loadFeed(forceRefresh: true)
+                        .refreshable {
+                            await loadFeed(forceRefresh: true)
+                        }
                     }
                 }
             }
@@ -281,6 +320,14 @@ struct DiscoverHomeFeedView: View {
             }
             .task(id: activePlatform.code) {
                 await hydrateActiveAccountAvatarIfNeeded()
+            }
+            .onChange(of: experienceModes.pureOfflineModeEnabled) { _, isOffline in
+                if !isOffline && isFeedCompletelyEmpty {
+                    Task {
+                        await loadFeed(forceRefresh: false)
+                        await hydrateActiveAccountAvatarIfNeeded()
+                    }
+                }
             }
             .sheet(isPresented: $showPlatformAccountsSheet) {
                 PlatformAccountsView()
@@ -338,6 +385,313 @@ struct DiscoverHomeFeedView: View {
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
         }
+    }
+
+    // MARK: - Pure Offline Direct Home
+
+    private var offlineDirectHomeView: some View {
+        let localTracks = offlineLocalTracks
+        let downloadedTracks = offlineDownloadedTracks
+        let favoriteTracks = offlineFavoriteTracks
+        let availableTracks = offlineAvailableTracks
+        let columns = [
+            GridItem(.flexible(), spacing: 12),
+            GridItem(.flexible(), spacing: 12)
+        ]
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button {
+                    env.openSearchTab()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                        Text("搜索本地曲库与已下载歌曲...")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("纯离线")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentMint)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(AppTheme.accentMint.opacity(0.16), in: Capsule())
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .background(AppTheme.surfacePill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开纯离线本地搜索")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Top status banner
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(AppTheme.accentMint.opacity(0.18))
+                                .frame(width: 40, height: 40)
+                            Image(systemName: "airplane.circle.fill")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(AppTheme.accentMint)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("纯享离线模式 · 零网络请求")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("仅展示本地音乐与已下载缓存，共 \(availableTracks.count) 首可直连播放")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .lineLimit(2)
+                        }
+
+                        Spacer(minLength: 6)
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            experienceModes.pureOfflineModeEnabled = false
+                        } label: {
+                            Text("退出离线模式")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentInkForeground)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(AppTheme.accentInk, in: Capsule())
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
+                    }
+                    .padding(14)
+                    .glassCard(cornerRadius: 20, tint: AppTheme.accentMint)
+
+                    // Quick Action Cards
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        offlineActionCard(
+                            title: "播放全部本地音乐（\(localTracks.count) 首）",
+                            subtitle: localTracks.isEmpty ? "前往本地曲库导入" : "立即播放本地曲库",
+                            icon: "folder.fill",
+                            tint: AppTheme.accentLavender,
+                            disabled: localTracks.isEmpty
+                        ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            env.playerService.play(tracks: localTracks, startIndex: 0)
+                        }
+
+                        offlineActionCard(
+                            title: "播放已下载歌曲（\(downloadedTracks.count) 首）",
+                            subtitle: downloadedTracks.isEmpty ? "暂无离线下载" : "零流量畅听缓存",
+                            icon: "arrow.down.circle.fill",
+                            tint: AppTheme.accentMint,
+                            disabled: downloadedTracks.isEmpty
+                        ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            env.playerService.play(tracks: downloadedTracks, startIndex: 0)
+                        }
+
+                        offlineActionCard(
+                            title: "离线红心收藏（\(favoriteTracks.count) 首）",
+                            subtitle: favoriteTracks.isEmpty ? "暂无离线可播收藏" : "播放离线红心歌曲",
+                            icon: "heart.fill",
+                            tint: AppTheme.accentRose,
+                            disabled: favoriteTracks.isEmpty
+                        ) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            env.playerService.play(tracks: favoriteTracks, startIndex: 0)
+                        }
+
+                        NavigationLink {
+                            LocalLibraryView()
+                        } label: {
+                            offlineActionCardContent(
+                                title: "打开本地曲库",
+                                subtitle: "管理文件夹与导入无损音源",
+                                icon: "internaldrive.fill",
+                                tint: AppTheme.accentPrimary,
+                                disabled: false
+                            )
+                        }
+                        .buttonStyle(TactileScaleButtonStyle())
+                    }
+
+                    // Ready-to-play offline tracks section
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("离线可播曲目")
+                                .font(.title3.bold())
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("\(availableTracks.count) 首")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(AppTheme.surfacePill, in: Capsule())
+                            Spacer()
+                            if !availableTracks.isEmpty {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    env.playerService.play(tracks: availableTracks.shuffled(), startIndex: 0)
+                                } label: {
+                                    Label("随机播放", systemImage: "shuffle")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.accentPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(AppTheme.surfacePill, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if availableTracks.isEmpty {
+                            VStack(spacing: 12) {
+                                Image(systemName: "music.note.house.fill")
+                                    .font(.system(size: 36))
+                                    .foregroundStyle(AppTheme.accentMint)
+                                Text("暂无离线可播曲目")
+                                    .font(.headline)
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Text("在本地曲库导入音频文件或文件夹，或退出离线模式下载歌曲后即可在此直接播放。")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .multilineTextAlignment(.center)
+                                NavigationLink {
+                                    LocalLibraryView()
+                                } label: {
+                                    Label("前往本地曲库", systemImage: "folder.badge.plus")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.accentInkForeground)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 9)
+                                        .background(AppTheme.accentInk, in: Capsule())
+                                }
+                                .buttonStyle(TactileScaleButtonStyle())
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 28)
+                            .padding(.horizontal, 20)
+                            .glassCard(cornerRadius: 22)
+                        } else {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(availableTracks.enumerated()), id: \.offset) { idx, track in
+                                    Button {
+                                        env.playerService.play(tracks: availableTracks, startIndex: idx)
+                                    } label: {
+                                        TrackRowContent(
+                                            track: track,
+                                            isPlaying: env.playerService.currentTrack?.id == track.id
+                                                && env.playerService.currentTrack?.sourceId == track.sourceId,
+                                            isDownloaded: env.downloadManager.isDownloaded(track)
+                                        )
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button {
+                                            env.playerService.enqueueNext(track)
+                                        } label: {
+                                            Label("下一首播放", systemImage: "text.insert")
+                                        }
+                                        Button {
+                                            env.toggleFavorite(track)
+                                        } label: {
+                                            Label(
+                                                env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏",
+                                                systemImage: env.libraryStore.isFavorite(track) ? "heart.slash" : "heart"
+                                            )
+                                        }
+                                        Button {
+                                            trackForPlaylist = track
+                                        } label: {
+                                            Label("加入歌单", systemImage: "text.badge.plus")
+                                        }
+                                    }
+
+                                    if idx < availableTracks.count - 1 {
+                                        Divider()
+                                            .overlay(AppTheme.surfaceSubtle)
+                                            .padding(.leading, 74)
+                                    }
+                                }
+                            }
+                            .glassCard(cornerRadius: 22)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func offlineActionCard(
+        title: String,
+        subtitle: String,
+        icon: String,
+        tint: Color,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            offlineActionCardContent(
+                title: title,
+                subtitle: subtitle,
+                icon: icon,
+                tint: tint,
+                disabled: disabled
+            )
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+        .disabled(disabled)
+    }
+
+    private func offlineActionCardContent(
+        title: String,
+        subtitle: String,
+        icon: String,
+        tint: Color,
+        disabled: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(disabled ? AppTheme.textTertiary : tint)
+                    .frame(width: 34, height: 34)
+                    .background((disabled ? AppTheme.surfaceSubtle : tint.opacity(0.16)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(disabled ? AppTheme.textSecondary : AppTheme.textPrimary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+
+            Text(subtitle)
+                .font(.caption2)
+                .foregroundStyle(AppTheme.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .glassCard(cornerRadius: 18, tint: disabled ? .clear : tint)
+        .opacity(disabled ? 0.65 : 1.0)
     }
 
     // MARK: - Sticky Top Bar (Platform Switcher + Search Pill + Quick Platform Strip)
@@ -1403,6 +1757,10 @@ struct DiscoverHomeFeedView: View {
     // MARK: - Data Loading
 
     private func loadFeed(forceRefresh: Bool) async {
+        guard !experienceModes.pureOfflineModeEnabled else {
+            isLoading = false
+            return
+        }
         loadGeneration &+= 1
         let gen = loadGeneration
         isLoading = true
@@ -1472,6 +1830,7 @@ struct DiscoverHomeFeedView: View {
     }
 
     private func loadPlaylists(forTag tag: String) async {
+        guard !experienceModes.pureOfflineModeEnabled else { return }
         let platform = activePlatform
         let cacheKey = "\(platform.code)::\(tag)"
         if let cached = taggedSheetsCache[cacheKey], !cached.isEmpty {
@@ -1574,6 +1933,7 @@ struct DiscoverHomeFeedView: View {
     }
 
     private func playTopListDirectly(_ chart: TopListSummary) async {
+        guard !experienceModes.pureOfflineModeEnabled else { return }
         let fetched = await OfficialCatalogService.shared.fetchTopListDetail(
             platform: activePlatform,
             list: chart,
@@ -1603,6 +1963,7 @@ struct DiscoverHomeFeedView: View {
 
     /// Backfills avatar URL for previously saved sessions whose profile image was not yet fetched.
     private func hydrateActiveAccountAvatarIfNeeded() async {
+        guard !experienceModes.pureOfflineModeEnabled else { return }
         let platform = activePlatform
         guard let session = env.platformAccountStore.session(for: platform),
               session.avatarURL == nil,

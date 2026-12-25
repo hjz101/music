@@ -4,6 +4,7 @@ import SwiftUI
 struct SearchView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
+    private let experienceModes = AppExperienceModesStore.shared
     var showsDismissButton: Bool = false
 
     @State private var query = ""
@@ -93,15 +94,59 @@ struct SearchView: View {
         return scopeGroups.first
     }
 
+    private var offlineSearchPool: [Track] {
+        var seen = Set<String>()
+        var result: [Track] = []
+        func appendUnique(_ tracks: [Track]) {
+            for track in tracks {
+                let key = "\(track.sourceId)::\(track.id)"
+                if seen.insert(key).inserted {
+                    result.append(track)
+                }
+            }
+        }
+        appendUnique(env.localLibraryManager.allTracks)
+        appendUnique(env.downloadManager.downloadedRecords.compactMap { $0.decodedTrack() })
+        let offlineFavorites = env.libraryStore.favorites.filter {
+            $0.sourceKind == .local || env.downloadManager.isDownloaded($0)
+        }
+        appendUnique(offlineFavorites)
+        return result
+    }
+
+    private var offlineFilteredTracks: [Track] {
+        let pool = offlineSearchPool
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return pool }
+        let terms = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        return pool.filter { track in
+            terms.allSatisfy { term in
+                track.title.localizedCaseInsensitiveContains(term)
+                    || track.artist.localizedCaseInsensitiveContains(term)
+                    || (track.album?.localizedCaseInsensitiveContains(term) ?? false)
+            }
+        }
+    }
+
+    private var backgroundArtworkURL: URL? {
+        guard let url = env.playerService.currentTrack?.artworkURL else { return nil }
+        if experienceModes.pureOfflineModeEnabled && !url.isFileURL {
+            return nil
+        }
+        return url
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
                 PastelMeshBackground(
-                    artworkURL: env.playerService.currentTrack?.artworkURL,
+                    artworkURL: backgroundArtworkURL,
                     artworkOpacity: 0.14
                 )
 
-                if providers.isEmpty {
+                if experienceModes.pureOfflineModeEnabled {
+                    pureOfflineSearchBody
+                } else if providers.isEmpty {
                     emptySourcesCard
                 } else {
                     ScrollView(showsIndicators: false) {
@@ -177,7 +222,12 @@ struct SearchView: View {
                     }
                 }
             }
-            .searchable(text: $query, prompt: searchMode == .music ? "搜索歌曲、歌手或专辑" : "搜索平台公开歌单")
+            .searchable(
+                text: $query,
+                prompt: experienceModes.pureOfflineModeEnabled
+                    ? "搜索本地与已下载歌曲、歌手或专辑"
+                    : (searchMode == .music ? "搜索歌曲、歌手或专辑" : "搜索平台公开歌单")
+            )
             .onSubmit(of: .search) {
                 startSearch(reset: true)
             }
@@ -190,11 +240,148 @@ struct SearchView: View {
             .onChange(of: providers.count) { _, _ in
                 consumePendingSearchQuery()
             }
+            .onChange(of: experienceModes.pureOfflineModeEnabled) { _, isOffline in
+                if isOffline {
+                    searchTask?.cancel()
+                    isSearching = false
+                    errorMessage = nil
+                }
+            }
             .sheet(item: $trackForPlaylist) { track in
                 AddToPlaylistSheet(track: track)
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+        }
+    }
+
+    private var pureOfflineSearchBody: some View {
+        let matches = offlineFilteredTracks
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Image(systemName: "airplane.circle.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.accentMint)
+
+                    Text("纯离线本地搜索（本地曲库 + 已下载）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        experienceModes.pureOfflineModeEnabled = false
+                    } label: {
+                        Text("退出离线模式")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentInkForeground)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(AppTheme.accentInk, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .glassCard(cornerRadius: 20, tint: AppTheme.accentMint)
+
+                if offlineSearchPool.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "internaldrive")
+                            .font(.title2)
+                            .foregroundStyle(AppTheme.textTertiary)
+                        Text("暂无可搜索的离线歌曲")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text("请先导入本地音频文件，或退出离线模式下载歌曲后再进行离线检索。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 44)
+                    .padding(.horizontal, 20)
+                    .glassCard(cornerRadius: 22)
+                } else if matches.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.title2)
+                            .foregroundStyle(AppTheme.textTertiary)
+                        Text("未找到与「\(trimmedQuery)」匹配的离线歌曲")
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 44)
+                    .padding(.horizontal, 20)
+                    .glassCard(cornerRadius: 22)
+                } else {
+                    HStack {
+                        Text(trimmedQuery.isEmpty ? "全部离线可播歌曲" : "匹配结果")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                        Spacer()
+                        Text("\(matches.count) 首")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(AppTheme.textTertiary)
+                    }
+                    .padding(.horizontal, 4)
+
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(matches.enumerated()), id: \.offset) { idx, track in
+                            Button {
+                                env.playerService.play(tracks: matches, startIndex: idx)
+                            } label: {
+                                TrackRowContent(
+                                    track: track,
+                                    isPlaying: env.playerService.currentTrack?.id == track.id
+                                        && env.playerService.currentTrack?.sourceId == track.sourceId,
+                                    isDownloaded: env.downloadManager.isDownloaded(track)
+                                )
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button {
+                                    env.playerService.enqueueNext(track)
+                                } label: {
+                                    Label("下一首播放", systemImage: "text.insert")
+                                }
+                                Button {
+                                    env.toggleFavorite(track)
+                                } label: {
+                                    Label(
+                                        env.libraryStore.isFavorite(track) ? "取消收藏" : "收藏",
+                                        systemImage: env.libraryStore.isFavorite(track) ? "heart.slash" : "heart"
+                                    )
+                                }
+                                Button {
+                                    trackForPlaylist = track
+                                } label: {
+                                    Label("加入歌单", systemImage: "text.badge.plus")
+                                }
+                            }
+
+                            if idx < matches.count - 1 {
+                                Divider()
+                                    .overlay(AppTheme.surfaceSubtle)
+                                    .padding(.leading, 74)
+                            }
+                        }
+                    }
+                    .glassCard(cornerRadius: 22)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
+            .padding(.bottom, env.playerService.currentTrack == nil ? 96 : 156)
         }
     }
 
@@ -510,6 +697,13 @@ struct SearchView: View {
     }
 
     private func startSearch(reset: Bool) {
+        if experienceModes.pureOfflineModeEnabled {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if reset && !trimmed.isEmpty {
+                recordSearchHistory(trimmed)
+            }
+            return
+        }
         let effectiveQuery: String
         let effectiveAggregated: Bool
         let effectiveScopeId: String?
@@ -552,6 +746,7 @@ struct SearchView: View {
         mode: SearchType,
         generation: UInt64
     ) async {
+        guard !experienceModes.pureOfflineModeEnabled else { return }
         guard !queryText.isEmpty else { return }
 
         let targetPage = reset ? 1 : page + 1
@@ -776,6 +971,10 @@ struct SearchView: View {
         guard let pending = env.pendingSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
               !pending.isEmpty else { return }
         query = pending
+        if experienceModes.pureOfflineModeEnabled {
+            env.pendingSearchQuery = nil
+            return
+        }
         guard !providers.isEmpty else { return }
         env.pendingSearchQuery = nil
         startSearch(reset: true)

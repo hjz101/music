@@ -6,8 +6,8 @@ import UIKit
 
 /// Non-interfering gesture overlay for `NowPlayingView`.
 /// Respects horizontal 3-page `TabView(.page)` swipes by confining vertical brightness/volume drags
-/// to narrow 42pt screen edges with strict vertical dominance (`|dy| > |dx| * 1.6`), and using
-/// simultaneous double-tap gestures on left/right zones.
+/// and double-tap seek to narrow, vertically inset edge strips (`min(54, width * 0.16)`) with
+/// orientation locking on the first decisive movement (`|dy| >= |dx| * 1.45`).
 struct PlayerGestureOverlay: View {
     @Environment(AppEnvironment.self) private var env
 
@@ -22,8 +22,14 @@ struct PlayerGestureOverlay: View {
     @State private var hudDismissTask: Task<Void, Never>?
     @State private var dragStartBrightness: Float?
     @State private var dragStartVolume: Float?
-    @State private var isLeftVerticalDragActive = false
-    @State private var isRightVerticalDragActive = false
+    @State private var leftDragLock: EdgeDragLock = .undecided
+    @State private var rightDragLock: EdgeDragLock = .undecided
+
+    private enum EdgeDragLock: Equatable {
+        case undecided
+        case vertical
+        case rejectedHorizontal
+    }
 
     private enum GestureHUDState: Equatable {
         case seekBackward(Int)
@@ -52,23 +58,19 @@ struct PlayerGestureOverlay: View {
     var body: some View {
         let cfg = store.config
         GeometryReader { proxy in
+            let edgeWidth = min(54.0, proxy.size.width * 0.16)
+            let topInset = min(72.0, proxy.size.height * 0.14)
+            let bottomInset = min(84.0, proxy.size.height * 0.16)
+            let activeHeight = max(120.0, proxy.size.height - topInset - bottomInset)
+
             ZStack {
                 if isEnabled {
-                    // Left & right double-tap seek zones + optional center cover double-tap zone.
                     HStack(spacing: 0) {
-                        Color.clear
-                            .frame(width: proxy.size.width * 0.26)
-                            .contentShape(Rectangle())
-                            .allowsHitTesting(cfg.doubleTapSeekEnabled)
-                            .simultaneousGesture(
-                                TapGesture(count: 2).onEnded {
-                                    performSeek(delta: -cfg.doubleTapSeekSeconds.timeInterval)
-                                }
-                            )
+                        leftEdgeStrip(cfg: cfg, width: edgeWidth, activeHeight: activeHeight)
 
                         if handleCenterCoverDoubleTap && cfg.coverDoubleTapAction != .none {
                             Color.clear
-                                .frame(maxWidth: .infinity)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .contentShape(Rectangle())
                                 .simultaneousGesture(
                                     TapGesture(count: 2).onEnded {
@@ -76,38 +78,13 @@ struct PlayerGestureOverlay: View {
                                     }
                                 )
                         } else {
-                            Color.clear
-                                .frame(maxWidth: .infinity)
-                                .allowsHitTesting(false)
+                            Spacer(minLength: 0)
                         }
 
-                        Color.clear
-                            .frame(width: proxy.size.width * 0.26)
-                            .contentShape(Rectangle())
-                            .allowsHitTesting(cfg.doubleTapSeekEnabled)
-                            .simultaneousGesture(
-                                TapGesture(count: 2).onEnded {
-                                    performSeek(delta: cfg.doubleTapSeekSeconds.timeInterval)
-                                }
-                            )
+                        rightEdgeStrip(cfg: cfg, width: edgeWidth, activeHeight: activeHeight)
                     }
-
-                    // Narrow vertical edge strips for brightness (left) and volume (right) so horizontal 3-page swipes stay untouched.
-                    HStack(spacing: 0) {
-                        if cfg.leftEdgeBrightnessSwipeEnabled {
-                            Color.clear
-                                .frame(width: 42)
-                                .contentShape(Rectangle())
-                                .simultaneousGesture(leftBrightnessDragGesture(height: proxy.size.height))
-                        }
-                        Spacer(minLength: 0)
-                        if cfg.rightEdgeVolumeSwipeEnabled {
-                            Color.clear
-                                .frame(width: 42)
-                                .contentShape(Rectangle())
-                                .simultaneousGesture(rightVolumeDragGesture(height: proxy.size.height))
-                        }
-                    }
+                    .padding(.top, topInset)
+                    .padding(.bottom, bottomInset)
                 }
 
                 if let activeHUD {
@@ -118,26 +95,97 @@ struct PlayerGestureOverlay: View {
             }
             .animation(.easeOut(duration: 0.18), value: activeHUD)
         }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled {
+                resetGestureState()
+            }
+        }
         .onDisappear {
-            hudDismissTask?.cancel()
-            hudDismissTask = nil
+            resetGestureState()
+        }
+    }
+
+    // MARK: - Narrow Inset Edge Strips
+
+    @ViewBuilder
+    private func leftEdgeStrip(cfg: PlayerGestureConfig, width: CGFloat, activeHeight: CGFloat) -> some View {
+        let wantsTap = cfg.doubleTapSeekEnabled
+        let wantsDrag = cfg.leftEdgeBrightnessSwipeEnabled
+        if wantsTap || wantsDrag {
+            Color.clear
+                .frame(width: width)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    TapGesture(count: 2).onEnded {
+                        guard wantsTap, isEnabled else { return }
+                        performSeek(delta: -cfg.doubleTapSeekSeconds.timeInterval)
+                    },
+                    isEnabled: wantsTap
+                )
+                .simultaneousGesture(
+                    leftBrightnessDragGesture(height: activeHeight),
+                    isEnabled: wantsDrag
+                )
+        } else {
+            Color.clear
+                .frame(width: width)
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private func rightEdgeStrip(cfg: PlayerGestureConfig, width: CGFloat, activeHeight: CGFloat) -> some View {
+        let wantsTap = cfg.doubleTapSeekEnabled
+        let wantsDrag = cfg.rightEdgeVolumeSwipeEnabled
+        if wantsTap || wantsDrag {
+            Color.clear
+                .frame(width: width)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    TapGesture(count: 2).onEnded {
+                        guard wantsTap, isEnabled else { return }
+                        performSeek(delta: cfg.doubleTapSeekSeconds.timeInterval)
+                    },
+                    isEnabled: wantsTap
+                )
+                .simultaneousGesture(
+                    rightVolumeDragGesture(height: activeHeight),
+                    isEnabled: wantsDrag
+                )
+        } else {
+            Color.clear
+                .frame(width: width)
+                .allowsHitTesting(false)
         }
     }
 
     // MARK: - Vertical Edge Drag Gestures
 
     private func leftBrightnessDragGesture(height: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 12)
+        DragGesture(minimumDistance: 16)
             .onChanged { value in
+                guard isEnabled else { return }
                 let dx = abs(value.translation.width)
                 let dy = abs(value.translation.height)
-                if !isLeftVerticalDragActive {
-                    guard dy > dx * 1.6, dy > 10 else { return }
-                    isLeftVerticalDragActive = true
-                    dragStartBrightness = Self.currentScreenBrightness()
+                switch leftDragLock {
+                case .rejectedHorizontal:
+                    return
+                case .undecided:
+                    guard hypot(dx, dy) >= 16 else { return }
+                    if dy >= dx * 1.45 {
+                        leftDragLock = .vertical
+                        dragStartBrightness = Self.currentScreenBrightness()
+                    } else {
+                        leftDragLock = .rejectedHorizontal
+                        return
+                    }
+                case .vertical:
+                    break
                 }
-                guard isLeftVerticalDragActive, let start = dragStartBrightness else { return }
-                let span = max(160.0, Double(height) * 0.55)
+                guard let start = dragStartBrightness else { return }
+                let span = max(160.0, Double(height) * 0.65)
                 let next = PlayerGestureConfigStore.adjustedEdgeLevel(
                     initialLevel: start,
                     verticalDelta: Double(value.translation.height),
@@ -147,26 +195,37 @@ struct PlayerGestureOverlay: View {
                 showHUD(.brightness(next), autoDismissAfter: nil)
             }
             .onEnded { _ in
-                if isLeftVerticalDragActive {
-                    isLeftVerticalDragActive = false
-                    dragStartBrightness = nil
+                if leftDragLock == .vertical {
                     scheduleHUDDismiss(after: 0.6)
                 }
+                leftDragLock = .undecided
+                dragStartBrightness = nil
             }
     }
 
     private func rightVolumeDragGesture(height: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 12)
+        DragGesture(minimumDistance: 16)
             .onChanged { value in
+                guard isEnabled else { return }
                 let dx = abs(value.translation.width)
                 let dy = abs(value.translation.height)
-                if !isRightVerticalDragActive {
-                    guard dy > dx * 1.6, dy > 10 else { return }
-                    isRightVerticalDragActive = true
-                    dragStartVolume = GestureSystemVolumeBridge.shared.currentVolume()
+                switch rightDragLock {
+                case .rejectedHorizontal:
+                    return
+                case .undecided:
+                    guard hypot(dx, dy) >= 16 else { return }
+                    if dy >= dx * 1.45 {
+                        rightDragLock = .vertical
+                        dragStartVolume = GestureSystemVolumeBridge.shared.currentVolume()
+                    } else {
+                        rightDragLock = .rejectedHorizontal
+                        return
+                    }
+                case .vertical:
+                    break
                 }
-                guard isRightVerticalDragActive, let start = dragStartVolume else { return }
-                let span = max(160.0, Double(height) * 0.55)
+                guard let start = dragStartVolume else { return }
+                let span = max(160.0, Double(height) * 0.65)
                 let next = PlayerGestureConfigStore.adjustedEdgeLevel(
                     initialLevel: start,
                     verticalDelta: Double(value.translation.height),
@@ -176,12 +235,22 @@ struct PlayerGestureOverlay: View {
                 showHUD(.volume(next), autoDismissAfter: nil)
             }
             .onEnded { _ in
-                if isRightVerticalDragActive {
-                    isRightVerticalDragActive = false
-                    dragStartVolume = nil
+                if rightDragLock == .vertical {
                     scheduleHUDDismiss(after: 0.6)
                 }
+                rightDragLock = .undecided
+                dragStartVolume = nil
             }
+    }
+
+    private func resetGestureState() {
+        leftDragLock = .undecided
+        rightDragLock = .undecided
+        dragStartBrightness = nil
+        dragStartVolume = nil
+        hudDismissTask?.cancel()
+        hudDismissTask = nil
+        activeHUD = nil
     }
 
     // MARK: - Actions
