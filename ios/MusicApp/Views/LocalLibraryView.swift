@@ -43,6 +43,7 @@ struct LocalLibraryView: View {
     @State private var showBatchPlaylistSheet = false
     @State private var showFilenameTagSheet = false
     @State private var showAutoScraperSheet = false
+    @State private var showAutoPipelineSheet = false
     @State private var showCueSheetPlayer = false
     @State private var showWiFiTransfer = false
     @State private var showLosslessTranscoder = false
@@ -426,6 +427,11 @@ struct LocalLibraryView: View {
                     }
                     Divider()
                     Button {
+                        showAutoPipelineSheet = true
+                    } label: {
+                        Label("全自动声学整理流水线", systemImage: "wand.and.stars")
+                    }
+                    Button {
                         showAutoScraperSheet = true
                     } label: {
                         Label("联网自动刮削封面与标签", systemImage: "sparkles.rectangle.stack")
@@ -475,6 +481,11 @@ struct LocalLibraryView: View {
         }
         .sheet(isPresented: $showAutoScraperSheet) {
             LocalAutoScraperSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showAutoPipelineSheet) {
+            LocalLibraryAutoPipelineSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }

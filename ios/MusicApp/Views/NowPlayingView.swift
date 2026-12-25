@@ -51,6 +51,9 @@ struct NowPlayingView: View {
     @State private var showCreativeVisualHubSheet = false
     @State private var showAutoQueueRadioSheet = false
     @State private var showLANHandoffSheet = false
+    @State private var showMetalVisualizerSheet = false
+    @State private var showMetalFullScreenStage = false
+    @State private var showArchitecturePickerSheet = false
     @State private var selectedEntityQuery: MusicEntityQuery?
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
@@ -101,7 +104,23 @@ struct NowPlayingView: View {
                 animateFluid: player.status == .playing && env.isSceneActive
             )
 
-            VStack(spacing: isCompactHeight ? 8 : 12) {
+            if MetalVisualizerStore.shared.isEnabled && MetalVisualizerStore.shared.enableInNowPlayingBackdrop {
+                MetalAudioVisualizerStageView(
+                    player: player,
+                    isSceneActive: env.isSceneActive,
+                    primaryColor: dynamicAccentPrimary,
+                    secondaryColor: dynamicAccentSecondary
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
+
+            let activeArchLayout = NowPlayingArchitectureStore.shared.layout
+            if activeArchLayout != .xinranClassic && activePage != .lyrics {
+                architectureSkinContent(layout: activeArchLayout, player: player, track: track)
+                    .offset(y: max(0, dismissDragY))
+            } else {
+                VStack(spacing: isCompactHeight ? 8 : 12) {
                 // Top bar: Left dismiss | True-centered 推荐 | 歌曲 | 歌词 switcher | Right unified 3-in-1 glass capsule
                 HStack(spacing: 10) {
                     Button { dismiss() } label: {
@@ -175,6 +194,7 @@ struct NowPlayingView: View {
                 }
             }
             .offset(y: max(0, dismissDragY))
+            }
         }
         .externalMusicKeyboardShortcuts(env: env, allowBareSpaceToggle: true)
         .onChange(of: player.currentTrack.map { "\($0.sourceId)::\($0.id)" }, initial: true) { _, newKey in
@@ -407,6 +427,24 @@ struct NowPlayingView: View {
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
+        .sheet(isPresented: $showMetalVisualizerSheet) {
+            MetalVisualizerSettingsSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .fullScreenCover(isPresented: $showMetalFullScreenStage) {
+            MetalVisualizerFullScreenStage()
+                .environment(env)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $showArchitecturePickerSheet) {
+            NowPlayingArchitecturePickerSheet(
+                accentPrimary: dynamicAccentPrimary,
+                accentSecondary: dynamicAccentSecondary
+            )
+            .environment(env)
+            .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
         .sheet(item: $selectedEntityQuery) { entityQuery in
             NavigationStack {
                 EntityDetailView(query: entityQuery, showsDoneButton: true)
@@ -426,6 +464,55 @@ struct NowPlayingView: View {
         } message: {
             Text(lrcImportError ?? "")
         }
+    }
+
+    // MARK: - Multi-Architecture Skin Helper
+
+    private func architectureSkinContent(
+        layout: NowPlayingArchitectureLayout,
+        player: AudioPlayerService,
+        track: Track?
+    ) -> some View {
+        let context = NowPlayingSkinContext(
+            track: track,
+            player: player,
+            accentPrimary: dynamicAccentPrimary,
+            accentSecondary: dynamicAccentSecondary,
+            isFavorite: track.map { env.libraryStore.isFavorite($0) } ?? false,
+            lyricOffsetSeconds: lyricOffsetSeconds,
+            formattedQualityBadge: player.activeQuality.map { compactQualityLabel($0) } ?? "标准",
+            onTogglePlayPause: { player.togglePlayPause() },
+            onNext: { player.next() },
+            onPrevious: { player.previous() },
+            onToggleFavorite: { if let track { env.toggleFavorite(track) } },
+            onOpenQueue: { showQueue = true },
+            onOpenLyrics: {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    activePage = .lyrics
+                }
+            },
+            onOpenMoreTools: { showMoreTools = true },
+            onOpenEqualizer: { showEqualizer = true },
+            onSeek: { player.seek(to: $0) },
+            onCyclePlayMode: { player.cyclePlayMode() },
+            onTapArtist: {
+                if let track, !track.artist.isEmpty {
+                    selectedEntityQuery = MusicEntityQuery(
+                        kind: .artist,
+                        name: EntityDetailAggregator.primaryArtistName(from: track.artist),
+                        artworkURL: track.artworkURL
+                    )
+                }
+            },
+            onDownload: {
+                if let track, track.sourceKind != .local {
+                    env.downloadManager.enqueue(track: track, preferredQuality: player.preferredQuality)
+                }
+            },
+            onDismiss: { dismiss() },
+            onOpenArchitecturePicker: { showArchitecturePickerSheet = true }
+        )
+        return NowPlayingArchitectureSkinView(layout: layout, context: context)
     }
 
     // MARK: - Top Page Segment Switcher (推荐 | 歌曲 | 歌词)
@@ -1651,6 +1738,30 @@ struct NowPlayingView: View {
                             showMoreTools = false
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                 showLANHandoffSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "sparkles.tv.fill",
+                            title: "Metal 舞台",
+                            subtitle: MetalVisualizerStore.shared.isEnabled ? MetalVisualizerStore.shared.preset.displayName : "120Hz 着色器",
+                            isActive: MetalVisualizerStore.shared.isEnabled
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showMetalVisualizerSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "rectangle.stack.fill.badge.person.crop",
+                            title: "播放页形态",
+                            subtitle: NowPlayingArchitectureStore.shared.layout.displayName,
+                            isActive: NowPlayingArchitectureStore.shared.layout != .xinranClassic
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showArchitecturePickerSheet = true
                             }
                         }
                     }

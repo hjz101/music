@@ -12,6 +12,8 @@ struct SettingsAppearanceCategoryView: View {
         case creativeVisualHub
         case lyricPhonetics
         case speechToLyrics
+        case metalVisualizer
+        case architecturePicker
         var id: String { rawValue }
     }
 
@@ -94,6 +96,13 @@ struct SettingsAppearanceCategoryView: View {
                     LyricPhoneticSettingsSheet(store: .shared)
                 case .speechToLyrics:
                     SpeechToLyricsSheet()
+                case .metalVisualizer:
+                    MetalVisualizerSettingsSheet()
+                case .architecturePicker:
+                    NowPlayingArchitecturePickerSheet(
+                        accentPrimary: env.skinTheme.primaryColor,
+                        accentSecondary: env.skinTheme.secondaryColor
+                    )
                 }
             }
             .environment(env)
@@ -364,6 +373,30 @@ struct SettingsAppearanceCategoryView: View {
 
     private var customizationLinksCard: some View {
         VStack(spacing: 14) {
+            SettingsFeatureRow(
+                icon: "sparkles.tv.fill",
+                tint: AppTheme.accentLavender,
+                title: "Metal 120Hz 原生着色器视觉舞台",
+                subtitle: MetalVisualizerStore.shared.isEnabled
+                    ? "已启用：\(MetalVisualizerStore.shared.preset.displayName)"
+                    : "流体极光 · 黑洞星云 · 3D 地形频谱 · 胶片光斑雨"
+            ) {
+                activeSheet = .metalVisualizer
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            SettingsFeatureRow(
+                icon: "rectangle.stack.fill.badge.person.crop",
+                tint: AppTheme.accentMint,
+                title: "多架构播放页皮肤引擎",
+                subtitle: "当前：\(NowPlayingArchitectureStore.shared.layout.displayName) · 4 套形态随主题码分享"
+            ) {
+                activeSheet = .architecturePicker
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
             SettingsFeatureRow(
                 icon: "paintpalette.fill",
                 tint: AppTheme.accentPrimary,

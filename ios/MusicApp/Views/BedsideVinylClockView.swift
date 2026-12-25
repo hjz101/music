@@ -51,6 +51,18 @@ struct BedsideVinylClockView: View {
             ZStack {
                 backgroundLayer(track: track)
 
+                if MetalVisualizerStore.shared.isEnabled && MetalVisualizerStore.shared.enableInBedsideMode {
+                    MetalAudioVisualizerStageView(
+                        player: player,
+                        isSceneActive: env.isSceneActive,
+                        primaryColor: AppTheme.accentPrimary,
+                        secondaryColor: AppTheme.accentLavender
+                    )
+                    .ignoresSafeArea()
+                    .opacity(0.65)
+                    .allowsHitTesting(false)
+                }
+
                 Group {
                     if isLandscape {
                         landscapeStage(now: now, player: player, track: track)

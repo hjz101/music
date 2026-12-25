@@ -7,6 +7,8 @@ struct SettingsLibraryBackupCategoryView: View {
     private enum ActiveSheet: String, Identifiable {
         case storageCleaner
         case encryptedBackup
+        case incrementalCloudSync
+        case autoOrganizerPipeline
         case deduplicateLibrary
         case smartRulePlaylists
         case smartPromptPlaylist
@@ -107,6 +109,10 @@ struct SettingsLibraryBackupCategoryView: View {
                     }
                 case .encryptedBackup:
                     EncryptedBackupSyncSheet(smartRuleStore: env.smartRuleStore)
+                case .incrementalCloudSync:
+                    IncrementalCloudSyncSheet()
+                case .autoOrganizerPipeline:
+                    LocalLibraryAutoPipelineSheet()
                 case .deduplicateLibrary:
                     LibraryDeduplicateSheet()
                 case .smartRulePlaylists:
@@ -296,6 +302,30 @@ struct SettingsLibraryBackupCategoryView: View {
 
     private var backupAndCloudSyncCard: some View {
         VStack(alignment: .leading, spacing: 14) {
+            SettingsFeatureRow(
+                icon: "arrow.triangle.2.circlepath.icloud.fill",
+                tint: AppTheme.accentMint,
+                title: "CRDT 跨设备增量云同步与秒级续播",
+                subtitle: IncrementalCloudSyncStore.shared.autoSyncEnabled
+                    ? "自动增量同步已开启 · 支持 WebDAV / 自建 Worker"
+                    : "歌单/红心/进度无冲突合并 · 换机从上一秒接着听"
+            ) {
+                activeSheet = .incrementalCloudSync
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            SettingsFeatureRow(
+                icon: "wand.and.stars",
+                tint: AppTheme.accentLavender,
+                title: "本地曲库全自动声学整理流水线",
+                subtitle: "一键刮削 · 补词 · 专辑 LUFS · 假无损鉴定 · 查重与归档"
+            ) {
+                activeSheet = .autoOrganizerPipeline
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
             SettingsFeatureRow(
                 icon: "lock.icloud",
                 tint: AppTheme.accentPrimary,

@@ -134,9 +134,11 @@ struct CustomThemeEditorSheet: View {
 
                     Section {
                         Button {
-                            if let code = draft.encodeShareCode() {
+                            var exportDraft = draft
+                            exportDraft.layoutArchitecture = NowPlayingArchitectureStore.shared.layout
+                            if let code = exportDraft.encodeShareCode() {
                                 UIPasteboard.general.string = code
-                                statusMessage = "已复制主题码到剪贴板，可直接发给好友导入"
+                                statusMessage = "已复制主题码（含「\(exportDraft.layoutArchitecture.displayName)」架构）到剪贴板"
                             }
                         } label: {
                             Label("复制主题码分享（XINRAN-THEME:...）", systemImage: "doc.on.doc")
@@ -198,8 +200,9 @@ struct CustomThemeEditorSheet: View {
                 Button("导入并启用") {
                     if let decoded = CustomThemeConfig.decodeShareCode(importCodeInput) {
                         env.customThemeStore.update(decoded)
+                        NowPlayingArchitectureStore.shared.syncFromTheme(decoded)
                         loadFromStore()
-                        statusMessage = "已导入并启用主题「\(decoded.name)」"
+                        statusMessage = "已导入并启用主题「\(decoded.name)」（\(decoded.layoutArchitecture.displayName)）"
                     } else {
                         statusMessage = "主题码格式无效，请确认以 XINRAN-THEME: 开头"
                     }

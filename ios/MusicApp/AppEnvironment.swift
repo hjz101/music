@@ -1128,8 +1128,31 @@ final class AppEnvironment {
                 guard let self else { return }
                 ControlCenterActionBridge.syncState(from: self)
                 await self.enqueueAndDrainSharedImportInbox(directURL: nil)
+                let syncStore = IncrementalCloudSyncStore.shared
+                if syncStore.autoSyncEnabled {
+                    _ = try? await syncStore.pullLivePlaybackNow(remoteLibraryManager: self.remoteLibraryManager)
+                    _ = try? await syncStore.syncNow(
+                        libraryStore: self.libraryStore,
+                        pluginManager: self.pluginManager,
+                        remoteLibraryManager: self.remoteLibraryManager,
+                        customThemeStore: self.customThemeStore,
+                        playlistFolderStore: PlaylistFolderStore.shared
+                    )
+                }
             }
         } else if isBackground {
+            if IncrementalCloudSyncStore.shared.autoSyncEnabled,
+               let current = playerService.currentTrack {
+                IncrementalCloudSyncStore.shared.recordLivePlayback(
+                    track: current,
+                    positionSeconds: playerService.currentTime,
+                    isPlaying: playerService.status == .playing
+                )
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    try? await IncrementalCloudSyncStore.shared.pushLivePlaybackNow(remoteLibraryManager: self.remoteLibraryManager)
+                }
+            }
             downloadManager.pauseAll()
             if wifiTransferServer.isRunning {
                 wifiTransferServer.stop()
