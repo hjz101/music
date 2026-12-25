@@ -32,7 +32,7 @@ public final class RemoteLibraryManager {
         username: String = "",
         password: String = ""
     ) throws -> RemoteSourceRecord {
-        try Self.validateBaseURL(baseURL)
+        try Self.validateBaseURL(baseURL, kind: kind)
         let cleanedPath = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectivePath = cleanedPath.isEmpty ? "/" : cleanedPath
         guard WebDAVProvider.isSafePathString(effectivePath) else {
@@ -74,7 +74,7 @@ public final class RemoteLibraryManager {
         username: String = "",
         password: String = ""
     ) async throws {
-        try Self.validateBaseURL(baseURL)
+        try Self.validateBaseURL(baseURL, kind: kind)
         let cleanedPath = basePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectivePath = cleanedPath.isEmpty ? "/" : cleanedPath
         guard WebDAVProvider.isSafePathString(effectivePath) else {
@@ -105,6 +105,12 @@ public final class RemoteLibraryManager {
             try await provider.testConnection()
         case .plex:
             let provider = PlexProvider(config: config, secretStore: tempSecrets, httpClient: httpClient)
+            try await provider.testConnection()
+        case .smb:
+            let provider = SMBProvider(config: config, secretStore: tempSecrets)
+            try await provider.testConnection()
+        case .openlist:
+            let provider = OpenListProvider(config: config, secretStore: tempSecrets, httpClient: httpClient)
             try await provider.testConnection()
         }
     }
@@ -142,6 +148,10 @@ public final class RemoteLibraryManager {
                 try await jf.testConnection()
             } else if let plex = provider as? PlexProvider {
                 try await plex.testConnection()
+            } else if let smb = provider as? SMBProvider {
+                try await smb.testConnection()
+            } else if let openlist = provider as? OpenListProvider {
+                try await openlist.testConnection()
             }
             let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
             return SourceHealthResult(isHealthy: true, latencyMs: ms, message: "连接正常")
@@ -167,12 +177,28 @@ public final class RemoteLibraryManager {
         providersById[sourceId] as? OpenSubsonicProvider
     }
 
+    public func smbProvider(forSourceId sourceId: String) -> SMBProvider? {
+        providersById[sourceId] as? SMBProvider
+    }
+
+    public func openListProvider(forSourceId sourceId: String) -> OpenListProvider? {
+        providersById[sourceId] as? OpenListProvider
+    }
+
     public var webDAVSources: [RemoteSourceRecord] {
         sources.filter { $0.kind == .webdav }
     }
 
     public var openSubsonicSources: [RemoteSourceRecord] {
         sources.filter { $0.kind == .opensubsonic }
+    }
+
+    public var smbSources: [RemoteSourceRecord] {
+        sources.filter { $0.kind == .smb }
+    }
+
+    public var openListSources: [RemoteSourceRecord] {
+        sources.filter { $0.kind == .openlist }
     }
 
     public func enabledSearchProviders() -> [any MusicSourceProvider] {
@@ -220,6 +246,17 @@ public final class RemoteLibraryManager {
                     secretStore: secretStore,
                     httpClient: httpClient
                 )
+            case .smb:
+                rebuilt[record.sourceId] = SMBProvider(
+                    config: config,
+                    secretStore: secretStore
+                )
+            case .openlist:
+                rebuilt[record.sourceId] = OpenListProvider(
+                    config: config,
+                    secretStore: secretStore,
+                    httpClient: httpClient
+                )
             }
         }
         providersById = rebuilt
@@ -229,9 +266,16 @@ public final class RemoteLibraryManager {
         "remote.\(sourceId).password"
     }
 
-    private static func validateBaseURL(_ url: URL) throws {
+    private static func validateBaseURL(_ url: URL, kind: RemoteSourceKind) throws {
         let scheme = (url.scheme ?? "").lowercased()
-        guard scheme == "http" || scheme == "https",
+        let allowedScheme: Bool
+        switch kind {
+        case .smb:
+            allowedScheme = (scheme == "smb")
+        case .webdav, .opensubsonic, .jellyfin, .emby, .plex, .openlist:
+            allowedScheme = (scheme == "http" || scheme == "https")
+        }
+        guard allowedScheme,
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil,
               WebDAVProvider.isSafePathString(url.path),

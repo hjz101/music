@@ -20,12 +20,18 @@ struct AddRemoteSourceSheet: View {
         let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil else {
             return nil
         }
-        return url
+        if kind == .smb {
+            return scheme == "smb" ? url : nil
+        }
+        return (scheme == "http" || scheme == "https") ? url : nil
+    }
+
+    private var supportsBasePath: Bool {
+        kind == .webdav || kind == .smb || kind == .openlist
     }
 
     var body: some View {
@@ -71,6 +77,18 @@ struct AddRemoteSourceSheet: View {
                             .font(.caption)
                             .foregroundStyle(AppTheme.textSecondary)
                     }
+                } else if kind == .smb {
+                    Section {
+                        Text("原生 SMB2/3 局域网直连（默认端口 445），格式如 smb://192.168.1.10/music；留空用户名和密码将自动尝试访客/匿名登录。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                } else if kind == .openlist {
+                    Section {
+                        Text("原生 OpenList / AList v3 REST API，直连阿里云盘 / 115 / 夸克 / 123网盘等挂载目录并自动解析直链；公开实例可留空账密。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
                 }
 
                 Section("连接信息") {
@@ -82,6 +100,8 @@ struct AddRemoteSourceSheet: View {
                             case .opensubsonic: return "https://navidrome.example.com"
                             case .jellyfin, .emby: return "http://192.168.1.10:8096"
                             case .plex: return "http://192.168.1.10:32400"
+                            case .smb: return "smb://192.168.1.10/music"
+                            case .openlist: return "http://192.168.1.2:5244"
                             }
                         }(),
                         text: $baseURLString
@@ -90,10 +110,13 @@ struct AddRemoteSourceSheet: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
 
-                    if kind == .webdav {
-                        TextField("基础路径（如 /dav/music）", text: $basePath)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                    if supportsBasePath {
+                        TextField(
+                            kind == .smb ? "共享内子路径（可选，如 /Lossless）" : (kind == .openlist ? "网盘目录路径（如 /阿里云盘/音乐）" : "基础路径（如 /dav/music）"),
+                            text: $basePath
+                        )
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     }
                 }
 
@@ -166,7 +189,7 @@ struct AddRemoteSourceSheet: View {
             try await env.remoteLibraryManager.testConnection(
                 kind: kind,
                 baseURL: url,
-                basePath: kind == .webdav ? basePath : "/",
+                basePath: supportsBasePath ? basePath : "/",
                 username: username,
                 password: password
             )
@@ -202,7 +225,7 @@ struct AddRemoteSourceSheet: View {
                 name: name,
                 kind: kind,
                 baseURL: url,
-                basePath: kind == .webdav ? basePath : "/",
+                basePath: supportsBasePath ? basePath : "/",
                 username: username,
                 password: password
             )

@@ -165,6 +165,8 @@ public enum RemoteSourceKind: String, Codable, CaseIterable, Sendable {
     case jellyfin
     case emby
     case plex
+    case smb
+    case openlist
 
     public var displayName: String {
         switch self {
@@ -173,6 +175,8 @@ public enum RemoteSourceKind: String, Codable, CaseIterable, Sendable {
         case .jellyfin: return "Jellyfin"
         case .emby: return "Emby"
         case .plex: return "Plex"
+        case .smb: return "SMB / NAS"
+        case .openlist: return "OpenList / AList"
         }
     }
 }
