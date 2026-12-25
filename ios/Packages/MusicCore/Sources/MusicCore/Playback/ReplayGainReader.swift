@@ -243,18 +243,39 @@ public enum ReplayGainReader {
         return parse(tags: tagMap)
     }
 
-    /// Resolves ReplayGain metadata from embedded tags first, falling back to ITU-R BS.1770 LUFS scanning + cache.
+    /// Resolves ReplayGain metadata from embedded tags first, falling back to ITU-R BS.1770 LUFS scanning + cache
+    /// (including persisted batch-scanned album gain when available).
     public static func resolveGainInfo(
         for fileURL: URL,
         cacheKey: String? = nil,
+        albumKey: String? = nil,
         targetLUFS: Double = LoudnessSettings.defaultTargetLUFS,
         analyzer: LoudnessAnalyzer = .shared
     ) async -> ReplayGainInfo? {
+        let resolvedKey = (cacheKey?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? fileURL.path
+        let cachedAlbum: LoudnessMeasurement? = {
+            if let albumKey, let hit = analyzer.cache.albumMeasurement(forAlbumKey: albumKey) {
+                return hit
+            }
+            return analyzer.cache.albumMeasurement(forTrackKey: resolvedKey)
+        }()
+
         if let tagged = await read(from: fileURL) {
+            if tagged.albumGainDB == nil, let cachedAlbum {
+                let albumGainAtRef = ReplayGainInfo.standardReferenceLUFS - cachedAlbum.integratedLUFS
+                return ReplayGainInfo(
+                    trackGainDB: tagged.trackGainDB,
+                    trackPeak: tagged.trackPeak,
+                    albumGainDB: albumGainAtRef,
+                    albumPeak: cachedAlbum.truePeakLinear > 0 ? cachedAlbum.truePeakLinear : tagged.albumPeak,
+                    integratedLUFS: tagged.integratedLUFS
+                )
+            }
             return tagged
         }
-        if let measurement = try? await analyzer.analyzeAndCache(fileURL: fileURL, cacheKey: cacheKey) {
-            return measurement.toReplayGainInfo(targetLUFS: targetLUFS)
+        if let measurement = try? await analyzer.analyzeAndCache(fileURL: fileURL, cacheKey: resolvedKey) {
+            return measurement.toReplayGainInfo(targetLUFS: targetLUFS, albumMeasurement: cachedAlbum)
         }
         return nil
     }

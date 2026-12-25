@@ -112,13 +112,21 @@ public struct LoudnessMeasurement: Codable, Equatable, Sendable {
     }
 }
 
-/// Thread-safe, UserDefaults-backed cache for analyzed LUFS loudness measurements.
+/// Thread-safe, UserDefaults-backed cache for analyzed LUFS loudness measurements (per-track & per-album).
 public final class LoudnessGainCache: @unchecked Sendable {
+    private struct AlbumCachePayload: Codable {
+        var albums: [String: LoudnessMeasurement]
+        var trackToAlbum: [String: String]
+    }
+
     private let defaults: UserDefaults
     private let storageKey: String
+    private let albumStorageKey: String
     private let maxEntries: Int
     private let lock = NSLock()
     private var entries: [String: LoudnessMeasurement]
+    private var albumEntries: [String: LoudnessMeasurement]
+    private var trackToAlbum: [String: String]
 
     public init(
         defaults: UserDefaults = .standard,
@@ -127,12 +135,21 @@ public final class LoudnessGainCache: @unchecked Sendable {
     ) {
         self.defaults = defaults
         self.storageKey = storageKey
+        self.albumStorageKey = "\(storageKey).albums"
         self.maxEntries = max(32, maxEntries)
         if let data = defaults.data(forKey: storageKey),
            let decoded = try? JSONDecoder().decode([String: LoudnessMeasurement].self, from: data) {
             self.entries = decoded
         } else {
             self.entries = [:]
+        }
+        if let albumData = defaults.data(forKey: "\(storageKey).albums"),
+           let decodedAlbums = try? JSONDecoder().decode(AlbumCachePayload.self, from: albumData) {
+            self.albumEntries = decodedAlbums.albums
+            self.trackToAlbum = decodedAlbums.trackToAlbum
+        } else {
+            self.albumEntries = [:]
+            self.trackToAlbum = [:]
         }
     }
 
@@ -142,10 +159,22 @@ public final class LoudnessGainCache: @unchecked Sendable {
         return entries.count
     }
 
+    public var albumCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return albumEntries.count
+    }
+
     public var allKeys: [String] {
         lock.lock()
         defer { lock.unlock() }
         return Array(entries.keys).sorted()
+    }
+
+    public var allAlbumKeys: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return Array(albumEntries.keys).sorted()
     }
 
     public func measurement(forKey key: String) -> LoudnessMeasurement? {
@@ -191,8 +220,61 @@ public final class LoudnessGainCache: @unchecked Sendable {
     public func clear() {
         lock.lock()
         entries.removeAll()
+        albumEntries.removeAll()
+        trackToAlbum.removeAll()
         lock.unlock()
         defaults.removeObject(forKey: storageKey)
+        defaults.removeObject(forKey: albumStorageKey)
+    }
+
+    /// Persists an energy-averaged album loudness measurement and maps each constituent track key to `albumKey`.
+    public func storeAlbumMeasurement(
+        _ measurement: LoudnessMeasurement,
+        forAlbumKey albumKey: String,
+        trackKeys: [String] = []
+    ) {
+        let cleanAlbum = albumKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanAlbum.isEmpty else { return }
+        lock.lock()
+        albumEntries[cleanAlbum] = measurement
+        for rawKey in trackKeys {
+            let cleanTrack = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanTrack.isEmpty {
+                trackToAlbum[cleanTrack] = cleanAlbum
+            }
+        }
+        if albumEntries.count > maxEntries {
+            let overflow = albumEntries.count - maxEntries
+            let oldestAlbums = albumEntries
+                .sorted { $0.value.analyzedAt < $1.value.analyzedAt }
+                .prefix(overflow)
+                .map(\.key)
+            let removedSet = Set(oldestAlbums)
+            for k in oldestAlbums {
+                albumEntries.removeValue(forKey: k)
+            }
+            trackToAlbum = trackToAlbum.filter { !removedSet.contains($0.value) }
+        }
+        let payload = AlbumCachePayload(albums: albumEntries, trackToAlbum: trackToAlbum)
+        lock.unlock()
+        persistAlbums(payload)
+    }
+
+    public func albumMeasurement(forAlbumKey albumKey: String) -> LoudnessMeasurement? {
+        let clean = albumKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return albumEntries[clean]
+    }
+
+    public func albumMeasurement(forTrackKey trackKey: String) -> LoudnessMeasurement? {
+        let clean = trackKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let albumKey = trackToAlbum[clean] else { return nil }
+        return albumEntries[albumKey]
     }
 
     /// Computes energy-averaged album loudness from cached track keys.
@@ -206,6 +288,12 @@ public final class LoudnessGainCache: @unchecked Sendable {
     private func persist(_ snapshot: [String: LoudnessMeasurement]) {
         if let data = try? JSONEncoder().encode(snapshot) {
             defaults.set(data, forKey: storageKey)
+        }
+    }
+
+    private func persistAlbums(_ payload: AlbumCachePayload) {
+        if let data = try? JSONEncoder().encode(payload) {
+            defaults.set(data, forKey: albumStorageKey)
         }
     }
 }

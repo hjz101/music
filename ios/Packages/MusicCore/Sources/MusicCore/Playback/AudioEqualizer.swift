@@ -130,6 +130,253 @@ public enum ReverbPreset: String, Codable, CaseIterable, Identifiable, Sendable 
 }
 
 /// Independent pitch-shift configuration (±12 semitones + fine cents) decoupled from playback rate.
+public enum CrossfeedPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off
+    case cmoy
+    case meier
+    case jan
+    case natural
+
+    public var id: String { rawValue }
+
+    /// Bauer / bs2b-inspired 1-pole low-pass cutoff frequency in Hz.
+    public var cutoffHz: Double {
+        switch self {
+        case .off: return 0
+        case .cmoy: return 700
+        case .meier: return 650
+        case .jan: return 700
+        case .natural: return 750
+        }
+    }
+
+    /// Contralateral crossfeed attenuation relative to direct channel (dB).
+    public var feedDB: Double {
+        switch self {
+        case .off: return 0
+        case .cmoy: return 6.0
+        case .meier: return 9.5
+        case .jan: return 4.5
+        case .natural: return 7.5
+        }
+    }
+
+    /// Interaural time delay (ITD) micro-delay in microseconds.
+    public var delayMicroseconds: Double {
+        switch self {
+        case .off: return 0
+        case .cmoy: return 260
+        case .meier: return 300
+        case .jan: return 220
+        case .natural: return 280
+        }
+    }
+
+    public var isActive: Bool { self != .off }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "关闭"
+        case .cmoy: return "Chu Moy"
+        case .meier: return "Meier"
+        case .jan: return "Jan Bauer"
+        case .natural: return "自然声场"
+        }
+    }
+
+    public var detailSubtitle: String {
+        switch self {
+        case .off: return "直通立体声"
+        case .cmoy: return "700Hz · 6.0dB · 260µs"
+        case .meier: return "650Hz · 9.5dB · 300µs"
+        case .jan: return "700Hz · 4.5dB · 220µs"
+        case .natural: return "750Hz · 7.5dB · 280µs"
+        }
+    }
+}
+
+public enum ParametricFilterType: String, Codable, CaseIterable, Identifiable, Sendable {
+    case peaking
+    case lowShelf
+    case highShelf
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .peaking: return "峰值 (PK)"
+        case .lowShelf: return "低架 (LS)"
+        case .highShelf: return "高架 (HS)"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .peaking: return "PK"
+        case .lowShelf: return "LS"
+        case .highShelf: return "HS"
+        }
+    }
+}
+
+public struct ParametricEQBand: Codable, Equatable, Identifiable, Sendable {
+    public static let minFrequency: Double = 20.0
+    public static let maxFrequency: Double = 20_000.0
+    public static let minGainDB: Double = -18.0
+    public static let maxGainDB: Double = 18.0
+    public static let minQ: Double = 0.3
+    public static let maxQ: Double = 12.0
+
+    public let id: UUID
+    public var enabled: Bool
+    public var filterType: ParametricFilterType
+    public var frequency: Double
+    public var gainDB: Double
+    public var q: Double
+
+    public init(
+        id: UUID = UUID(),
+        enabled: Bool = true,
+        filterType: ParametricFilterType = .peaking,
+        frequency: Double = 1000.0,
+        gainDB: Double = 0.0,
+        q: Double = 1.41
+    ) {
+        self.id = id
+        self.enabled = enabled
+        self.filterType = filterType
+        self.frequency = Self.normalizedFrequency(frequency)
+        self.gainDB = Self.normalizedGainDB(gainDB)
+        self.q = Self.normalizedQ(q)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.filterType = try container.decodeIfPresent(ParametricFilterType.self, forKey: .filterType) ?? .peaking
+        let rawFreq = try container.decodeIfPresent(Double.self, forKey: .frequency) ?? 1000.0
+        self.frequency = Self.normalizedFrequency(rawFreq)
+        let rawGain = try container.decodeIfPresent(Double.self, forKey: .gainDB) ?? 0.0
+        self.gainDB = Self.normalizedGainDB(rawGain)
+        let rawQ = try container.decodeIfPresent(Double.self, forKey: .q) ?? 1.41
+        self.q = Self.normalizedQ(rawQ)
+    }
+
+    public var isActive: Bool {
+        enabled && abs(gainDB) >= 0.05
+    }
+
+    public static func normalizedFrequency(_ value: Double) -> Double {
+        guard value.isFinite else { return 1000.0 }
+        return min(maxFrequency, max(minFrequency, value))
+    }
+
+    public static func normalizedGainDB(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.0 }
+        return min(maxGainDB, max(minGainDB, value))
+    }
+
+    public static func normalizedQ(_ value: Double) -> Double {
+        guard value.isFinite else { return 1.41 }
+        return min(maxQ, max(minQ, value))
+    }
+
+    /// Computes RBJ Audio EQ Cookbook biquad coefficients `[b0/a0, b1/a0, b2/a0, a1/a0, a2/a0]`.
+    public func biquadCoefficients(sampleRate: Double) -> [Double] {
+        guard isActive else { return [1.0, 0.0, 0.0, 0.0, 0.0] }
+        switch filterType {
+        case .peaking:
+            return EqualizerDSP.peakingCoefficients(
+                frequency: frequency,
+                sampleRate: sampleRate,
+                gainDB: gainDB,
+                q: q
+            )
+        case .lowShelf:
+            return EqualizerDSP.lowShelfCoefficients(
+                frequency: frequency,
+                sampleRate: sampleRate,
+                gainDB: gainDB,
+                q: q
+            )
+        case .highShelf:
+            return EqualizerDSP.highShelfCoefficients(
+                frequency: frequency,
+                sampleRate: sampleRate,
+                gainDB: gainDB,
+                q: q
+            )
+        }
+    }
+
+    /// Exact analytical biquad frequency response in dB at `hz`.
+    public func magnitudeDB(atFrequency hz: Double, sampleRate: Double = 48_000.0) -> Double {
+        guard isActive else { return 0.0 }
+        let coeffs = biquadCoefficients(sampleRate: sampleRate)
+        return EqualizerDSP.biquadMagnitudeDB(coefficients: coeffs, atFrequency: hz, sampleRate: sampleRate)
+    }
+}
+
+public enum ParametricEQPreset: String, CaseIterable, Identifiable, Sendable {
+    case harmanWarm
+    case studioVocal
+    case subBassLift
+    case acousticAir
+    case flat
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .harmanWarm: return "哈曼暖声"
+        case .studioVocal: return "录音室人声"
+        case .subBassLift: return "超低频增强"
+        case .acousticAir: return "空气感器乐"
+        case .flat: return "平直归零"
+        }
+    }
+
+    public var bands: [ParametricEQBand] {
+        switch self {
+        case .harmanWarm:
+            return [
+                ParametricEQBand(filterType: .lowShelf, frequency: 95, gainDB: 3.5, q: 0.71),
+                ParametricEQBand(filterType: .peaking, frequency: 260, gainDB: -1.5, q: 1.2),
+                ParametricEQBand(filterType: .peaking, frequency: 3200, gainDB: 2.0, q: 1.4),
+                ParametricEQBand(filterType: .highShelf, frequency: 10000, gainDB: 1.5, q: 0.71)
+            ]
+        case .studioVocal:
+            return [
+                ParametricEQBand(filterType: .lowShelf, frequency: 110, gainDB: -2.0, q: 0.8),
+                ParametricEQBand(filterType: .peaking, frequency: 2800, gainDB: 3.5, q: 1.3),
+                ParametricEQBand(filterType: .peaking, frequency: 6800, gainDB: -1.5, q: 3.5),
+                ParametricEQBand(filterType: .highShelf, frequency: 12000, gainDB: 2.0, q: 0.71)
+            ]
+        case .subBassLift:
+            return [
+                ParametricEQBand(filterType: .lowShelf, frequency: 70, gainDB: 5.5, q: 0.75),
+                ParametricEQBand(filterType: .peaking, frequency: 110, gainDB: 2.5, q: 1.8),
+                ParametricEQBand(filterType: .peaking, frequency: 300, gainDB: -1.8, q: 1.5),
+                ParametricEQBand(filterType: .highShelf, frequency: 9500, gainDB: 1.5, q: 0.71)
+            ]
+        case .acousticAir:
+            return [
+                ParametricEQBand(filterType: .lowShelf, frequency: 120, gainDB: 1.8, q: 0.71),
+                ParametricEQBand(filterType: .peaking, frequency: 1600, gainDB: 1.5, q: 1.1),
+                ParametricEQBand(filterType: .highShelf, frequency: 8500, gainDB: 3.0, q: 0.71)
+            ]
+        case .flat:
+            return [
+                ParametricEQBand(filterType: .lowShelf, frequency: 80, gainDB: 0, q: 0.71),
+                ParametricEQBand(filterType: .peaking, frequency: 500, gainDB: 0, q: 1.41),
+                ParametricEQBand(filterType: .peaking, frequency: 2500, gainDB: 0, q: 1.41),
+                ParametricEQBand(filterType: .highShelf, frequency: 10000, gainDB: 0, q: 0.71)
+            ]
+        }
+    }
+}
+
 public struct PitchShiftSettings: Codable, Equatable, Sendable {
     public static let minSemitones: Double = -12.0
     public static let maxSemitones: Double = 12.0
@@ -426,6 +673,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     public static let maxBalance: Double = 1.0
     public static let minStereoWidth: Double = 0.0
     public static let maxStereoWidth: Double = 2.0
+    public static let maxParametricBandCount: Int = 16
 
     public var isEnabled: Bool
     public var preset: EqualizerPreset
@@ -434,19 +682,84 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
     public var tenBandGainsDB: [Double]
     public var headphoneProfile: HeadphoneEQProfile
     public var preampGainDB: Double
-    public var balance: Double
+    public var balance: Double {
+        didSet {
+            let normalized = Self.normalizedBalance(balance)
+            if balance != normalized { balance = normalized }
+        }
+    }
     public var stereoWidth: Double
     public var vocalRemovalEnabled: Bool
     public var vocalBoostEnabled: Bool
     public var bassBoostLevel: Double
     public var reverbPreset: ReverbPreset
-    public var crossfeedEnabled: Bool
+    public var crossfeedEnabled: Bool {
+        didSet {
+            if crossfeedEnabled && crossfeedPreset == .off {
+                crossfeedPreset = .cmoy
+            } else if !crossfeedEnabled && crossfeedPreset != .off {
+                crossfeedPreset = .off
+            }
+        }
+    }
+    public var crossfeedPreset: CrossfeedPreset {
+        didSet {
+            let shouldEnable = crossfeedPreset != .off
+            if crossfeedEnabled != shouldEnable {
+                crossfeedEnabled = shouldEnable
+            }
+        }
+    }
+    public var monoDownmixEnabled: Bool
+    public var parametricEQEnabled: Bool
+    public var parametricBands: [ParametricEQBand]
+    public var smartDJCrossfadeEnabled: Bool
     public var loudnessNormalizationEnabled: Bool
     public var replayGainEnabled: Bool
     public var replayGainMode: ReplayGainMode
     public var targetLUFS: Double
     public var pitchShift: PitchShiftSettings
     public var silenceSkipEnabled: Bool
+
+    /// Alias for `balance` clamped to `-1.0 ... +1.0`.
+    public var stereoBalance: Double {
+        get { balance }
+        set { balance = Self.normalizedBalance(newValue) }
+    }
+
+    public var effectiveCrossfeedPreset: CrossfeedPreset {
+        if crossfeedPreset != .off { return crossfeedPreset }
+        return crossfeedEnabled ? .cmoy : .off
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case preset
+        case bandGainsDB
+        case use10BandMode
+        case tenBandGainsDB
+        case headphoneProfile
+        case preampGainDB
+        case balance
+        case stereoBalance
+        case stereoWidth
+        case vocalRemovalEnabled
+        case vocalBoostEnabled
+        case bassBoostLevel
+        case reverbPreset
+        case crossfeedEnabled
+        case crossfeedPreset
+        case monoDownmixEnabled
+        case parametricEQEnabled
+        case parametricBands
+        case smartDJCrossfadeEnabled
+        case loudnessNormalizationEnabled
+        case replayGainEnabled
+        case replayGainMode
+        case targetLUFS
+        case pitchShift
+        case silenceSkipEnabled
+    }
 
     public init(
         isEnabled: Bool = false,
@@ -468,7 +781,13 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         replayGainMode: ReplayGainMode = .track,
         targetLUFS: Double = LoudnessSettings.defaultTargetLUFS,
         pitchShift: PitchShiftSettings = .neutral,
-        silenceSkipEnabled: Bool = false
+        silenceSkipEnabled: Bool = false,
+        crossfeedPreset: CrossfeedPreset = .off,
+        stereoBalance: Double? = nil,
+        monoDownmixEnabled: Bool = false,
+        parametricEQEnabled: Bool = false,
+        parametricBands: [ParametricEQBand] = [],
+        smartDJCrossfadeEnabled: Bool = false
     ) {
         self.isEnabled = isEnabled
         self.preset = preset
@@ -477,13 +796,21 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.tenBandGainsDB = Self.normalizedTenBandGains(tenBandGainsDB)
         self.headphoneProfile = headphoneProfile
         self.preampGainDB = Self.normalizedPreamp(preampGainDB)
-        self.balance = Self.normalizedBalance(balance)
+        self.balance = Self.normalizedBalance(stereoBalance ?? balance)
         self.stereoWidth = Self.normalizedStereoWidth(stereoWidth)
         self.vocalRemovalEnabled = vocalRemovalEnabled
         self.vocalBoostEnabled = vocalBoostEnabled && !vocalRemovalEnabled
         self.bassBoostLevel = Self.normalizedUnit(bassBoostLevel)
         self.reverbPreset = reverbPreset
-        self.crossfeedEnabled = crossfeedEnabled
+        let resolvedCrossfeed: CrossfeedPreset = crossfeedPreset != .off
+            ? crossfeedPreset
+            : (crossfeedEnabled ? .cmoy : .off)
+        self.crossfeedPreset = resolvedCrossfeed
+        self.crossfeedEnabled = resolvedCrossfeed.isActive
+        self.monoDownmixEnabled = monoDownmixEnabled
+        self.parametricEQEnabled = parametricEQEnabled
+        self.parametricBands = Array(parametricBands.prefix(Self.maxParametricBandCount))
+        self.smartDJCrossfadeEnabled = smartDJCrossfadeEnabled
         self.loudnessNormalizationEnabled = loudnessNormalizationEnabled
         self.replayGainEnabled = replayGainEnabled
         self.replayGainMode = replayGainMode
@@ -504,7 +831,9 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.headphoneProfile = try container.decodeIfPresent(HeadphoneEQProfile.self, forKey: .headphoneProfile) ?? .none
         let rawPreamp = try container.decodeIfPresent(Double.self, forKey: .preampGainDB) ?? 0
         self.preampGainDB = Self.normalizedPreamp(rawPreamp)
-        let rawBalance = try container.decodeIfPresent(Double.self, forKey: .balance) ?? 0
+        let rawBalance = try container.decodeIfPresent(Double.self, forKey: .stereoBalance)
+            ?? container.decodeIfPresent(Double.self, forKey: .balance)
+            ?? 0
         self.balance = Self.normalizedBalance(rawBalance)
         let rawWidth = try container.decodeIfPresent(Double.self, forKey: .stereoWidth) ?? 1.0
         self.stereoWidth = Self.normalizedStereoWidth(rawWidth)
@@ -515,7 +844,19 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         let rawBass = try container.decodeIfPresent(Double.self, forKey: .bassBoostLevel) ?? 0
         self.bassBoostLevel = Self.normalizedUnit(rawBass)
         self.reverbPreset = try container.decodeIfPresent(ReverbPreset.self, forKey: .reverbPreset) ?? .off
-        self.crossfeedEnabled = try container.decodeIfPresent(Bool.self, forKey: .crossfeedEnabled) ?? false
+        let decodedCrossfeedEnabled = try container.decodeIfPresent(Bool.self, forKey: .crossfeedEnabled) ?? false
+        if let decodedPreset = try container.decodeIfPresent(CrossfeedPreset.self, forKey: .crossfeedPreset) {
+            self.crossfeedPreset = decodedPreset
+            self.crossfeedEnabled = decodedPreset.isActive
+        } else {
+            self.crossfeedPreset = decodedCrossfeedEnabled ? .cmoy : .off
+            self.crossfeedEnabled = decodedCrossfeedEnabled
+        }
+        self.monoDownmixEnabled = try container.decodeIfPresent(Bool.self, forKey: .monoDownmixEnabled) ?? false
+        self.parametricEQEnabled = try container.decodeIfPresent(Bool.self, forKey: .parametricEQEnabled) ?? false
+        let rawParametric = try container.decodeIfPresent([ParametricEQBand].self, forKey: .parametricBands) ?? []
+        self.parametricBands = Array(rawParametric.prefix(Self.maxParametricBandCount))
+        self.smartDJCrossfadeEnabled = try container.decodeIfPresent(Bool.self, forKey: .smartDJCrossfadeEnabled) ?? false
         self.loudnessNormalizationEnabled = try container.decodeIfPresent(Bool.self, forKey: .loudnessNormalizationEnabled) ?? false
         self.replayGainEnabled = try container.decodeIfPresent(Bool.self, forKey: .replayGainEnabled) ?? false
         self.replayGainMode = try container.decodeIfPresent(ReplayGainMode.self, forKey: .replayGainMode) ?? .track
@@ -525,8 +866,41 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
         self.silenceSkipEnabled = try container.decodeIfPresent(Bool.self, forKey: .silenceSkipEnabled) ?? false
     }
 
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(isEnabled, forKey: .isEnabled)
+        try container.encode(preset, forKey: .preset)
+        try container.encode(bandGainsDB, forKey: .bandGainsDB)
+        try container.encode(use10BandMode, forKey: .use10BandMode)
+        try container.encode(tenBandGainsDB, forKey: .tenBandGainsDB)
+        try container.encode(headphoneProfile, forKey: .headphoneProfile)
+        try container.encode(preampGainDB, forKey: .preampGainDB)
+        try container.encode(balance, forKey: .balance)
+        try container.encode(stereoWidth, forKey: .stereoWidth)
+        try container.encode(vocalRemovalEnabled, forKey: .vocalRemovalEnabled)
+        try container.encode(vocalBoostEnabled, forKey: .vocalBoostEnabled)
+        try container.encode(bassBoostLevel, forKey: .bassBoostLevel)
+        try container.encode(reverbPreset, forKey: .reverbPreset)
+        try container.encode(crossfeedEnabled, forKey: .crossfeedEnabled)
+        try container.encode(crossfeedPreset, forKey: .crossfeedPreset)
+        try container.encode(monoDownmixEnabled, forKey: .monoDownmixEnabled)
+        try container.encode(parametricEQEnabled, forKey: .parametricEQEnabled)
+        try container.encode(parametricBands, forKey: .parametricBands)
+        try container.encode(smartDJCrossfadeEnabled, forKey: .smartDJCrossfadeEnabled)
+        try container.encode(loudnessNormalizationEnabled, forKey: .loudnessNormalizationEnabled)
+        try container.encode(replayGainEnabled, forKey: .replayGainEnabled)
+        try container.encode(replayGainMode, forKey: .replayGainMode)
+        try container.encode(targetLUFS, forKey: .targetLUFS)
+        try container.encode(pitchShift, forKey: .pitchShift)
+        try container.encode(silenceSkipEnabled, forKey: .silenceSkipEnabled)
+    }
+
+    public var hasActiveParametricBands: Bool {
+        parametricEQEnabled && parametricBands.contains(where: \.isActive)
+    }
+
     public var hasNonFlatBands: Bool {
-        let extraCurve = bassBoostLevel >= 0.02 || vocalBoostEnabled || headphoneProfile != .none
+        let extraCurve = bassBoostLevel >= 0.02 || vocalBoostEnabled || headphoneProfile != .none || hasActiveParametricBands
         if use10BandMode {
             return tenBandGainsDB.contains { abs($0) >= 0.05 } || extraCurve
         }
@@ -542,11 +916,30 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
             || vocalBoostEnabled
             || bassBoostLevel >= 0.02
             || reverbPreset != .off
-            || crossfeedEnabled
+            || effectiveCrossfeedPreset.isActive
+            || monoDownmixEnabled
             || loudnessNormalizationEnabled
             || replayGainEnabled
             || hasNonFlatBands
         )) || pitchShift.isActive
+    }
+
+    /// Analytical combined magnitude response (dB) of all active parametric EQ bands at `hz`.
+    public static func combinedParametricMagnitudeDB(
+        bands: [ParametricEQBand],
+        atFrequency hz: Double,
+        sampleRate: Double = 48_000.0
+    ) -> Double {
+        var totalDB = 0.0
+        for band in bands where band.isActive {
+            totalDB += band.magnitudeDB(atFrequency: hz, sampleRate: sampleRate)
+        }
+        return totalDB.isFinite ? totalDB : 0.0
+    }
+
+    public func parametricMagnitudeDB(atFrequency hz: Double, sampleRate: Double = 48_000.0) -> Double {
+        guard parametricEQEnabled else { return 0.0 }
+        return Self.combinedParametricMagnitudeDB(bands: parametricBands, atFrequency: hz, sampleRate: sampleRate)
     }
 
     public static func preset(
@@ -663,7 +1056,13 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
     let reverbWet: Float
     let reverbFeedback: Float
     let reverbDamp: Float
+    let crossfeedPreset: CrossfeedPreset
     let crossfeedEnabled: Bool
+    let crossfeedAlpha: Float
+    let crossfeedDirectGain: Float
+    let crossfeedCrossGain: Float
+    let crossfeedDelaySamples: Int
+    let monoDownmixEnabled: Bool
     let loudnessNormalizationEnabled: Bool
     let isBypass: Bool
 
@@ -684,7 +1083,25 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
         self.reverbWet = rp.wet
         self.reverbFeedback = rp.feedback
         self.reverbDamp = rp.damp
-        self.crossfeedEnabled = settings.isEnabled && settings.crossfeedEnabled
+
+        let activeCrossfeed: CrossfeedPreset = settings.isEnabled ? settings.effectiveCrossfeedPreset : .off
+        self.crossfeedPreset = activeCrossfeed
+        self.crossfeedEnabled = activeCrossfeed.isActive
+        if activeCrossfeed.isActive {
+            let cutoff = max(100.0, min(self.sampleRate * 0.45, activeCrossfeed.cutoffHz))
+            self.crossfeedAlpha = Float(1.0 - exp(-2.0 * Double.pi * cutoff / self.sampleRate))
+            let ratio = pow(10.0, -activeCrossfeed.feedDB / 20.0)
+            self.crossfeedDirectGain = Float(1.0 / (1.0 + ratio))
+            self.crossfeedCrossGain = Float(ratio / (1.0 + ratio))
+            let rawDelay = Int((activeCrossfeed.delayMicroseconds * 1e-6 * self.sampleRate).rounded())
+            self.crossfeedDelaySamples = max(1, rawDelay)
+        } else {
+            self.crossfeedAlpha = 0
+            self.crossfeedDirectGain = 1.0
+            self.crossfeedCrossGain = 0
+            self.crossfeedDelaySamples = 0
+        }
+        self.monoDownmixEnabled = settings.isEnabled && settings.monoDownmixEnabled
         self.loudnessNormalizationEnabled = settings.isEnabled && settings.loudnessNormalizationEnabled
 
         let active = settings.isEffectivelyActive || (settings.isEnabled && abs(rgOffset) >= 0.05)
@@ -694,6 +1111,9 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
             self.isBypass = true
             return
         }
+
+        var coefficients: [Double] = []
+        var totalSections = 0
 
         let bassLevel = EqualizerSettings.normalizedUnit(settings.bassBoostLevel)
         let vocalBoost = settings.vocalBoostEnabled && !settings.vocalRemovalEnabled
@@ -716,7 +1136,6 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
                 return max(EqualizerSettings.minGainDB, min(EqualizerSettings.maxGainDB, raw))
             }
             if combined.contains(where: { abs($0) >= 0.05 }) {
-                var coefficients: [Double] = []
                 coefficients.reserveCapacity(10 * 5)
                 for (idx, freq) in EqualizerSettings.tenBandFrequenciesHz.enumerated() {
                     coefficients.append(contentsOf: EqualizerDSP.peakingCoefficients(
@@ -726,17 +1145,12 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
                         q: 1.41
                     ))
                 }
-                self.setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(10))
-                self.sectionCount = 10
-            } else {
-                self.setup = nil
-                self.sectionCount = 0
+                totalSections += 10
             }
         } else {
             let gains = EqualizerSettings.normalizedGains(settings.bandGainsDB)
             if gains.contains(where: { abs($0) >= 0.05 }) {
                 let count = EqualizerSettings.bandFrequenciesHz.count
-                var coefficients: [Double] = []
                 coefficients.reserveCapacity(count * 5)
                 for (idx, freq) in EqualizerSettings.bandFrequenciesHz.enumerated() {
                     coefficients.append(contentsOf: EqualizerDSP.peakingCoefficients(
@@ -746,12 +1160,26 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
                         q: 1.15
                     ))
                 }
-                self.setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(count))
-                self.sectionCount = count
-            } else {
-                self.setup = nil
-                self.sectionCount = 0
+                totalSections += count
             }
+        }
+
+        if settings.parametricEQEnabled {
+            let activePEQ = settings.parametricBands
+                .filter(\.isActive)
+                .prefix(EqualizerSettings.maxParametricBandCount)
+            for band in activePEQ {
+                coefficients.append(contentsOf: band.biquadCoefficients(sampleRate: self.sampleRate))
+                totalSections += 1
+            }
+        }
+
+        if totalSections > 0 {
+            self.setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(totalSections))
+            self.sectionCount = totalSections
+        } else {
+            self.setup = nil
+            self.sectionCount = 0
         }
 
         let hasGainOrStereoStage = abs(self.linearPreamp - 1.0) >= 0.001
@@ -761,6 +1189,7 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
             || self.vocalRemovalEnabled
             || self.reverbWet >= 0.01
             || self.crossfeedEnabled
+            || self.monoDownmixEnabled
             || self.loudnessNormalizationEnabled
         self.isBypass = (self.setup == nil && !hasGainOrStereoStage)
     }
@@ -772,8 +1201,10 @@ final class EqualizerBiquadPlan: @unchecked Sendable {
     }
 }
 
-/// Pure Swift + Accelerate (`vDSP_biquad`) 5/10-band parametric EQ, AutoEQ, Mid/Side stereo width,
-/// bass-preserving vocal removal, ReplayGain, stereo balance, and RMS loudness processor.
+public typealias AudioEqualizerTapProcessor = EqualizerDSP
+
+/// Pure Swift + Accelerate (`vDSP_biquad`) 5/10-band + Parametric EQ, AutoEQ, Mid/Side stereo width,
+/// Bauer/bs2b Crossfeed with ITD delay, bass-preserving vocal removal, mono downmix, ReplayGain, stereo balance, and RMS loudness processor.
 /// Pre-allocates all delay & scratch buffers in `init` so `process(...)` performs zero heap allocations.
 public final class EqualizerDSP: @unchecked Sendable {
     public let sampleRate: Double
@@ -783,9 +1214,11 @@ public final class EqualizerDSP: @unchecked Sendable {
     private var channelScratch: [[Float]]
     private let vocalBassAlpha: Float
     private var vocalBassLPState: Float = 0
-    private let crossfeedAlpha: Float
     private var crossfeedLPStateL: Float = 0
     private var crossfeedLPStateR: Float = 0
+    private var crossfeedDelayBufL: [Float]
+    private var crossfeedDelayBufR: [Float]
+    private var crossfeedDelayWriteIdx: Int = 0
 
     // Pre-allocated Schroeder stereo comb-filter reverb ring buffers (zero heap allocation on render thread).
     private var reverbBufL0: [Float]
@@ -818,7 +1251,7 @@ public final class EqualizerDSP: @unchecked Sendable {
         trackReplayGainDB: Double = 0
     ) {
         self.sampleRate = max(8000, sampleRate)
-        self.maxSectionCount = EqualizerSettings.tenBandFrequenciesHz.count
+        self.maxSectionCount = EqualizerSettings.tenBandFrequenciesHz.count + EqualizerSettings.maxParametricBandCount
         self.plan = EqualizerBiquadPlan(sampleRate: self.sampleRate, settings: settings, trackReplayGainDB: trackReplayGainDB)
         let safeChannels = max(1, channelCount)
         let delayLen = 2 * self.maxSectionCount + 2
@@ -826,7 +1259,9 @@ public final class EqualizerDSP: @unchecked Sendable {
         self.channelDelays = (0..<safeChannels).map { _ in Array(repeating: 0, count: delayLen) }
         self.channelScratch = (0..<safeChannels).map { _ in Array(repeating: 0, count: safeFrames) }
         self.vocalBassAlpha = Float(1.0 - exp(-2.0 * Double.pi * 180.0 / self.sampleRate))
-        self.crossfeedAlpha = Float(1.0 - exp(-2.0 * Double.pi * 700.0 / self.sampleRate))
+        let crossfeedCapacity = max(64, Int((0.001 * self.sampleRate).rounded()))
+        self.crossfeedDelayBufL = Array(repeating: 0, count: crossfeedCapacity)
+        self.crossfeedDelayBufR = Array(repeating: 0, count: crossfeedCapacity)
         let scale = self.sampleRate / 44100.0
         self.reverbBufL0 = Array(repeating: 0, count: max(64, Int((1307.0 * scale).rounded())))
         self.reverbBufL1 = Array(repeating: 0, count: max(64, Int((1619.0 * scale).rounded())))
@@ -843,7 +1278,7 @@ public final class EqualizerDSP: @unchecked Sendable {
     func swapPlan(_ nextPlan: EqualizerBiquadPlan) -> EqualizerBiquadPlan {
         let previous = self.plan
         self.plan = nextPlan
-        // Clear biquad delay state when leaving bypass or changing section count (5 <-> 10) to avoid transients.
+        // Clear biquad delay state when leaving bypass or changing section count to avoid transients.
         if previous.isBypass || previous.sectionCount != nextPlan.sectionCount {
             for i in channelDelays.indices {
                 for j in channelDelays[i].indices {
@@ -854,9 +1289,12 @@ public final class EqualizerDSP: @unchecked Sendable {
         if !nextPlan.vocalRemovalEnabled || !previous.vocalRemovalEnabled {
             vocalBassLPState = 0
         }
-        if !nextPlan.crossfeedEnabled || !previous.crossfeedEnabled {
+        if nextPlan.crossfeedPreset != previous.crossfeedPreset {
             crossfeedLPStateL = 0
             crossfeedLPStateR = 0
+            crossfeedDelayWriteIdx = 0
+            for i in crossfeedDelayBufL.indices { crossfeedDelayBufL[i] = 0 }
+            for i in crossfeedDelayBufR.indices { crossfeedDelayBufR[i] = 0 }
         }
         if nextPlan.reverbWet < 0.01 || previous.reverbWet < 0.01 {
             for i in reverbBufL0.indices { reverbBufL0[i] = 0 }
@@ -873,7 +1311,7 @@ public final class EqualizerDSP: @unchecked Sendable {
         return previous
     }
 
-    /// Applies Mid/Side stereo width expansion or bass-preserving center vocal attenuation (zero heap allocation).
+    /// Applies Mid/Side stereo width, bass-preserving vocal removal, Bauer/bs2b delayed low-pass crossfeed, reverb, and mono downmix.
     private func applyMidSideStereo(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
         if plan.vocalRemovalEnabled {
             let alpha = vocalBassAlpha
@@ -902,17 +1340,30 @@ public final class EqualizerDSP: @unchecked Sendable {
             }
         }
         if plan.crossfeedEnabled {
-            let alpha = crossfeedAlpha
+            let alpha = plan.crossfeedAlpha
+            let directGain = plan.crossfeedDirectGain
+            let crossGain = plan.crossfeedCrossGain
+            let bufLen = crossfeedDelayBufL.count
+            let delaySamples = min(bufLen - 1, max(1, plan.crossfeedDelaySamples))
+            var writeIdx = crossfeedDelayWriteIdx
             var lpL = crossfeedLPStateL
             var lpR = crossfeedLPStateR
             for i in 0..<count {
                 let l = left[i]
                 let r = right[i]
-                lpL += alpha * (l - lpL)
-                lpR += alpha * (r - lpR)
-                left[i] = l * 0.85 + lpR * 0.24
-                right[i] = r * 0.85 + lpL * 0.24
+                let readIdx = (writeIdx - delaySamples + bufLen) % bufLen
+                let delayedL = crossfeedDelayBufL[readIdx]
+                let delayedR = crossfeedDelayBufR[readIdx]
+                crossfeedDelayBufL[writeIdx] = l
+                crossfeedDelayBufR[writeIdx] = r
+                writeIdx = (writeIdx + 1) % bufLen
+
+                lpL += alpha * (delayedL - lpL)
+                lpR += alpha * (delayedR - lpR)
+                left[i] = l * directGain + lpR * crossGain
+                right[i] = r * directGain + lpL * crossGain
             }
+            crossfeedDelayWriteIdx = writeIdx
             crossfeedLPStateL = lpL.isFinite ? lpL : 0
             crossfeedLPStateR = lpR.isFinite ? lpR : 0
         }
@@ -968,6 +1419,13 @@ public final class EqualizerDSP: @unchecked Sendable {
             reverbDampL1 = dL1.isFinite ? dL1 : 0
             reverbDampR0 = dR0.isFinite ? dR0 : 0
             reverbDampR1 = dR1.isFinite ? dR1 : 0
+        }
+        if plan.monoDownmixEnabled {
+            for i in 0..<count {
+                let mono = 0.5 * (left[i] + right[i])
+                left[i] = mono
+                right[i] = mono
+            }
         }
     }
 
@@ -1071,6 +1529,18 @@ public final class EqualizerDSP: @unchecked Sendable {
         applyGainAndClip(channel: channel, samples: samples, count: count, activeChannels: activeChannels)
     }
 
+    /// Convenience helper for processing Swift `[Float]` stereo buffers in place (used by offline processing & unit tests).
+    public func processStereoBuffers(left: inout [Float], right: inout [Float]) {
+        let count = min(left.count, right.count)
+        guard count > 0 else { return }
+        left.withUnsafeMutableBufferPointer { lBuf in
+            right.withUnsafeMutableBufferPointer { rBuf in
+                guard let lBase = lBuf.baseAddress, let rBase = rBuf.baseAddress else { return }
+                processStereoPair(left: lBase, right: rBase, count: count)
+            }
+        }
+    }
+
     /// Processes a stereo pair jointly so Mid/Side stereo runs BEFORE RMS/peak loudness metering & peak limiting.
     public func processStereoPair(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
         guard !plan.isBypass, count > 0, channelDelays.count >= 2 else { return }
@@ -1168,45 +1638,13 @@ public final class EqualizerDSP: @unchecked Sendable {
             }
 
             if processChannels >= 2 {
-                if plan.vocalRemovalEnabled {
-                    let alpha = vocalBassAlpha
-                    var lp = vocalBassLPState
-                    for f in 0..<chunkFrames {
-                        let l = channelScratch[0][f]
-                        let r = channelScratch[1][f]
-                        let mid = 0.5 * (l + r)
-                        let side = 0.5 * (l - r)
-                        lp += alpha * (mid - lp)
-                        let attMid = lp + (mid - lp) * 0.12
-                        channelScratch[0][f] = attMid + side
-                        channelScratch[1][f] = attMid - side
+                channelScratch.withUnsafeMutableBufferPointer { outer in
+                    outer[0].withUnsafeMutableBufferPointer { lBuf in
+                        outer[1].withUnsafeMutableBufferPointer { rBuf in
+                            guard let lBase = lBuf.baseAddress, let rBase = rBuf.baseAddress else { return }
+                            applyMidSideStereo(left: lBase, right: rBase, count: chunkFrames)
+                        }
                     }
-                    vocalBassLPState = lp.isFinite ? lp : 0
-                } else if abs(plan.stereoWidth - 1.0) >= 0.01 {
-                    let width = plan.stereoWidth
-                    for f in 0..<chunkFrames {
-                        let l = channelScratch[0][f]
-                        let r = channelScratch[1][f]
-                        let mid = 0.5 * (l + r)
-                        let side = 0.5 * (l - r) * width
-                        channelScratch[0][f] = mid + side
-                        channelScratch[1][f] = mid - side
-                    }
-                }
-                if plan.crossfeedEnabled {
-                    let alpha = crossfeedAlpha
-                    var lpL = crossfeedLPStateL
-                    var lpR = crossfeedLPStateR
-                    for f in 0..<chunkFrames {
-                        let l = channelScratch[0][f]
-                        let r = channelScratch[1][f]
-                        lpL += alpha * (l - lpL)
-                        lpR += alpha * (r - lpR)
-                        channelScratch[0][f] = l * 0.85 + lpR * 0.24
-                        channelScratch[1][f] = r * 0.85 + lpL * 0.24
-                    }
-                    crossfeedLPStateL = lpL.isFinite ? lpL : 0
-                    crossfeedLPStateR = lpR.isFinite ? lpR : 0
                 }
             }
 
@@ -1261,6 +1699,90 @@ public final class EqualizerDSP: @unchecked Sendable {
         let a2 = 1.0 - alpha / a
 
         return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
+    }
+
+    /// RBJ Audio EQ Cookbook low-shelf biquad coefficients ordered `[b0/a0, b1/a0, b2/a0, a1/a0, a2/a0]`.
+    public static func lowShelfCoefficients(
+        frequency: Double,
+        sampleRate: Double,
+        gainDB: Double,
+        q: Double = 0.7071
+    ) -> [Double] {
+        guard abs(gainDB) >= 0.05, frequency < sampleRate * 0.48 else {
+            return [1.0, 0.0, 0.0, 0.0, 0.0]
+        }
+        let a = pow(10.0, gainDB / 40.0)
+        let w0 = 2.0 * Double.pi * frequency / sampleRate
+        let cosW0 = cos(w0)
+        let sinW0 = sin(w0)
+        let alpha = sinW0 / (2.0 * max(0.1, q))
+        let twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+
+        let b0 = a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)
+        let b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)
+        let b2 = a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)
+        let a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
+        let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
+        let a2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha
+
+        return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
+    }
+
+    /// RBJ Audio EQ Cookbook high-shelf biquad coefficients ordered `[b0/a0, b1/a0, b2/a0, a1/a0, a2/a0]`.
+    public static func highShelfCoefficients(
+        frequency: Double,
+        sampleRate: Double,
+        gainDB: Double,
+        q: Double = 0.7071
+    ) -> [Double] {
+        guard abs(gainDB) >= 0.05, frequency < sampleRate * 0.48 else {
+            return [1.0, 0.0, 0.0, 0.0, 0.0]
+        }
+        let a = pow(10.0, gainDB / 40.0)
+        let w0 = 2.0 * Double.pi * frequency / sampleRate
+        let cosW0 = cos(w0)
+        let sinW0 = sin(w0)
+        let alpha = sinW0 / (2.0 * max(0.1, q))
+        let twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+
+        let b0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
+        let b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
+        let b2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)
+        let a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+        let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
+        let a2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
+
+        return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
+    }
+
+    /// Exact analytical magnitude response in dB for normalized biquad coefficients `[b0, b1, b2, a1, a2]`.
+    public static func biquadMagnitudeDB(
+        coefficients: [Double],
+        atFrequency hz: Double,
+        sampleRate: Double = 48_000.0
+    ) -> Double {
+        guard coefficients.count >= 5, hz > 0, sampleRate > 0 else { return 0.0 }
+        let b0 = coefficients[0]
+        let b1 = coefficients[1]
+        let b2 = coefficients[2]
+        let a1 = coefficients[3]
+        let a2 = coefficients[4]
+
+        let w = 2.0 * Double.pi * min(hz, sampleRate * 0.499) / sampleRate
+        let cos1 = cos(w)
+        let sin1 = sin(w)
+        let cos2 = cos(2.0 * w)
+        let sin2 = sin(2.0 * w)
+
+        let numRe = b0 + b1 * cos1 + b2 * cos2
+        let numIm = -b1 * sin1 - b2 * sin2
+        let denRe = 1.0 + a1 * cos1 + a2 * cos2
+        let denIm = -a1 * sin1 - a2 * sin2
+
+        let numMag2 = numRe * numRe + numIm * numIm
+        let denMag2 = max(1e-24, denRe * denRe + denIm * denIm)
+        let db = 10.0 * log10(max(1e-12, numMag2 / denMag2))
+        return db.isFinite ? db : 0.0
     }
 }
 
