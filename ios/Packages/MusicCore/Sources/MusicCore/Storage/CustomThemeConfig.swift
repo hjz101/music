@@ -1,6 +1,46 @@
 import Foundation
 import Observation
 
+public enum NowPlayingArchitectureLayout: String, Codable, CaseIterable, Identifiable, Sendable {
+    case xinranClassic
+    case appleMusicFluid
+    case classicVinylDeck
+    case retroTTPlayer
+    case editorialMagazine
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .xinranClassic: return "欣然流体三页"
+        case .appleMusicFluid: return "Apple Music 流体全屏"
+        case .classicVinylDeck: return "经典黑胶唱机"
+        case .retroTTPlayer: return "千千静听 · 复古迷你"
+        case .editorialMagazine: return "极简杂志大封面"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .xinranClassic: return "经典 推荐·歌曲·歌词 三页交互"
+        case .appleMusicFluid: return "大字左对齐 · 实时双行词 · 粗胶囊滑块"
+        case .classicVinylDeck: return "金属唱盘 · 可摆动唱臂 · 转速频闪"
+        case .retroTTPlayer: return "LED 点阵跑马灯 · LCD 码率 · 实时迷你频谱"
+        case .editorialMagazine: return "62% 满幅海报封面 · 杂志衬线大标题"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .xinranClassic: return "rectangle.3.group"
+        case .appleMusicFluid: return "sparkles.rectangle.stack"
+        case .classicVinylDeck: return "opticaldisc"
+        case .retroTTPlayer: return "waveform.badge.magnifyingglass"
+        case .editorialMagazine: return "book.pages"
+        }
+    }
+}
+
 public struct CustomThemeConfig: Codable, Equatable, Sendable {
     public var isEnabled: Bool
     public var name: String
@@ -9,8 +49,20 @@ public struct CustomThemeConfig: Codable, Equatable, Sendable {
     public var backgroundBlurRadius: Double
     public var backgroundImageOpacity: Double
     public var glassTintStrength: Double
+    public var layoutArchitecture: NowPlayingArchitectureLayout
 
     public static let sharePrefix = "XINRAN-THEME:"
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case name
+        case primaryHex
+        case secondaryHex
+        case backgroundBlurRadius
+        case backgroundImageOpacity
+        case glassTintStrength
+        case layoutArchitecture
+    }
 
     public init(
         isEnabled: Bool = false,
@@ -19,7 +71,8 @@ public struct CustomThemeConfig: Codable, Equatable, Sendable {
         secondaryHex: String = "#34D399",
         backgroundBlurRadius: Double = 28,
         backgroundImageOpacity: Double = 0.35,
-        glassTintStrength: Double = 0.24
+        glassTintStrength: Double = 0.24,
+        layoutArchitecture: NowPlayingArchitectureLayout = .xinranClassic
     ) {
         self.isEnabled = isEnabled
         self.name = name
@@ -28,6 +81,31 @@ public struct CustomThemeConfig: Codable, Equatable, Sendable {
         self.backgroundBlurRadius = max(0, min(60, backgroundBlurRadius))
         self.backgroundImageOpacity = max(0.05, min(0.85, backgroundImageOpacity))
         self.glassTintStrength = max(0.0, min(0.60, glassTintStrength))
+        self.layoutArchitecture = layoutArchitecture
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        let name = try container.decodeIfPresent(String.self, forKey: .name) ?? "我的专属主题"
+        let primaryHex = try container.decodeIfPresent(String.self, forKey: .primaryHex) ?? "#6C7BFF"
+        let secondaryHex = try container.decodeIfPresent(String.self, forKey: .secondaryHex) ?? "#34D399"
+        let blur = try container.decodeIfPresent(Double.self, forKey: .backgroundBlurRadius) ?? 28
+        let opacity = try container.decodeIfPresent(Double.self, forKey: .backgroundImageOpacity) ?? 0.35
+        let tint = try container.decodeIfPresent(Double.self, forKey: .glassTintStrength) ?? 0.24
+        let rawLayout = try container.decodeIfPresent(String.self, forKey: .layoutArchitecture)
+        let layout = rawLayout.flatMap(NowPlayingArchitectureLayout.init(rawValue:)) ?? .xinranClassic
+
+        self.init(
+            isEnabled: isEnabled,
+            name: name,
+            primaryHex: primaryHex,
+            secondaryHex: secondaryHex,
+            backgroundBlurRadius: blur,
+            backgroundImageOpacity: opacity,
+            glassTintStrength: tint,
+            layoutArchitecture: layout
+        )
     }
 
     public func encodeShareCode() -> String? {
@@ -52,7 +130,8 @@ public struct CustomThemeConfig: Codable, Equatable, Sendable {
             secondaryHex: decoded.secondaryHex,
             backgroundBlurRadius: decoded.backgroundBlurRadius,
             backgroundImageOpacity: decoded.backgroundImageOpacity,
-            glassTintStrength: decoded.glassTintStrength
+            glassTintStrength: decoded.glassTintStrength,
+            layoutArchitecture: decoded.layoutArchitecture
         )
     }
 
@@ -64,6 +143,47 @@ public struct CustomThemeConfig: Codable, Equatable, Sendable {
             return fallback
         }
         return "#\(hex)"
+    }
+}
+
+@Observable
+@MainActor
+public final class NowPlayingArchitectureStore {
+    public static let shared = NowPlayingArchitectureStore()
+
+    public static let storageKey = "com.hjz101.music.nowPlayingArchitectureLayout.v1"
+
+    public private(set) var layout: NowPlayingArchitectureLayout
+    public private(set) var revision: Int = 0
+
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let raw = defaults.string(forKey: Self.storageKey),
+           let stored = NowPlayingArchitectureLayout(rawValue: raw) {
+            self.layout = stored
+        } else {
+            self.layout = .xinranClassic
+        }
+    }
+
+    public func select(_ next: NowPlayingArchitectureLayout) {
+        guard layout != next else {
+            defaults.set(next.rawValue, forKey: Self.storageKey)
+            return
+        }
+        layout = next
+        defaults.set(next.rawValue, forKey: Self.storageKey)
+        revision &+= 1
+    }
+
+    public func syncFromTheme(_ config: CustomThemeConfig) {
+        select(config.layoutArchitecture)
+    }
+
+    public func reset() {
+        select(.xinranClassic)
     }
 }
 
