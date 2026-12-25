@@ -189,7 +189,7 @@ private final class SecurityScopeHolder: @unchecked Sendable {
 public final class LocalLibraryManager {
     public nonisolated static let supportedExtensions: Set<String> = [
         "mp3", "m4a", "aac", "flac", "alac", "wav", "aiff", "aif",
-        "opus", "ogg", "wv", "ape"
+        "opus", "ogg", "wv", "ape", "dsf", "dff"
     ]
 
     public private(set) var singleTracks: [Track] = []
@@ -486,7 +486,10 @@ public final class LocalLibraryManager {
                     scopeHolder.replace(with: nil)
                     throw LocalLibraryError.fileUnavailable
                 }
-                let playableURL = try Self.preparePlayableLocalURL(for: resolved.url)
+                let playableURL = try Self.preparePlayableLocalURL(
+                    for: resolved.url,
+                    dsdOptions: LosslessDecoderConfigStore.shared.currentDecodeOptions
+                )
                 scopeHolder.replace(with: didStart ? resolved.url : nil)
                 return ResolvedMediaSource(
                     url: playableURL,
@@ -498,6 +501,10 @@ public final class LocalLibraryManager {
             } catch let error as LocalLibraryError {
                 throw error
             } catch let error as ExtendedAudioFormatError {
+                if didStart { resolved.url.stopAccessingSecurityScopedResource() }
+                scopeHolder.replace(with: nil)
+                throw error
+            } catch let error as NativeLosslessDecoderError {
                 if didStart { resolved.url.stopAccessingSecurityScopedResource() }
                 scopeHolder.replace(with: nil)
                 throw error
@@ -537,7 +544,10 @@ public final class LocalLibraryManager {
                     scopeHolder.replace(with: nil)
                     throw LocalLibraryError.fileUnavailable
                 }
-                let playableURL = try Self.preparePlayableLocalURL(for: fileURL)
+                let playableURL = try Self.preparePlayableLocalURL(
+                    for: fileURL,
+                    dsdOptions: LosslessDecoderConfigStore.shared.currentDecodeOptions
+                )
                 scopeHolder.replace(with: didStart ? resolvedFolder.url : nil)
                 return ResolvedMediaSource(
                     url: playableURL,
@@ -549,6 +559,10 @@ public final class LocalLibraryManager {
             } catch let error as LocalLibraryError {
                 throw error
             } catch let error as ExtendedAudioFormatError {
+                if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
+                scopeHolder.replace(with: nil)
+                throw error
+            } catch let error as NativeLosslessDecoderError {
                 if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
                 scopeHolder.replace(with: nil)
                 throw error
@@ -586,6 +600,11 @@ public final class LocalLibraryManager {
         let standardized = url.standardizedFileURL.path
         guard standardized.hasPrefix(homePath),
               FileManager.default.fileExists(atPath: standardized) else {
+            return nil
+        }
+        // Soft-decoded or server-transcode formats should resolve through the main path rather than passing raw unplayable files to AVPlayer preload.
+        let ext = url.pathExtension.lowercased()
+        if NativeDSDDecoder.isDSDExtension(ext) || ext == "wv" || ext == "ape" || ext == "opus" || ext == "ogg" {
             return nil
         }
         return ResolvedMediaSource(
@@ -936,24 +955,41 @@ public final class LocalLibraryManager {
     public func inspectAudioInfo(for track: Track) async -> AudioTechnicalInfo? {
         try? await withTransientLocalURL(for: track) { url in
             let info = await AudioFileInfoReader.inspect(url: url)
-            if info.sampleRateHz == nil,
-               ExtendedFormatHeaderParser.isExtendedFormatExtension(url.pathExtension),
-               let extMeta = ExtendedFormatHeaderParser.parse(url: url) {
-                let estimatedBitrate: Double? = {
-                    guard let bytes = info.fileSizeBytes, bytes > 0,
-                          let dur = extMeta.durationSeconds, dur > 0 else {
-                        return info.bitrateKbps
+            if info.sampleRateHz == nil {
+                let ext = url.pathExtension.lowercased()
+                if NativeDSDDecoder.isDSDExtension(ext),
+                   let dsdMeta = NativeDSDDecoder.inspectDSD(fileURL: url) {
+                    let bitrateKbps = Double(dsdMeta.sampleRate * dsdMeta.channels) / 1000.0
+                    return AudioTechnicalInfo(
+                        codec: dsdMeta.formatDisplayName,
+                        sampleRateHz: Double(dsdMeta.sampleRate),
+                        bitrateKbps: bitrateKbps,
+                        channelCount: dsdMeta.channels,
+                        fileSizeBytes: info.fileSizeBytes,
+                        fileExtension: info.fileExtension
+                    )
+                }
+                if ExtendedFormatHeaderParser.isExtendedFormatExtension(ext) {
+                    let extMeta = ExtendedFormatHeaderParser.parse(url: url)
+                        ?? (ext == "ogg" ? OggVorbisMetadataParser.inspect(fileURL: url)?.toExtendedMetadata() : nil)
+                    if let extMeta {
+                        let estimatedBitrate: Double? = {
+                            guard let bytes = info.fileSizeBytes, bytes > 0,
+                                  let dur = extMeta.durationSeconds, dur > 0 else {
+                                return info.bitrateKbps
+                            }
+                            return (Double(bytes) * 8.0) / (dur * 1000.0)
+                        }()
+                        return AudioTechnicalInfo(
+                            codec: extMeta.formatName,
+                            sampleRateHz: extMeta.sampleRate.map(Double.init),
+                            bitrateKbps: estimatedBitrate,
+                            channelCount: extMeta.channels,
+                            fileSizeBytes: info.fileSizeBytes,
+                            fileExtension: info.fileExtension
+                        )
                     }
-                    return (Double(bytes) * 8.0) / (dur * 1000.0)
-                }()
-                return AudioTechnicalInfo(
-                    codec: extMeta.formatName,
-                    sampleRateHz: extMeta.sampleRate.map(Double.init),
-                    bitrateKbps: estimatedBitrate,
-                    channelCount: extMeta.channels,
-                    fileSizeBytes: info.fileSizeBytes,
-                    fileExtension: info.fileExtension
-                )
+                }
             }
             return info
         }
@@ -1151,15 +1187,39 @@ public final class LocalLibraryManager {
         url: URL,
         metadata: LocalAudioMetadata
     ) -> LocalAudioMetadata {
-        guard ExtendedFormatHeaderParser.isExtendedFormatExtension(url.pathExtension) else {
-            return metadata
-        }
+        let ext = url.pathExtension.lowercased()
         let fallbackTitle = url.deletingPathExtension().lastPathComponent
         let needsFallback = metadata.duration == nil
             || metadata.artist == "未知歌手"
             || metadata.title == fallbackTitle
             || metadata.album == nil
-        guard needsFallback, let extMeta = ExtendedFormatHeaderParser.parse(url: url) else {
+            || metadata.artworkData == nil
+
+        if NativeDSDDecoder.isDSDExtension(ext) {
+            guard needsFallback, let dsdMeta = NativeDSDDecoder.inspectDSD(fileURL: url) else {
+                return metadata
+            }
+            let title = (metadata.title == fallbackTitle ? dsdMeta.title : nil) ?? metadata.title
+            let artist = (metadata.artist == "未知歌手" ? dsdMeta.artist : nil) ?? metadata.artist
+            let album = metadata.album ?? dsdMeta.album
+            let duration = metadata.duration ?? (dsdMeta.durationSeconds > 0 ? dsdMeta.durationSeconds : nil)
+            let artwork = metadata.artworkData ?? dsdMeta.artworkData
+            return LocalAudioMetadata(
+                title: title,
+                artist: artist,
+                album: album,
+                duration: duration,
+                artworkData: artwork
+            )
+        }
+
+        guard ExtendedFormatHeaderParser.isExtendedFormatExtension(ext) else {
+            return metadata
+        }
+        guard needsFallback else { return metadata }
+        let extMeta = ExtendedFormatHeaderParser.parse(url: url)
+            ?? (ext == "ogg" ? OggVorbisMetadataParser.inspect(fileURL: url)?.toExtendedMetadata() : nil)
+        guard let extMeta else {
             return metadata
         }
         let title = (metadata.title == fallbackTitle ? extMeta.title : nil) ?? metadata.title
@@ -1175,12 +1235,20 @@ public final class LocalLibraryManager {
         )
     }
 
-    private static func preparePlayableLocalURL(for fileURL: URL) throws -> URL {
+    private static func preparePlayableLocalURL(
+        for fileURL: URL,
+        dsdOptions: NativeDSDDecodeOptions
+    ) throws -> URL {
         let ext = fileURL.pathExtension.lowercased()
         switch ext {
+        case "dsf", "dff":
+            return try NativeDSDDecoder.decodeToCachedCAFSync(sourceURL: fileURL, options: dsdOptions)
         case "opus", "ogg":
             if OggOpusDecoder.isOggOpusFile(fileURL) {
                 return try OggOpusDecoder.decodeToCachedCAF(sourceURL: fileURL)
+            }
+            if OggVorbisMetadataParser.isOggVorbisFile(fileURL) {
+                throw ExtendedAudioFormatError.requiresServerOrDesktopTranscode(formatName: "Ogg Vorbis (.ogg)")
             }
             return fileURL
         case "wv":
@@ -1248,6 +1316,8 @@ public final class LocalLibraryManager {
 
     private static func inferredQuality(for url: URL) -> AudioQuality {
         switch url.pathExtension.lowercased() {
+        case "dsf", "dff":
+            return .hires
         case "flac", "alac", "wav", "aiff", "aif", "wv", "ape":
             return .flac
         default:

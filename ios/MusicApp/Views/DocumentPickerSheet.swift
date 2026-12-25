@@ -39,7 +39,7 @@ enum LocalDocumentPickerMode: String, Identifiable {
         switch self {
         case .audioFiles:
             var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
-            for ext in ["flac", "alac", "aac", "m4a", "aif", "opus", "ogg", "wv", "ape", "m4b"] {
+            for ext in ["flac", "alac", "aac", "m4a", "aif", "opus", "ogg", "wv", "ape", "m4b", "dsf", "dff"] {
                 if let ut = UTType(filenameExtension: ext), !types.contains(ut) {
                     types.append(ut)
                 }
