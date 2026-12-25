@@ -468,7 +468,7 @@ struct SourcesHubView: View {
                             SourceGradientTile(
                                 title: source.name,
                                 subtitle: "\(source.kind.displayName) · 浏览曲库",
-                                style: source.kind == .webdav ? .remoteCloud : .subsonicServer,
+                                style: (source.kind == .webdav || source.kind == .openlist) ? .remoteCloud : .subsonicServer,
                                 isEnabled: true
                             )
                         }

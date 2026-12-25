@@ -43,6 +43,11 @@ struct NowPlayingView: View {
     @State private var showNFCVinylSheet = false
     @State private var showPlayerGestureSettingsSheet = false
     @State private var showLANWebRemoteSheet = false
+    @State private var showParametricEQSheet = false
+    @State private var showSmartDJCrossfadeSheet = false
+    @State private var showAudiobookChaptersSheet = false
+    @State private var showSpeechToLyricsSheet = false
+    @State private var showCreativeVisualHubSheet = false
     @State private var selectedEntityQuery: MusicEntityQuery?
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
@@ -329,6 +334,33 @@ struct NowPlayingView: View {
         }
         .sheet(isPresented: $showLANWebRemoteSheet) {
             LANWebRemoteSheet(server: env.lanWebRemoteServer)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showParametricEQSheet) {
+            ParametricEQEditorSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showSmartDJCrossfadeSheet) {
+            SmartDJCrossfadeSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showAudiobookChaptersSheet) {
+            if let track {
+                AudiobookChaptersAndShowSheet(track: track)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+        }
+        .sheet(isPresented: $showSpeechToLyricsSheet) {
+            SpeechToLyricsSheet(track: track)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showCreativeVisualHubSheet) {
+            CreativeVisualHubView()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
@@ -1490,6 +1522,68 @@ struct NowPlayingView: View {
                             showMoreTools = false
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                 showLANWebRemoteSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "slider.vertical.3",
+                            title: "参数 EQ",
+                            subtitle: env.equalizerSettings.parametricEQEnabled ? "PEQ 已启用" : "曲线/交叉馈送",
+                            isActive: env.equalizerSettings.parametricEQEnabled || env.equalizerSettings.effectiveCrossfeedPreset != .off
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showParametricEQSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "dial.high.fill",
+                            title: "DJ 混音",
+                            subtitle: env.equalizerSettings.smartDJCrossfadeEnabled ? "BPM 对齐中" : "节拍过渡",
+                            isActive: env.equalizerSettings.smartDJCrossfadeEnabled
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showSmartDJCrossfadeSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "book.pages",
+                            title: "章节与节目",
+                            subtitle: track != nil ? "章节/智能加速" : "无曲目",
+                            isActive: false
+                        ) {
+                            guard track != nil else { return }
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showAudiobookChaptersSheet = true
+                            }
+                        }
+                        .opacity(track == nil ? 0.45 : 1.0)
+
+                        moreToolTile(
+                            icon: "waveform.badge.mic",
+                            title: "语音转词",
+                            subtitle: "离线生成 LRC",
+                            isActive: false
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showSpeechToLyricsSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "safari.fill",
+                            title: "创意视觉",
+                            subtitle: "罗盘/黑胶/星图",
+                            isActive: false
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showCreativeVisualHubSheet = true
                             }
                         }
                     }

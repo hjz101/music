@@ -5,6 +5,8 @@ struct EqualizerSheet: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
     @State private var showAutoEQPicker = false
+    @State private var showParametricEQSheet = false
+    @State private var showBatchLoudnessSheet = false
 
     var body: some View {
         let settings = env.equalizerSettings
@@ -534,6 +536,56 @@ struct EqualizerSheet: View {
                         deviceAutoEQCard
 
                         Button {
+                            showParametricEQSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "slider.vertical.3")
+                                    .font(.title3)
+                                    .foregroundStyle(AppTheme.accentSecondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("可视化参数均衡器（PEQ）与耳机交叉馈送")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("自由拖拽频点/Q 值曲线 · 4 档交叉馈送 · 单声道合并")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textTertiary)
+                            }
+                            .padding(16)
+                            .glassCard(cornerRadius: 22)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            showBatchLoudnessSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "dial.medium.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(AppTheme.accentMint)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("整库 / 整专辑批量 LUFS 响度扫描")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("后台测算单曲与整专辑 Album Gain · 统一响度基准")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textTertiary)
+                            }
+                            .padding(16)
+                            .glassCard(cornerRadius: 22)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
                             showAutoEQPicker = true
                         } label: {
                             HStack(spacing: 12) {
@@ -582,6 +634,16 @@ struct EqualizerSheet: View {
         .presentationDetents([.medium, .large])
         .sheet(isPresented: $showAutoEQPicker) {
             AutoEQPickerSheet()
+        }
+        .sheet(isPresented: $showParametricEQSheet) {
+            ParametricEQEditorSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showBatchLoudnessSheet) {
+            BatchLoudnessScannerSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
         }
     }
 
@@ -680,8 +742,15 @@ struct EqualizerSheet: View {
         } else if abs(settings.stereoWidth - 1.0) >= 0.01 {
             parts.append("声场 \(Int((settings.stereoWidth * 100).rounded()))%")
         }
-        if settings.crossfeedEnabled {
-            parts.append("交叉馈送")
+        if settings.effectiveCrossfeedPreset != .off {
+            parts.append("交叉馈送·\(settings.effectiveCrossfeedPreset.displayName)")
+        }
+        if settings.parametricEQEnabled && settings.parametricBands.contains(where: { $0.enabled && abs($0.gainDB) >= 0.05 }) {
+            let activeCount = settings.parametricBands.filter { $0.enabled && abs($0.gainDB) >= 0.05 }.count
+            parts.append("PEQ(\(activeCount)段)")
+        }
+        if settings.monoDownmixEnabled {
+            parts.append("单声道")
         }
         if abs(settings.preampGainDB) >= 0.05 {
             parts.append(String(format: "前级 %+.1f dB", settings.preampGainDB))

@@ -160,6 +160,12 @@ public final class AudioPlayerService {
         if let temp = temporaryPlaybackRateOverride {
             return temp
         }
+        if let smartRate = activeSmartSpeedRateOverride {
+            return smartRate
+        }
+        if let profile = activeShowProfile, abs(profile.playbackRate - 1.0) >= 0.01 {
+            return Float(min(3.0, max(0.5, profile.playbackRate)))
+        }
         if let track = currentTrack, let custom = longAudioBookmarkStore?.customPlaybackRate(for: track) {
             return custom
         }
@@ -467,6 +473,13 @@ public final class AudioPlayerService {
     private var activeSilenceTrimTask: Task<Void, Never>?
     private var activeSilenceTrimResult: SilenceTrimResult?
     private var didTriggerSilenceTrailingAdvance: Bool = false
+    private var activeBPMTask: Task<Void, Never>?
+    private var activeSmartDJPlan: SmartDJCrossfadePlan?
+    private var activeSmartSpeedTask: Task<Void, Never>?
+    private var activeSmartSpeedAnalysis: SmartSpeedAnalysis?
+    private var activeShowProfile: ShowPlaybackProfile?
+    private var activeSmartSpeedRateOverride: Float?
+    private var didTriggerShowOutroAdvance: Bool = false
     private var activeQualityProbeTask: Task<Void, Never>?
     private var silenceDetectedSince: Date?
     private var lastSilenceCheckTime: TimeInterval?
@@ -722,6 +735,13 @@ public final class AudioPlayerService {
         activeSilenceTrimTask?.cancel()
         activeSilenceTrimResult = nil
         didTriggerSilenceTrailingAdvance = false
+        activeBPMTask?.cancel()
+        activeSmartDJPlan = nil
+        activeSmartSpeedTask?.cancel()
+        activeSmartSpeedAnalysis = nil
+        activeShowProfile = nil
+        activeSmartSpeedRateOverride = nil
+        didTriggerShowOutroAdvance = false
         activeQualityProbeTask?.cancel()
         qualityVerified = false
         qualityDetail = nil
@@ -1092,6 +1112,13 @@ public final class AudioPlayerService {
         activeSilenceTrimTask?.cancel()
         activeSilenceTrimResult = nil
         didTriggerSilenceTrailingAdvance = false
+        activeBPMTask?.cancel()
+        activeSmartDJPlan = nil
+        activeSmartSpeedTask?.cancel()
+        activeSmartSpeedAnalysis = nil
+        activeShowProfile = nil
+        activeSmartSpeedRateOverride = nil
+        didTriggerShowOutroAdvance = false
         activeQualityProbeTask?.cancel()
         qualityVerified = false
         qualityDetail = nil
@@ -1104,9 +1131,14 @@ public final class AudioPlayerService {
         let generation = playbackGeneration
 
         let track = queue[index]
+        let showProfile = ShowPlaybackProfileStore.shared.profile(for: track)
+        activeShowProfile = showProfile
         let effectiveStartPosition: TimeInterval
         if autoResumeBookmark, startPosition <= 0, let savedPos = longAudioBookmarkStore?.savedResumePosition(for: track) {
             effectiveStartPosition = savedPos
+            didApplyAutoResumeForCurrentGeneration = true
+        } else if startPosition <= 0, showProfile.skipIntroSeconds > 0 {
+            effectiveStartPosition = showProfile.skipIntroSeconds
             didApplyAutoResumeForCurrentGeneration = true
         } else {
             effectiveStartPosition = startPosition
@@ -1274,10 +1306,12 @@ public final class AudioPlayerService {
             let rgMode = equalizerSettings.replayGainMode
             let targetLUFS = equalizerSettings.targetLUFS
             let rgCacheKey = targetKey
+            let albumKey = track.album.map { BatchLoudnessScanner.canonicalAlbumKey(albumName: $0) }
             activeReplayGainTask = Task { [weak self] in
                 let rg = await ReplayGainReader.resolveGainInfo(
                     for: localFileURL,
                     cacheKey: rgCacheKey,
+                    albumKey: albumKey,
                     targetLUFS: targetLUFS
                 )
                 guard !Task.isCancelled else { return }
@@ -1285,6 +1319,53 @@ public final class AudioPlayerService {
                 await MainActor.run { [weak self] in
                     guard let self, self.trackLoadGeneration == trackGen else { return }
                     self.backend.setTrackReplayGainDB(gainDB)
+                }
+            }
+        }
+        if let localFileURL, equalizerSettings.smartDJCrossfadeEnabled && crossfadeDuration > 0 {
+            let bpmKey = targetKey
+            let nextLocalLookup = self.sandboxLocalPreloadLookup
+            let nextTrackCandidate: Track? = (index + 1 < queue.count) ? queue[index + 1] : nil
+            let baseCrossfade = crossfadeDuration
+            activeBPMTask = Task { [weak self] in
+                let outgoingBPM = try? await BPMAndBeatMixAnalyzer.shared.analyzeAndCache(
+                    fileURL: localFileURL,
+                    cacheKey: bpmKey
+                )
+                guard !Task.isCancelled else { return }
+                var incomingBPM: TrackBPMAnalysis? = nil
+                if let nextTrack = nextTrackCandidate {
+                    let nextKey = "\(nextTrack.sourceId)::\(nextTrack.id)"
+                    if let cached = BPMAndBeatMixAnalyzer.shared.cache.analysis(forKey: nextKey) {
+                        incomingBPM = cached
+                    } else if let nextSource = await MainActor.run(body: { nextLocalLookup?(nextTrack) }),
+                              nextSource.isLocalFile {
+                        incomingBPM = try? await BPMAndBeatMixAnalyzer.shared.analyzeAndCache(
+                            fileURL: nextSource.url,
+                            cacheKey: nextKey
+                        )
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                let plan = SmartDJCrossfadePlanner.plan(
+                    outgoing: outgoingBPM,
+                    incoming: incomingBPM,
+                    defaultCrossfadeSeconds: baseCrossfade,
+                    enabled: true
+                )
+                await MainActor.run { [weak self] in
+                    guard let self, self.trackLoadGeneration == trackGen else { return }
+                    self.activeSmartDJPlan = plan
+                }
+            }
+        }
+        if let localFileURL, showProfile.smartSpeedEnabled {
+            activeSmartSpeedTask = Task { [weak self] in
+                guard let analysis = try? await SmartSpeedAnalyzer.analyze(fileURL: localFileURL),
+                      !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self, self.trackLoadGeneration == trackGen else { return }
+                    self.activeSmartSpeedAnalysis = analysis
                 }
             }
         }
@@ -1728,13 +1809,42 @@ public final class AudioPlayerService {
                 self.advance(manual: false)
                 return
             }
-            if !isABLooping && self.status == .playing && self.crossfadeDuration > 0 && self.duration > self.crossfadeDuration * 2 {
+            if self.status == .playing,
+               let showProfile = self.activeShowProfile {
+                if showProfile.smartSpeedEnabled, let analysis = self.activeSmartSpeedAnalysis {
+                    let baseRate = abs(showProfile.playbackRate - 1.0) >= 0.01 ? showProfile.playbackRate : Double(self.playbackRate)
+                    let desired = Float(min(3.0, max(0.5, analysis.effectiveRate(at: seconds, baseRate: baseRate))))
+                    if self.activeSmartSpeedRateOverride == nil || abs((self.activeSmartSpeedRateOverride ?? desired) - desired) >= 0.05 {
+                        self.activeSmartSpeedRateOverride = desired
+                        self.applyEffectivePlaybackRate()
+                    }
+                } else if self.activeSmartSpeedRateOverride != nil {
+                    self.activeSmartSpeedRateOverride = nil
+                    self.applyEffectivePlaybackRate()
+                }
+                if !isABLooping,
+                   !self.didTriggerShowOutroAdvance,
+                   showProfile.skipOutroSeconds > 0,
+                   self.duration > showProfile.skipOutroSeconds + 5.0,
+                   self.duration - seconds <= showProfile.skipOutroSeconds {
+                    self.didTriggerShowOutroAdvance = true
+                    if let finished = self.currentTrack {
+                        self.longAudioBookmarkStore?.markCompleted(for: finished)
+                    }
+                    self.advance(manual: false)
+                    return
+                }
+            }
+            let effectiveCrossfade = (self.equalizerSettings.smartDJCrossfadeEnabled && self.activeSmartDJPlan?.enabled == true)
+                ? max(1.0, min(8.0, self.activeSmartDJPlan?.overlapSeconds ?? self.crossfadeDuration))
+                : self.crossfadeDuration
+            if !isABLooping && self.status == .playing && effectiveCrossfade > 0 && self.duration > effectiveCrossfade * 2 {
                 let remaining = self.duration - seconds
-                if remaining >= 0 && remaining <= self.crossfadeDuration {
+                if remaining >= 0 && remaining <= effectiveCrossfade {
                     self.fadeTask?.cancel()
                     self.fadeTask = nil
                     self.isFadingOut = true
-                    let ratio = max(0.05, min(1.0, Float(remaining / self.crossfadeDuration)))
+                    let ratio = max(0.05, min(1.0, Float(remaining / effectiveCrossfade)))
                     self.crossfadeVolumeFactor = ratio
                     self.applyCombinedVolume()
                 } else if self.isFadingOut {

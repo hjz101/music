@@ -34,6 +34,10 @@ struct SourcesView: View {
     @State private var showMusicAlarmSheet = false
     @State private var showPlayerGestureSettingsSheet = false
     @State private var showLANWebRemoteSheet = false
+    @State private var showParametricEQSheet = false
+    @State private var showBatchLoudnessSheet = false
+    @State private var showSmartDJCrossfadeSheet = false
+    @State private var showCreativeVisualHubSheet = false
     @State private var isPlaybackDrawerExpanded = false
     @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
@@ -344,6 +348,26 @@ struct SourcesView: View {
             }
             .sheet(isPresented: $showLANWebRemoteSheet) {
                 LANWebRemoteSheet(server: env.lanWebRemoteServer)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showParametricEQSheet) {
+                ParametricEQEditorSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showBatchLoudnessSheet) {
+                BatchLoudnessScannerSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showSmartDJCrossfadeSheet) {
+                SmartDJCrossfadeSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showCreativeVisualHubSheet) {
+                CreativeVisualHubView()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -1219,6 +1243,50 @@ struct SourcesView: View {
                 subtitle: "按耳机 / 车载路由自动切换 AutoEQ、增益与静音裁切"
             ) {
                 showDeviceAudioProfileSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "slider.vertical.3",
+                tint: AppTheme.accentSecondary,
+                title: "可视化参数均衡器（PEQ）与交叉馈送",
+                subtitle: "拖拽频点/Q 值曲线 · 耳机交叉馈送 · 声道平衡与单声道"
+            ) {
+                showParametricEQSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "dial.medium.fill",
+                tint: AppTheme.accentMint,
+                title: "整库 / 整专辑批量 LUFS 响度扫描",
+                subtitle: "后台批量计算单曲与专辑 Album Gain，拉平切歌响度"
+            ) {
+                showBatchLoudnessSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "dial.high.fill",
+                tint: AppTheme.accentRose,
+                title: "BPM 检测与智能 DJ 节拍混音",
+                subtitle: "按拍点对齐淡入淡出过渡，预览双碟混音衔接"
+            ) {
+                showSmartDJCrossfadeSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "safari.fill",
+                tint: AppTheme.accentLavender,
+                title: "创意音乐视觉馆",
+                subtitle: "情绪罗盘 · 3D 黑胶箱 · 音乐星图 · 声波胶片时间轴"
+            ) {
+                showCreativeVisualHubSheet = true
             }
 
             Divider().overlay(AppTheme.surfaceSubtle)

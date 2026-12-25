@@ -12,6 +12,7 @@ struct LibraryView: View {
     @State private var showDeduplicateSheet = false
     @State private var showSmartRulePlaylistsSheet = false
     @State private var showOfflineBundleExportSheet = false
+    @State private var showCreativeVisualHubSheet = false
     @State private var showSettingsSheet = false
     @State private var newPlaylistName = ""
     @State private var importNotice: String?
@@ -405,6 +406,11 @@ struct LibraryView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+            .sheet(isPresented: $showCreativeVisualHubSheet) {
+                CreativeVisualHubView(initialTab: .moodCompass)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
             .sheet(isPresented: $showSettingsSheet) {
                 SourcesView(showsDismissButton: true)
                     .environment(env)
@@ -619,6 +625,28 @@ struct LibraryView: View {
         let ratedCount = env.curationStore.ratingsByTrackKey.count
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
+                Button {
+                    showCreativeVisualHubSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "safari.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentLavender)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("创意视觉馆")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("罗盘·黑胶·星图")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 16, tint: AppTheme.accentLavender)
+                }
+                .buttonStyle(TactileScaleButtonStyle())
+
                 Button {
                     startRoamRadio()
                 } label: {

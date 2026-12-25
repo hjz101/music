@@ -29,6 +29,10 @@ struct LyricsView: View {
     @State private var searchQuery = ""
     @State private var showShareCard = false
     @State private var showStyleSheet = false
+    @State private var showPhoneticSettingsSheet = false
+    @State private var showSpeechToLyricsSheet = false
+    @State private var phoneticAnnotations: [Int: String] = [:]
+    private let phoneticStore = LyricPhoneticStore.shared
     private struct EditingTarget: Identifiable {
         let id = UUID()
         let track: Track
@@ -351,6 +355,19 @@ struct LyricsView: View {
                         }
                         if let track {
                             Button {
+                                showSpeechToLyricsSheet = true
+                            } label: {
+                                Label("语音转歌词", systemImage: "waveform.badge.mic")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.accentSecondary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(AppTheme.surfacePill, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
                                 editingTarget = EditingTarget(track: track, document: document)
                             } label: {
                                 Label("制作歌词", systemImage: "timeline.selection")
@@ -392,6 +409,18 @@ struct LyricsView: View {
                 .preferredColorScheme(env.appearanceMode.colorScheme)
                 .tint(AppTheme.accentInk)
         }
+        .sheet(isPresented: $showPhoneticSettingsSheet) {
+            LyricPhoneticSettingsSheet(store: phoneticStore, document: document, track: track)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+                .tint(AppTheme.accentInk)
+        }
+        .sheet(isPresented: $showSpeechToLyricsSheet) {
+            SpeechToLyricsSheet(track: track)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+                .tint(AppTheme.accentInk)
+        }
     }
 
     private func lyricRow(
@@ -409,7 +438,10 @@ struct LyricsView: View {
             ? (line.segments.isEmpty ? LRCParser.buildKaraokeSegments(for: line, nextLineTime: nextLineTime) : line.segments)
             : []
         let showKaraoke = isSynced && isActive && !karaokeSegments.isEmpty && lyricDisplayMode != .translationOnly
-        let pronunciation = pronunciationMode != .off ? pronunciationCache[line.id] : nil
+        let phoneticLine = phoneticStore.mode != .off ? phoneticAnnotations[line.id] : nil
+        let pronunciation = phoneticLine ?? (pronunciationMode != .off ? pronunciationCache[line.id] : nil)
+        let phoneticScaleFactor = phoneticStore.mode != .off ? CGFloat(phoneticStore.fontScale) : 1.0
+        let phoneticOpacityFactor = phoneticStore.mode != .off ? phoneticStore.opacity : 0.88
         let hAlign: HorizontalAlignment = switch line.alignment {
         case .leading: .leading
         case .trailing: .trailing
@@ -438,8 +470,12 @@ struct LyricsView: View {
         return VStack(alignment: hAlign, spacing: 4) {
             if let pronunciation, !pronunciation.isEmpty, lyricDisplayMode != .translationOnly {
                 Text(pronunciation)
-                    .font(fontChoice.font(size: max(10, (isActive ? 12 : 10.5) * clampedScale), weight: .medium))
-                    .foregroundStyle(isActive ? lyricAccent.opacity(0.88) : AppTheme.textTertiary.opacity(0.6))
+                    .font(fontChoice.font(size: max(10, (isActive ? 12 : 10.5) * clampedScale * phoneticScaleFactor), weight: .medium))
+                    .foregroundStyle(
+                        isActive
+                            ? lyricAccent.opacity(phoneticOpacityFactor)
+                            : AppTheme.textTertiary.opacity(min(0.75, phoneticOpacityFactor * 0.72))
+                    )
                     .multilineTextAlignment(textAlign)
             }
 
@@ -493,36 +529,50 @@ struct LyricsView: View {
     }
 
     private func pronunciationTaskId(document: LyricDocument?) -> String {
-        guard let document, pronunciationMode != .off else {
+        guard let document, (pronunciationMode != .off || phoneticStore.mode != .off) else {
             return "off"
         }
-        return "\(pronunciationModeRaw)|\(document.lines.count)|\(document.lines.first?.text ?? "")|\(document.lines.last?.text ?? "")"
+        return "\(phoneticStore.mode.rawValue)|\(pronunciationModeRaw)|\(document.lines.count)|\(document.lines.first?.text ?? "")|\(document.lines.last?.text ?? "")"
     }
 
     private func rebuildPronunciationCacheOffMain(document: LyricDocument?) async {
-        let mode = pronunciationMode
-        guard mode != .off, let document else {
+        let phoneticMode = phoneticStore.mode
+        let legacyMode = pronunciationMode
+        guard let document, (phoneticMode != .off || legacyMode != .off) else {
             pronunciationCache = [:]
+            phoneticAnnotations = [:]
             return
         }
         let lines = document.lines
-        let computed: [Int: String] = await Task.detached(priority: .userInitiated) {
-            var next: [Int: String] = [:]
-            next.reserveCapacity(lines.count)
-            for line in lines {
-                if Task.isCancelled { return [:] }
-                if let romanized = LyricPronunciationEngine.pronunciation(for: line.text, mode: mode) {
-                    next[line.id] = romanized
+        let (nextPhonetic, nextLegacy): ([Int: String], [Int: String]) = await Task.detached(priority: .userInitiated) {
+            var phoneticById: [Int: String] = [:]
+            if phoneticMode != .off {
+                let byIndex = LyricPhoneticAnnotator.annotate(document: document, mode: phoneticMode)
+                phoneticById.reserveCapacity(byIndex.count)
+                for (idx, text) in byIndex where idx < lines.count {
+                    phoneticById[lines[idx].id] = text
                 }
             }
-            return next
+            var legacyById: [Int: String] = [:]
+            if legacyMode != .off {
+                legacyById.reserveCapacity(lines.count)
+                for line in lines {
+                    if Task.isCancelled { return ([:], [:]) }
+                    if let romanized = LyricPronunciationEngine.pronunciation(for: line.text, mode: legacyMode) {
+                        legacyById[line.id] = romanized
+                    }
+                }
+            }
+            return (phoneticById, legacyById)
         }.value
         guard !Task.isCancelled else { return }
-        pronunciationCache = computed
+        phoneticAnnotations = nextPhonetic
+        pronunciationCache = nextLegacy
     }
 
     private var hasActiveLyricCustomization: Bool {
-        pronunciationMode != .off
+        phoneticStore.mode != .off
+            || pronunciationMode != .off
             || isPiPActive
             || showSearchBar
             || abs(lyricOffsetSeconds) >= 0.05
@@ -554,11 +604,11 @@ struct LyricsView: View {
                         }
 
                         lyricToolChip(
-                            title: pronunciationMode == .off ? "注音" : pronunciationMode.displayName,
+                            title: phoneticStore.mode == .off ? "外语注音" : phoneticStore.mode.displayName,
                             systemImage: "textformat.abc",
-                            isActive: pronunciationMode != .off
+                            isActive: phoneticStore.mode != .off || pronunciationMode != .off
                         ) {
-                            pronunciationModeRaw = pronunciationMode.next.rawValue
+                            showPhoneticSettingsSheet = true
                         }
 
                         if isPiPSupported, let onTogglePiP {
@@ -659,6 +709,14 @@ struct LyricsView: View {
                         }
 
                         if let track {
+                            lyricToolChip(
+                                title: "语音转歌词",
+                                systemImage: "waveform.badge.mic",
+                                isActive: false
+                            ) {
+                                showSpeechToLyricsSheet = true
+                            }
+
                             lyricToolChip(
                                 title: "时间轴编辑",
                                 systemImage: "timeline.selection",
