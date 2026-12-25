@@ -1,5 +1,6 @@
 import MusicCore
 import SwiftUI
+import UIKit
 
 struct SettingsLibraryBackupCategoryView: View {
     @Environment(AppEnvironment.self) private var env
@@ -18,7 +19,14 @@ struct SettingsLibraryBackupCategoryView: View {
         var id: String { rawValue }
     }
 
+    private let twoColumns = [
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14)
+    ]
+
     @State private var activeSheet: ActiveSheet?
+    @State private var showSmartPlaylistPicker = false
+    @State private var isAdvancedDrawerExpanded = false
     @State private var cacheUsageBytes: Int64 = 0
     @State private var cacheCapMB: Int = 1024
     @State private var reclaimableBytesPreview: Int64?
@@ -43,20 +51,37 @@ struct SettingsLibraryBackupCategoryView: View {
         return sources.first
     }
 
+    private var reclaimablePillText: String {
+        guard let bytes = reclaimableBytesPreview else { return "扫描体检" }
+        return bytes > 0 ? "可收 \(SettingsFormatters.formatByteSize(bytes))" : "空间健康"
+    }
+
+    private var scrobblePillText: String {
+        let scrobbler = env.scrobbleService
+        let enabledCount = (scrobbler.listenBrainzEnabled ? 1 : 0) + (scrobbler.lastFmEnabled ? 1 : 0)
+        if enabledCount == 0 { return "未开启" }
+        if !scrobbler.pendingEntries.isEmpty {
+            return "待传 \(scrobbler.pendingEntries.count)"
+        }
+        if enabledCount == 2 { return "双平台" }
+        return scrobbler.listenBrainzEnabled ? "ListenBrainz" : "Last.fm"
+    }
+
     var body: some View {
         ZStack {
             SettingsBackdropView()
 
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    storageHealthAndCacheCard
-
-                    backupAndCloudSyncCard
-
-                    libraryToolsAndScrobbleCard
+                LazyVStack(alignment: .leading, spacing: 15) {
+                    storageHealthHeroCard
+                    cloudSyncAndBackupGrid
+                    autoOrganizerHeroCard
+                    libraryToolsFourGrid
+                    scrobbleCompactCard
+                    advancedCacheAndLegacyDrawer
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, 10)
+                .padding(.top, 12)
                 .padding(.bottom, 156)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -89,6 +114,15 @@ struct SettingsLibraryBackupCategoryView: View {
             )
             let report = await scanner.scan()
             reclaimableBytesPreview = report.reclaimableBytes
+        }
+        .confirmationDialog("选择智能歌单引擎", isPresented: $showSmartPlaylistPicker, titleVisibility: .visible) {
+            Button("规则智能歌单（Smart Rules）") {
+                activeSheet = .smartRulePlaylists
+            }
+            Button("AI 场景智能歌单") {
+                activeSheet = .smartPromptPlaylist
+            }
+            Button("取消", role: .cancel) {}
         }
         .sheet(item: $activeSheet) { sheet in
             Group {
@@ -156,254 +190,436 @@ struct SettingsLibraryBackupCategoryView: View {
         }
     }
 
-    // MARK: - Storage Health & Cache Caps
+    // MARK: - Top Storage Health Hero Card
 
-    private var storageHealthAndCacheCard: some View {
+    private var storageHealthHeroCard: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            activeSheet = .storageCleaner
+        } label: {
+            HStack(spacing: 14) {
+                LibraryPlanDEmblem(icon: "sparkles.rectangle.stack.fill", tint: AppTheme.accentRose, size: 46)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("存储空间体检与清理")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+
+                    LibraryPlanDPill(text: reclaimablePillText, tint: AppTheme.accentRose)
+                }
+
+                Spacer(minLength: 8)
+
+                ZStack {
+                    Circle()
+                        .stroke(AppTheme.accentRose.opacity(0.18), lineWidth: 5)
+                    Circle()
+                        .trim(from: 0, to: max(0.06, cacheUsageRatio))
+                        .stroke(AppTheme.roseGradient, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(Int((cacheUsageRatio * 100).rounded()))%")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(AppTheme.textPrimary)
+                }
+                .frame(width: 48, height: 48)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 102, alignment: .leading)
+            .libraryPlanDSurface(tint: AppTheme.accentRose)
+            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 2-Column Cloud Sync & Encrypted Backup
+
+    private var cloudSyncAndBackupGrid: some View {
+        let autoSyncOn = IncrementalCloudSyncStore.shared.autoSyncEnabled
+        return LazyVGrid(columns: twoColumns, spacing: 14) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                activeSheet = .incrementalCloudSync
+            } label: {
+                LibraryPlanDTileLabel(
+                    icon: "arrow.triangle.2.circlepath.icloud.fill",
+                    title: "CRDT 增量云同步",
+                    pill: autoSyncOn ? "自动开启" : "手动同步",
+                    tint: AppTheme.accentMint,
+                    minHeight: 122
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                activeSheet = .encryptedBackup
+            } label: {
+                LibraryPlanDTileLabel(
+                    icon: "lock.icloud.fill",
+                    title: "全量加密备份",
+                    pill: "AES-256",
+                    tint: AppTheme.accentSecondary,
+                    minHeight: 122
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - Full-Width Acoustic Auto-Organizer Hero Card
+
+    private var autoOrganizerHeroCard: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            activeSheet = .autoOrganizerPipeline
+        } label: {
+            HStack(spacing: 14) {
+                LibraryPlanDEmblem(icon: "wand.and.stars", tint: AppTheme.accentLavender, size: 46)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("本地曲库全自动声学整理")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+
+                    HStack(spacing: 5) {
+                        ForEach(["刮削", "LUFS", "假无损", "归档"], id: \.self) { tag in
+                            Text(tag)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(AppTheme.accentLavender)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3.5)
+                                .background(AppTheme.accentLavender.opacity(0.14), in: Capsule())
+                        }
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 98, alignment: .leading)
+            .libraryPlanDSurface(tint: AppTheme.accentLavender)
+            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 2×2 Library Tools Grid
+
+    private var libraryToolsFourGrid: some View {
+        LazyVGrid(columns: twoColumns, spacing: 14) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                activeSheet = .deduplicateLibrary
+            } label: {
+                LibraryPlanDTileLabel(
+                    icon: "doc.on.doc.fill",
+                    title: "曲库智能查重",
+                    pill: "保留无损",
+                    tint: AppTheme.accentRose,
+                    minHeight: 112
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                activeSheet = .playlistFolders
+            } label: {
+                LibraryPlanDTileLabel(
+                    icon: "folder.badge.gearshape",
+                    title: "歌单文件夹",
+                    pill: "层级分组",
+                    tint: AppTheme.accentSecondary,
+                    minHeight: 112
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showSmartPlaylistPicker = true
+            } label: {
+                LibraryPlanDTileLabel(
+                    icon: "line.3.horizontal.decrease.circle.fill",
+                    title: "智能歌单",
+                    pill: "规则·AI",
+                    tint: AppTheme.accentPrimary,
+                    minHeight: 112
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                activeSheet = .offlineBundleExport
+            } label: {
+                LibraryPlanDTileLabel(
+                    icon: "car.fill",
+                    title: "车载 ZIP 导出",
+                    pill: "无损·M3U8",
+                    tint: AppTheme.accentMint,
+                    minHeight: 112
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - Compact Scrobble Card
+
+    private var scrobbleCompactCard: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            activeSheet = .scrobble
+        } label: {
+            HStack(spacing: 14) {
+                LibraryPlanDEmblem(icon: "waveform.path.ecg.rectangle", tint: AppTheme.accentMint, size: 42)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("听歌打卡（Scrobble）")
+                        .font(.system(size: 15.5, weight: .bold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+
+                    LibraryPlanDPill(text: scrobblePillText, tint: AppTheme.accentMint)
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .libraryPlanDSurface(tint: AppTheme.accentMint)
+            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Collapsible Drawer: Cache Caps, Offline Prune, Legacy JSON & WebDAV Sync
+
+    private var advancedCacheAndLegacyDrawer: some View {
         let capLabel = cacheCapMB >= 1024 ? "\(cacheCapMB / 1024) GB" : "\(cacheCapMB) MB"
         let offlineCapMB = env.playlistOfflineSyncStore.maxDownloadStorageMB
         let offlineCapLabel = offlineCapMB == 0 ? "不限空间" : "\(offlineCapMB / 1024) GB"
-        let cleanerSubtitle: String = {
-            if let reclaimableBytesPreview {
-                return reclaimableBytesPreview > 0
-                    ? "可安全回收 \(SettingsFormatters.formatByteSize(reclaimableBytesPreview))（流缓存 · 孤儿 .caf · 封面 · 临时导出）"
-                    : "空间状态健康 · 随时扫描流缓存、孤儿 .caf 与临时导出"
-            }
-            return "扫描流缓存、离线下载、孤儿 .caf、封面缓存与临时导出"
-        }()
 
-        return VStack(spacing: 14) {
-            SettingsFeatureRow(
-                icon: "sparkles.rectangle.stack.fill",
-                tint: AppTheme.accentSecondary,
-                title: "存储空间体检与一键清理",
-                subtitle: cleanerSubtitle
-            ) {
-                activeSheet = .storageCleaner
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .stroke(AppTheme.surfaceSubtle, lineWidth: 3.5)
-                    Circle()
-                        .trim(from: 0, to: max(0.05, cacheUsageRatio))
-                        .stroke(AppTheme.skyGradient, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Text("\(Int((cacheUsageRatio * 100).rounded()))%")
-                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(AppTheme.textSecondary)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    isAdvancedDrawerExpanded.toggle()
                 }
-                .frame(width: 36, height: 36)
+            } label: {
+                HStack(spacing: 12) {
+                    LibraryPlanDEmblem(icon: "externaldrive.badge.timemachine", tint: AppTheme.accentPrimary, size: 36)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("流媒体播放缓存：\(SettingsFormatters.formatByteSize(cacheUsageBytes))")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("边听边存\(env.cacheWhilePlayingEnabled ? "开" : "关") · 当前上限 \(capLabel)")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("高级缓存上限与传统 JSON / WebDAV 备份")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
 
-                Spacer(minLength: 6)
-
-                Menu {
-                    Button {
-                        env.cacheWhilePlayingEnabled.toggle()
-                    } label: {
-                        Label(
-                            env.cacheWhilePlayingEnabled ? "关闭边听边存" : "开启边听边存",
-                            systemImage: env.cacheWhilePlayingEnabled ? "internaldrive.fill" : "internaldrive"
+                        LibraryPlanDPill(
+                            text: isAdvancedDrawerExpanded ? "收起选项" : "上限 \(capLabel)",
+                            tint: AppTheme.accentPrimary
                         )
                     }
-                    Divider()
-                    Section("流媒体缓存上限") {
-                        ForEach([500, 1024, 2048], id: \.self) { mb in
+
+                    Spacer(minLength: 6)
+
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(AppTheme.textTertiary)
+                        .rotationEffect(.degrees(isAdvancedDrawerExpanded ? 180 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isAdvancedDrawerExpanded {
+                VStack(alignment: .leading, spacing: 14) {
+                    Divider().overlay(AppTheme.surfaceSubtle).padding(.top, 14)
+
+                    // Stream cache controls
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("流媒体缓存：\(SettingsFormatters.formatByteSize(cacheUsageBytes))")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("边听边存\(env.cacheWhilePlayingEnabled ? "开" : "关") · 上限 \(capLabel)")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+
+                        Spacer(minLength: 6)
+
+                        Menu {
                             Button {
-                                updateCacheCap(mb)
+                                env.cacheWhilePlayingEnabled.toggle()
                             } label: {
-                                let label = mb >= 1024 ? "上限 \(mb / 1024) GB" : "上限 \(mb) MB"
-                                if cacheCapMB == mb {
-                                    Label(label, systemImage: "checkmark")
-                                } else {
-                                    Text(label)
+                                Label(
+                                    env.cacheWhilePlayingEnabled ? "关闭边听边存" : "开启边听边存",
+                                    systemImage: env.cacheWhilePlayingEnabled ? "internaldrive.fill" : "internaldrive"
+                                )
+                            }
+                            Divider()
+                            Section("流媒体缓存上限") {
+                                ForEach([500, 1024, 2048], id: \.self) { mb in
+                                    Button {
+                                        updateCacheCap(mb)
+                                    } label: {
+                                        let label = mb >= 1024 ? "上限 \(mb / 1024) GB" : "上限 \(mb) MB"
+                                        if cacheCapMB == mb {
+                                            Label(label, systemImage: "checkmark")
+                                        } else {
+                                            Text(label)
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                    Divider()
-                    Button("清空播放缓存", role: .destructive) {
-                        try? env.streamCacheManager.clearAll()
-                        refreshCacheMetrics()
-                        feedbackMessage = "已清空播放缓存"
-                    }
-                } label: {
-                    Text(capLabel)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accentPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(AppTheme.surfacePill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                }
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("离线下载上限（已下载 \(env.downloadManager.downloadedRecords.count) 首）")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("当前占用 \(SettingsFormatters.formatByteSize(env.downloadManager.totalDownloadedBytes())) · 超限时自动清理最久未听")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 6)
-
-                Menu {
-                    ForEach([0, 1024, 2048, 5120, 10240], id: \.self) { mb in
-                        Button {
-                            setOfflineDownloadCap(mb)
+                            Divider()
+                            Button("清空播放缓存", role: .destructive) {
+                                try? env.streamCacheManager.clearAll()
+                                refreshCacheMetrics()
+                                feedbackMessage = "已清空播放缓存"
+                            }
                         } label: {
-                            let label = mb == 0 ? "离线下载：不限空间" : "离线下载上限：\(mb / 1024) GB"
-                            if offlineCapMB == mb {
-                                Label(label, systemImage: "checkmark")
-                            } else {
-                                Text(label)
-                            }
+                            Text(capLabel)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.surfacePill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
                         }
                     }
-                    Divider()
-                    Button {
-                        runManualOfflinePrune()
-                    } label: {
-                        Label("立即按上限清理最久下载", systemImage: "trash.slash")
+
+                    Divider().overlay(AppTheme.surfaceSubtle)
+
+                    // Offline download storage cap & manual prune
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("离线下载（已下 \(env.downloadManager.downloadedRecords.count) 首）")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("已用 \(SettingsFormatters.formatByteSize(env.downloadManager.totalDownloadedBytes())) · 超限自动清理")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 6)
+
+                        Menu {
+                            ForEach([0, 1024, 2048, 5120, 10240], id: \.self) { mb in
+                                Button {
+                                    setOfflineDownloadCap(mb)
+                                } label: {
+                                    let label = mb == 0 ? "离线下载：不限空间" : "离线下载上限：\(mb / 1024) GB"
+                                    if offlineCapMB == mb {
+                                        Label(label, systemImage: "checkmark")
+                                    } else {
+                                        Text(label)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button {
+                                runManualOfflinePrune()
+                            } label: {
+                                Label("立即按上限清理最久下载", systemImage: "trash.slash")
+                            }
+                        } label: {
+                            Text(offlineCapLabel)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentMint)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.surfacePill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+                        }
                     }
-                } label: {
-                    Text(offlineCapLabel)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accentMint)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(AppTheme.surfacePill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                }
-            }
-        }
-        .padding(14)
-        .glassCard(cornerRadius: 22)
-    }
 
-    // MARK: - Encrypted & Traditional Backup / WebDAV Sync
+                    Divider().overlay(AppTheme.surfaceSubtle)
 
-    private var backupAndCloudSyncCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SettingsFeatureRow(
-                icon: "arrow.triangle.2.circlepath.icloud.fill",
-                tint: AppTheme.accentMint,
-                title: "CRDT 跨设备增量云同步与秒级续播",
-                subtitle: IncrementalCloudSyncStore.shared.autoSyncEnabled
-                    ? "自动增量同步已开启 · 支持 WebDAV / 自建 Worker"
-                    : "歌单/红心/进度无冲突合并 · 换机从上一秒接着听"
-            ) {
-                activeSheet = .incrementalCloudSync
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "wand.and.stars",
-                tint: AppTheme.accentLavender,
-                title: "本地曲库全自动声学整理流水线",
-                subtitle: "一键刮削 · 补词 · 专辑 LUFS · 假无损鉴定 · 查重与归档"
-            ) {
-                activeSheet = .autoOrganizerPipeline
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "lock.icloud",
-                tint: AppTheme.accentPrimary,
-                title: "全量加密备份与云同步",
-                subtitle: "AES-256-GCM 端到端加密，支持文件、iCloud 与 WebDAV 同步"
-            ) {
-                activeSheet = .encryptedBackup
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("传统本地 JSON 备份与恢复")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("仅包含收藏、歌单、订阅链接及远端配置，绝不导出密码或 API Key")
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-
-                HStack(spacing: 10) {
-                    Button {
-                        prepareBackupExport()
-                    } label: {
-                        Label("生成备份", systemImage: "square.and.arrow.up")
-                            .font(.caption.weight(.semibold))
+                    // Legacy JSON backup & import
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("传统本地 JSON 备份（零密钥）")
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AppTheme.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
-                            )
-                    }
-                    .buttonStyle(.plain)
 
-                    Button {
-                        DocumentPickerPresenter.shared.present(mode: .backupJSON) { urls in
-                            if let url = urls.first {
-                                handleBackupImport(url: url)
+                        HStack(spacing: 10) {
+                            Button {
+                                prepareBackupExport()
+                            } label: {
+                                Label("生成备份", systemImage: "square.and.arrow.up")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
+                                    )
                             }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                DocumentPickerPresenter.shared.present(mode: .backupJSON) { urls in
+                                    if let url = urls.first {
+                                        handleBackupImport(url: url)
+                                    }
+                                }
+                            } label: {
+                                Label("导入 JSON", systemImage: "square.and.arrow.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.accentPrimary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
-                    } label: {
-                        Label("导入 JSON", systemImage: "square.and.arrow.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.accentPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(AppTheme.surfacePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(AppTheme.borderHairline, lineWidth: 0.7)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
 
-                if let exportedBackupURL {
-                    ShareLink(item: exportedBackupURL) {
-                        Label("分享 / 保存备份文件（\(exportedBackupURL.lastPathComponent)）", systemImage: "doc.badge.arrow.up")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.accentInkForeground)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(AppTheme.accentInk, in: Capsule())
+                        if let exportedBackupURL {
+                            ShareLink(item: exportedBackupURL) {
+                                Label("分享 / 保存备份文件（\(exportedBackupURL.lastPathComponent)）", systemImage: "doc.badge.arrow.up")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.accentInkForeground)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(AppTheme.accentInk, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
+
+                    Divider().overlay(AppTheme.surfaceSubtle)
+
+                    // Legacy WebDAV Sync
+                    webDAVCloudSyncRow
                 }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            webDAVCloudSyncRow
         }
-        .padding(14)
-        .glassCard(cornerRadius: 22)
+        .padding(16)
+        .libraryPlanDSurface(tint: AppTheme.accentPrimary)
     }
 
     @ViewBuilder
@@ -423,10 +639,6 @@ struct SettingsLibraryBackupCategoryView: View {
                             .font(.caption2)
                             .foregroundStyle(AppTheme.textSecondary)
                             .lineLimit(1)
-                    } else {
-                        Text("将零密钥 JSON 备份直存到你的 NAS / WebDAV 网盘")
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.textSecondary)
                     }
                 }
                 Spacer()
@@ -509,86 +721,6 @@ struct SettingsLibraryBackupCategoryView: View {
                     .foregroundStyle(AppTheme.textTertiary)
             }
         }
-    }
-
-    // MARK: - Library Management, Playlists & Scrobble
-
-    private var libraryToolsAndScrobbleCard: some View {
-        let scrobbler = env.scrobbleService
-        let activeLabels = [
-            scrobbler.listenBrainzEnabled ? "ListenBrainz" : nil,
-            scrobbler.lastFmEnabled ? "Last.fm" : nil
-        ].compactMap { $0 }
-
-        return VStack(spacing: 14) {
-            SettingsFeatureRow(
-                icon: "doc.on.doc.fill",
-                tint: AppTheme.accentRose,
-                title: "曲库查重与冗余整理",
-                subtitle: "识别重复收藏、低码率副本与跨源同曲目，一键保留高音质版本"
-            ) {
-                activeSheet = .deduplicateLibrary
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "line.3.horizontal.decrease.circle.fill",
-                tint: AppTheme.accentLavender,
-                title: "规则智能歌单（Smart Rules）",
-                subtitle: "按艺人、评分、标签、音质与最近播放自动动态聚合歌单"
-            ) {
-                activeSheet = .smartRulePlaylists
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "wand.and.stars",
-                tint: AppTheme.accentPrimary,
-                title: "AI 场景智能歌单",
-                subtitle: "自然语言描述心情/场景一键生成歌单（开箱可用 + 可选大模型）"
-            ) {
-                activeSheet = .smartPromptPlaylist
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "folder.badge.gearshape",
-                tint: AppTheme.accentSecondary,
-                title: "歌单文件夹与分组管理",
-                subtitle: "创建文件夹整理歌单层级，支持批量归类与折叠"
-            ) {
-                activeSheet = .playlistFolders
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "car.fill",
-                tint: AppTheme.accentMint,
-                title: "离线曲库 / 车载 U 盘 ZIP 导出",
-                subtitle: "打包无损音频、内嵌封面、LRC 歌词与 M3U8 车载歌单"
-            ) {
-                activeSheet = .offlineBundleExport
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "waveform.path.ecg.rectangle",
-                tint: AppTheme.accentMint,
-                title: "听歌打卡（Scrobble）",
-                subtitle: activeLabels.isEmpty
-                    ? "同步听歌记录到 ListenBrainz / Last.fm"
-                    : "已启用：\(activeLabels.joined(separator: " + "))\(scrobbler.pendingEntries.isEmpty ? "" : " · 待传 \(scrobbler.pendingEntries.count)")"
-            ) {
-                activeSheet = .scrobble
-            }
-        }
-        .padding(14)
-        .glassCard(cornerRadius: 22)
     }
 
     // MARK: - Actions
@@ -765,5 +897,99 @@ struct SettingsLibraryBackupCategoryView: View {
     private func webDAVPreviewMessage(_ preview: WebDAVBackupPreview) -> String {
         let timeStr = preview.exportedAt.formatted(date: .abbreviated, time: .shortened)
         return "来源：\(preview.sourceName)\n备份时间：\(timeStr)\n内容：收藏 \(preview.favoritesCount) 首、歌单 \(preview.playlistsCount) 个、订阅 \(preview.subscriptionsCount) 条、远端源 \(preview.remoteSourcesCount) 个。\n合并恢复不会覆盖已有收藏，密码需另行补充。"
+    }
+}
+
+// MARK: - Plan D Self-Contained Card Primitives
+
+fileprivate struct LibraryPlanDEmblem: View {
+    let icon: String
+    let tint: Color
+    var size: CGFloat = 40
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.32, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [tint, tint.opacity(0.72)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .shadow(color: tint.opacity(0.24), radius: 6, y: 3)
+            Image(systemName: icon)
+                .font(.system(size: size * 0.44, weight: .bold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+fileprivate struct LibraryPlanDPill: View {
+    let text: String
+    let tint: Color
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(tint.opacity(0.14), in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.22), lineWidth: 0.6))
+    }
+}
+
+fileprivate struct LibraryPlanDTileLabel: View {
+    let icon: String
+    let title: String
+    let pill: String
+    let tint: Color
+    var minHeight: CGFloat = 112
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                LibraryPlanDEmblem(icon: icon, tint: tint, size: 40)
+                Spacer(minLength: 4)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+
+            Spacer(minLength: 4)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+
+                LibraryPlanDPill(text: pill, tint: tint)
+            }
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
+        .libraryPlanDSurface(tint: tint)
+        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+    }
+}
+
+fileprivate extension View {
+    func libraryPlanDSurface(tint: Color, cornerRadius: CGFloat = 26) -> some View {
+        self
+            .background(
+                LinearGradient(
+                    colors: [tint.opacity(0.14), tint.opacity(0.04)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .glassCard(cornerRadius: cornerRadius, tint: tint)
     }
 }
