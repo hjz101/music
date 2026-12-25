@@ -48,6 +48,8 @@ struct NowPlayingView: View {
     @State private var showAudiobookChaptersSheet = false
     @State private var showSpeechToLyricsSheet = false
     @State private var showCreativeVisualHubSheet = false
+    @State private var showAutoQueueRadioSheet = false
+    @State private var showLANHandoffSheet = false
     @State private var selectedEntityQuery: MusicEntityQuery?
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
@@ -361,6 +363,16 @@ struct NowPlayingView: View {
         }
         .sheet(isPresented: $showCreativeVisualHubSheet) {
             CreativeVisualHubView()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showAutoQueueRadioSheet) {
+            AutoQueueRadioSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showLANHandoffSheet) {
+            LANDeviceHandoffSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }
@@ -1584,6 +1596,30 @@ struct NowPlayingView: View {
                             showMoreTools = false
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                 showCreativeVisualHubSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "infinity",
+                            title: "相似续播",
+                            subtitle: AutoQueueRadioStore.shared.isEnabled ? "已开启电台" : "声学无限续排",
+                            isActive: AutoQueueRadioStore.shared.isEnabled
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showAutoQueueRadioSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "laptopcomputer.and.iphone",
+                            title: "Mac 接力",
+                            subtitle: LANHandoffService.shared.discoveredDevices.isEmpty ? "局域网互控" : "\(LANHandoffService.shared.discoveredDevices.count) 台可用",
+                            isActive: !LANHandoffService.shared.discoveredDevices.isEmpty
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showLANHandoffSheet = true
                             }
                         }
                     }

@@ -255,6 +255,7 @@ public final class AudioPlayerService {
     public var longAudioBookmarkStore: LongAudioBookmarkStore?
     public var crossSourceLyricLookup: (@MainActor (Track, Int) async -> LyricDocument?)?
     public var crossSourceTrackLookup: (@MainActor (Track) async -> Track?)?
+    public var onAutoQueueNeeded: (@MainActor (Track) -> [Track])?
 
     public func refreshCurrentTrackPlaybackRate() {
         applyEffectivePlaybackRate()
@@ -1921,6 +1922,14 @@ public final class AudioPlayerService {
             }
             if let finished = self.currentTrack {
                 self.longAudioBookmarkStore?.markCompleted(for: finished)
+                if self.playMode == .sequential,
+                   let idx = self.currentIndex,
+                   idx >= self.queue.count - 1,
+                   AutoQueueRadioStore.shared.isEnabled,
+                   let extraTracks = self.onAutoQueueNeeded?(finished),
+                   !extraTracks.isEmpty {
+                    self.enqueueNext(extraTracks)
+                }
             }
             self.advance(manual: false)
         }

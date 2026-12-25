@@ -581,6 +581,18 @@ final class AppEnvironment {
         self.playerService.longAudioBookmarkStore = longAudioStore
         self.playerService.crossSourceLyricLookup = { [weak self] track, currentBestScore in
             guard let self else { return nil }
+            if !AppExperienceModesStore.shared.pureOfflineModeEnabled,
+               currentBestScore < 100,
+               let amllPayload = await AMLLLyricProvider.shared.fetchLyric(for: track) {
+                let amllDoc = LRCParser.parse(lyric: amllPayload.rawLyric, translation: amllPayload.translation)
+                if !amllDoc.lines.isEmpty {
+                    self.lyricCacheStore.save(payload: amllPayload, for: track)
+                    return amllDoc
+                }
+            }
+            if AppExperienceModesStore.shared.pureOfflineModeEnabled {
+                return nil
+            }
             var providers = self.pluginManager.enabledCatalogProviders()
             providers.append(LRCLIBProvider())
             guard let hit = await LyricMatcher.findBestCrossSourceLyric(
@@ -593,6 +605,30 @@ final class AppEnvironment {
             }
             self.lyricCacheStore.save(payload: hit.payload, for: track)
             return hit.document
+        }
+        self.playerService.onAutoQueueNeeded = { [weak self] seedTrack in
+            guard let self else { return [] }
+            let radioStore = AutoQueueRadioStore.shared
+            guard radioStore.isEnabled else { return [] }
+            let offlineOnly = AppExperienceModesStore.shared.pureOfflineModeEnabled
+            let downloaded = self.downloadManager.downloadedRecords.compactMap { $0.decodedTrack() }
+            let candidates: [Track] = offlineOnly
+                ? (self.localLibraryManager.allTracks + downloaded)
+                : (self.allCuratableTracks + self.localLibraryManager.allTracks + downloaded)
+            let queueKeys = Set(self.playerService.queue.map { "\($0.sourceId)::\($0.id)" })
+            let recentKeys = Set(self.libraryStore.playHistory.prefix(20).map { "\($0.sourceId)::\($0.id)" })
+            let scored = AutoQueueRadioEngine.recommendNext(
+                seed: seedTrack,
+                candidates: candidates,
+                existingQueueKeys: queueKeys,
+                recentHistoryKeys: recentKeys,
+                mode: radioStore.mode,
+                limit: radioStore.batchSize
+            )
+            if let first = scored.first {
+                radioStore.recordEnqueueSummary(count: scored.count, topReason: first.reason)
+            }
+            return scored.map(\.track)
         }
         let crossSourceLookup: @Sendable (Track) async -> Track? = { [weak self] track in
             guard let self else { return nil }
@@ -630,9 +666,16 @@ final class AppEnvironment {
         self.localLibraryManager.onTracksChanged = { [weak self] in
             self?.scheduleSpotlightReindex()
         }
-        netMonitor.onNetworkChanged = { [weak self] _, _ in
+        RemoteTranscodePolicyStore.shared.updateNetworkState(isCellular: netMonitor.isCellular)
+        netMonitor.onNetworkChanged = { [weak self] isConnected, isCellular in
+            RemoteTranscodePolicyStore.shared.updateNetworkState(isCellular: isCellular)
             self?.playerService.invalidatePreload()
             self?.applyDownloadNetworkPolicy()
+            if isConnected, let self, RemoteOfflineSyncQueue.shared.pendingCount > 0 {
+                Task { @MainActor in
+                    _ = await RemoteOfflineSyncQueue.shared.flush(using: self.remoteLibraryManager)
+                }
+            }
         }
         AppCommandCenter.shared.environment = self
         WidgetPlaybackBridge.handler = { [weak self] action in
@@ -769,6 +812,26 @@ final class AppEnvironment {
                 }
             }
         }
+        if track.sourceKind == .opensubsonic || track.sourceKind == .jellyfin || track.sourceKind == .plex {
+            let serverKind: RemoteSourceKind = switch track.sourceKind {
+            case .opensubsonic: .opensubsonic
+            case .jellyfin: .jellyfin
+            case .plex: .plex
+            default: .opensubsonic
+            }
+            if !networkMonitor.isConnected {
+                RemoteOfflineSyncQueue.shared.enqueue(
+                    RemoteOfflineSyncEvent(
+                        sourceId: track.sourceId,
+                        serverKind: serverKind,
+                        trackId: track.id,
+                        trackTitle: track.title,
+                        action: isNowFav ? .favorite : .unfavorite
+                    )
+                )
+                return
+            }
+        }
         guard track.sourceKind == .opensubsonic,
               let provider = remoteLibraryManager.openSubsonicProvider(forSourceId: track.sourceId) else {
             return
@@ -785,7 +848,15 @@ final class AppEnvironment {
                     try await provider.unstar(songId: track.id)
                 }
             } catch {
-                // Non-blocking: local favorite remains intact even if server is offline.
+                RemoteOfflineSyncQueue.shared.enqueue(
+                    RemoteOfflineSyncEvent(
+                        sourceId: track.sourceId,
+                        serverKind: .opensubsonic,
+                        trackId: track.id,
+                        trackTitle: track.title,
+                        action: isNowFav ? .favorite : .unfavorite
+                    )
+                )
             }
         }
     }
@@ -853,6 +924,11 @@ final class AppEnvironment {
             handleNFCVinylPayload(payload)
             return
         }
+        if let autoRoute = ExternalURLSchemeRouter.parse(url) {
+            await bootstrapIfNeeded()
+            await handleExternalAutomationRoute(autoRoute)
+            return
+        }
         guard let action = WidgetDeepLink.parse(url) else { return }
         if action == .shareImport {
             let directURL = WidgetDeepLink.extractSharedURL(from: url)
@@ -860,6 +936,64 @@ final class AppEnvironment {
             return
         }
         await handleWidgetAction(action)
+    }
+
+    private func handleExternalAutomationRoute(_ route: ExternalAutomationRoute) async {
+        switch route {
+        case .search(let query, _):
+            pendingSearchQuery = query
+            showSearchSheet = true
+        case .playURL(let streamURL, let title, let artist):
+            let directTrack = Track(
+                id: "url-\(abs(streamURL.absoluteString.hashValue))",
+                sourceId: PodcastAndRadioService.sourceId,
+                sourceKind: .podcast,
+                title: title?.isEmpty == false ? title! : (streamURL.lastPathComponent.isEmpty ? "外部直链音频" : streamURL.lastPathComponent),
+                artist: artist?.isEmpty == false ? artist! : (streamURL.host ?? "直链"),
+                rawPayload: ["streamURL": .string(streamURL.absoluteString)]
+            )
+            playerService.play(tracks: [directTrack], startIndex: 0)
+            shareImportBanner = "已通过 URL Scheme 播放：「\(directTrack.title)」"
+        case .playTrack(let sourceId, let trackId):
+            let candidates = playerService.queue
+                + libraryStore.favorites
+                + localLibraryManager.allTracks
+                + allCuratableTracks
+            if let matched = candidates.first(where: { $0.id == trackId && (sourceId.isEmpty || $0.sourceId == sourceId) }) {
+                playerService.play(tracks: [matched], startIndex: 0)
+                shareImportBanner = "已定位并播放：「\(matched.title)」"
+            } else {
+                shareImportBanner = "未在曲库中找到指定曲目（\(trackId)）"
+            }
+        case .importPlugin(let pluginURL):
+            do {
+                let records = try await pluginManager.importFromURL(pluginURL)
+                let names = records.map(\.name).joined(separator: "、")
+                shareImportBanner = names.isEmpty ? "已导入音源插件" : "已导入音源插件：「\(names)」"
+            } catch {
+                shareImportBanner = "导入音源失败：\(LogRedactor.redact(error.localizedDescription))"
+            }
+        case .importPlaylist(let playlistURL):
+            await enqueueAndDrainSharedImportInbox(directURL: playlistURL)
+        case .openCommand(let commandId):
+            switch commandId.lowercased() {
+            case "driving-mode", "driving":
+                openDrivingMode()
+            case "bedside", "bedside-clock":
+                openBedsideClock()
+            case "offline", "toggle-offline":
+                AppExperienceModesStore.shared.pureOfflineModeEnabled.toggle()
+                shareImportBanner = AppExperienceModesStore.shared.pureOfflineModeEnabled ? "已开启纯享离线模式" : "已关闭纯享离线模式"
+            case "radio", "auto-queue-radio":
+                AutoQueueRadioStore.shared.isEnabled.toggle()
+                shareImportBanner = AutoQueueRadioStore.shared.isEnabled ? "已开启相似曲风无限续播" : "已关闭无限续播"
+            case "song-recognition", "shazam":
+                showSongRecognitionSheet = true
+            default:
+                selectedTab = 3
+                shareImportBanner = "已执行指令：\(commandId)"
+            }
+        }
     }
 
     private func handleNFCVinylPayload(_ payload: NFCVinylPayload) {

@@ -38,6 +38,19 @@ struct SourcesView: View {
     @State private var showBatchLoudnessSheet = false
     @State private var showSmartDJCrossfadeSheet = false
     @State private var showCreativeVisualHubSheet = false
+    @State private var showQuickCommandPalette = false
+    @State private var showPlaylistFoldersSheet = false
+    @State private var showRemoteTranscodeSheet = false
+    @State private var showNetworkProxySheet = false
+    @State private var showAutoQueueRadioSheet = false
+    @State private var showURLAutomationSheet = false
+    @State private var showLANHandoffSheet = false
+    @State private var showSpeechToLyricsSheet = false
+    @State private var showLyricPhoneticsSheet = false
+    @State private var showPitchAndABSheet = false
+    @State private var showSmartRulePlaylistsSheet = false
+    @State private var showDeduplicateSheet = false
+    @State private var showOfflineBundleExportSheet = false
     @State private var isPlaybackDrawerExpanded = false
     @AppStorage("com.hjz101.music.playerVisualStyle") private var playerVisualStyleRaw: String = PlayerVisualStyle.frostedCover.rawValue
     @AppStorage("com.hjz101.music.visualizerStyle") private var visualizerStyleRaw: String = AudioVisualizerStyle.spectrum.rawValue
@@ -149,6 +162,8 @@ struct SourcesView: View {
 
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 16) {
+                        quickCommandAndOfflineBar
+
                         bentoDashboardGrid
 
                         accountAndAppearanceCard
@@ -200,7 +215,17 @@ struct SourcesView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    importSourceToolbarMenu
+                    HStack(spacing: 12) {
+                        Button {
+                            showQuickCommandPalette = true
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.body.weight(.semibold))
+                        }
+                        .accessibilityLabel("快捷指令与设置搜索")
+
+                        importSourceToolbarMenu
+                    }
                 }
             }
             .alert("输入插件或订阅 URL", isPresented: $showURLImport) {
@@ -368,6 +393,75 @@ struct SourcesView: View {
             }
             .sheet(isPresented: $showCreativeVisualHubSheet) {
                 CreativeVisualHubView()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showQuickCommandPalette) {
+                QuickCommandPaletteSheet(store: .shared) { commandID in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        handleQuickCommand(commandID)
+                    }
+                }
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showPlaylistFoldersSheet) {
+                PlaylistFoldersSheet(folderStore: .shared)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showRemoteTranscodeSheet) {
+                RemoteTranscodeAndSyncSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showNetworkProxySheet) {
+                NetworkProxyRoutingSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showAutoQueueRadioSheet) {
+                AutoQueueRadioSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showURLAutomationSheet) {
+                URLSchemeAutomationSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showLANHandoffSheet) {
+                LANDeviceHandoffSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showSpeechToLyricsSheet) {
+                SpeechToLyricsSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showLyricPhoneticsSheet) {
+                LyricPhoneticSettingsSheet(store: .shared)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showPitchAndABSheet) {
+                PitchAndABControlSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showSmartRulePlaylistsSheet) {
+                SmartRulePlaylistsSheet(store: env.smartRuleStore)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showDeduplicateSheet) {
+                LibraryDeduplicateSheet()
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .sheet(isPresented: $showOfflineBundleExportSheet) {
+                OfflineBundleExportSheet()
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
@@ -1234,6 +1328,128 @@ struct SourcesView: View {
         .buttonStyle(.plain)
     }
 
+    private var quickCommandAndOfflineBar: some View {
+        let modes = AppExperienceModesStore.shared
+        return VStack(spacing: 10) {
+            Button {
+                showQuickCommandPalette = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.accentPrimary)
+                    Text("搜索设置项或快捷指令（PEQ / SMB / 代理 / 接力 / 离线…）")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("⌘K")
+                        .font(.caption2.monospaced().weight(.bold))
+                        .foregroundStyle(AppTheme.textTertiary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(AppTheme.surfaceRow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .glassCard(cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 10) {
+                Toggle(
+                    isOn: Binding(
+                        get: { modes.pureOfflineModeEnabled },
+                        set: { modes.pureOfflineModeEnabled = $0 }
+                    )
+                ) {
+                    Label("纯享离线模式", systemImage: "airplane.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                }
+                .tint(AppTheme.accentMint)
+
+                Divider().frame(height: 18)
+
+                Toggle(
+                    isOn: Binding(
+                        get: { modes.animatedArtworkEnabled },
+                        set: { modes.animatedArtworkEnabled = $0 }
+                    )
+                ) {
+                    Label("动态封面", systemImage: "sparkles.tv")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                }
+                .tint(AppTheme.accentLavender)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .glassCard(cornerRadius: 16)
+        }
+    }
+
+    private func handleQuickCommand(_ commandID: QuickCommandID) {
+        switch commandID {
+        case .toggleOfflineMode:
+            AppExperienceModesStore.shared.pureOfflineModeEnabled.toggle()
+        case .equalizer:
+            showEqualizer = true
+        case .parametricEQ:
+            showParametricEQSheet = true
+        case .batchLUFS:
+            showBatchLoudnessSheet = true
+        case .smartDJ:
+            showSmartDJCrossfadeSheet = true
+        case .deviceAudioProfiles:
+            showDeviceAudioProfileSheet = true
+        case .pitchAndAB:
+            showPitchAndABSheet = true
+        case .sleepEnhancement:
+            showSleepTimerSheet = true
+        case .musicAlarm:
+            showMusicAlarmSheet = true
+        case .ambientMixer:
+            showAmbientMixerSheet = true
+        case .bedsideClock:
+            showBedsideClockCover = true
+        case .creativeVisuals:
+            showCreativeVisualHubSheet = true
+        case .playlistFolders:
+            showPlaylistFoldersSheet = true
+        case .smartRulePlaylists:
+            showSmartRulePlaylistsSheet = true
+        case .deduplicateLibrary:
+            showDeduplicateSheet = true
+        case .offlineBundleExport:
+            showOfflineBundleExportSheet = true
+        case .encryptedBackup:
+            showEncryptedBackupSyncSheet = true
+        case .remoteTranscode:
+            showRemoteTranscodeSheet = true
+        case .networkProxy:
+            showNetworkProxySheet = true
+        case .lanWebRemote:
+            showLANWebRemoteSheet = true
+        case .lanHandoff:
+            showLANHandoffSheet = true
+        case .nfcVinyl:
+            showNFCVinylSheet = true
+        case .urlAutomation:
+            showURLAutomationSheet = true
+        case .speechToLyrics:
+            showSpeechToLyricsSheet = true
+        case .lyricPhonetics:
+            showLyricPhoneticsSheet = true
+        case .autoQueueRadio:
+            showAutoQueueRadioSheet = true
+        case .addRemoteSource:
+            showAddRemoteSource = true
+        case .pluginHub:
+            showPluginSubscriptionHub = true
+        }
+    }
+
     private var immersiveHardwareToolsCard: some View {
         VStack(spacing: 14) {
             settingsFeatureRow(
@@ -1379,6 +1595,61 @@ struct SourcesView: View {
                 subtitle: env.lanWebRemoteServer.isRunning ? "服务运行中 · 浏览器随时遥控与查看大屏歌词" : "同 Wi-Fi 下电脑/平板/电视浏览器遥控播放与同步大屏歌词"
             ) {
                 showLANWebRemoteSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "laptopcomputer.and.iphone",
+                tint: AppTheme.accentPrimary,
+                title: "iPhone ↔ Mac 局域网接力控制",
+                subtitle: "自动发现局域网 Mac 菜单栏端，带进度一键接力与互控"
+            ) {
+                showLANHandoffSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "antenna.radiowaves.left.and.right",
+                tint: AppTheme.accentSecondary,
+                title: "远端蜂窝转码与离线同步队列",
+                subtitle: "Subsonic / Jellyfin / Plex 按网速转码 OPUS/AAC + 离线状态回传"
+            ) {
+                showRemoteTranscodeSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "network.badge.shield.half.filled",
+                tint: AppTheme.accentLavender,
+                title: "按源代理与自定义反代域名",
+                subtitle: "独立配置 HTTP / SOCKS5 代理与镜像域名，无需全局 VPN"
+            ) {
+                showNetworkProxySheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "infinity",
+                tint: AppTheme.accentRose,
+                title: "相似曲风无限续播（Auto-Queue）",
+                subtitle: "队列播完后按声学情绪与 BPM 自动续排匹配歌曲"
+            ) {
+                showAutoQueueRadioSheet = true
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            settingsFeatureRow(
+                icon: "link.badge.plus",
+                tint: AppTheme.accentMint,
+                title: "URL Scheme 与捷径自动化",
+                subtitle: "一键复制 xinran:// 搜歌、播直链、导歌单、装音源链接"
+            ) {
+                showURLAutomationSheet = true
             }
         }
         .padding(14)

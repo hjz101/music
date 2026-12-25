@@ -105,9 +105,9 @@ struct PlayerVisualStageView: View {
     }
 
     private var frostedCoverView: some View {
-        ArtworkView(
-            url: track?.artworkURL,
-            seed: "\(track?.title ?? "music")-\(track?.artist ?? "")",
+        AnimatedArtworkView(
+            track: track,
+            isPlaying: isPlaying,
             cornerRadius: size < 200 ? 22 : 26,
             icon: "music.note",
             iconSize: size < 200 ? 46 : 68,

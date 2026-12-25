@@ -13,6 +13,7 @@ struct LibraryView: View {
     @State private var showSmartRulePlaylistsSheet = false
     @State private var showOfflineBundleExportSheet = false
     @State private var showCreativeVisualHubSheet = false
+    @State private var showPlaylistFoldersSheet = false
     @State private var showSettingsSheet = false
     @State private var newPlaylistName = ""
     @State private var importNotice: String?
@@ -411,6 +412,11 @@ struct LibraryView: View {
                     .environment(env)
                     .preferredColorScheme(env.appearanceMode.colorScheme)
             }
+            .sheet(isPresented: $showPlaylistFoldersSheet) {
+                PlaylistFoldersSheet(folderStore: .shared)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
             .sheet(isPresented: $showSettingsSheet) {
                 SourcesView(showsDismissButton: true)
                     .environment(env)
@@ -625,6 +631,28 @@ struct LibraryView: View {
         let ratedCount = env.curationStore.ratingsByTrackKey.count
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
+                Button {
+                    showPlaylistFoldersSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder.fill.badge.plus")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.accentMint)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("歌单文件夹")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text("\(PlaylistFolderStore.shared.folders.count) 个分组")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 16, tint: AppTheme.accentMint)
+                }
+                .buttonStyle(TactileScaleButtonStyle())
+
                 Button {
                     showCreativeVisualHubSheet = true
                 } label: {

@@ -108,6 +108,7 @@
 	<array>
 		<string>_xinran-sync._tcp</string>
 		<string>_xinran-sync._udp</string>
+		<string>_xinran-handoff._tcp</string>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于听歌识曲，通过麦克风采集环境中的音乐片段并识别歌曲。</string>
