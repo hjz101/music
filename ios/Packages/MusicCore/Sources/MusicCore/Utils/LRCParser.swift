@@ -198,6 +198,10 @@ public enum LRCParser {
     )
 
     public static func parse(lyric: String, translation: String? = nil) -> LyricDocument {
+        if TTMLLyricParser.looksLikeTTML(lyric) {
+            return TTMLLyricParser.parse(lyric, fallbackTranslation: translation)
+        }
+
         let mainParsed = parseRaw(lyric)
         let transParsed = translation.map { parseRaw($0) }
         let mainOffsetSeconds = TimeInterval(mainParsed.offsetMs) / 1000.0
@@ -464,7 +468,7 @@ public enum LRCParser {
                 continue
             }
             // Skip NetEase YRC JSON metadata header lines like {"t":0,"c":[{"tx":"作词: "}...]}
-            if trimmed.hasPrefix("{"), trimmed.hasSuffix("}"), trimmed.contains("\"c\":") {
+            if isYRCJSONMetadataLine(trimmed) {
                 continue
             }
             result.append(LyricLine(id: result.count, time: 0, text: trimmed, translation: nil))
@@ -489,8 +493,26 @@ public enum LRCParser {
         }
     }
 
+    private static func isYRCJSONMetadataLine(_ raw: String) -> Bool {
+        let trimmed = raw
+            .replacingOccurrences(of: "\u{feff}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}") else { return false }
+        if trimmed.contains("\"c\":") || trimmed.contains("\"c\" :") {
+            return true
+        }
+        guard let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return obj["c"] is [Any] && obj["t"] != nil
+    }
+
     private static func parseYRC(line: String) -> RawEntry? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let trimmed = line
+            .replacingOccurrences(of: "\u{feff}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isYRCJSONMetadataLine(trimmed) else { return nil }
         let nsLine = trimmed as NSString
         let fullRange = NSRange(location: 0, length: nsLine.length)
         guard let lineMatch = yrcLineRegex.firstMatch(in: trimmed, options: [], range: fullRange),
@@ -502,7 +524,11 @@ public enum LRCParser {
         let body = nsLine.substring(with: lineMatch.range(at: 3))
         let nsBody = body as NSString
         let wordMatches = yrcWordRegex.matches(in: body, options: [], range: NSRange(location: 0, length: nsBody.length))
-        guard !wordMatches.isEmpty else { return nil }
+        guard !wordMatches.isEmpty else {
+            let plainBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !plainBody.isEmpty else { return nil }
+            return RawEntry(rawTime: lineStartMs / 1000.0, text: plainBody, segments: [])
+        }
 
         var segments: [LyricWordSegment] = []
         var fullText = ""
@@ -598,7 +624,11 @@ public enum LRCParser {
         var hasExplicitOffset = false
 
         let lines = input.components(separatedBy: .newlines)
-        for line in lines {
+        for rawLine in lines {
+            let line = rawLine.replacingOccurrences(of: "\u{feff}", with: "")
+            if isYRCJSONMetadataLine(line) {
+                continue
+            }
             if let yrcEntry = parseYRC(line: line) {
                 entries.append(yrcEntry)
                 continue
