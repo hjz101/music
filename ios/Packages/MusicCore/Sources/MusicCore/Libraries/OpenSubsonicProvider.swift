@@ -180,12 +180,34 @@ public final class OpenSubsonicProvider: MusicSourceProvider, @unchecked Sendabl
     }
 
     public func resolveMedia(track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+        try await resolveMedia(
+            track: track,
+            quality: quality,
+            transcodeSetting: RemoteTranscodePolicyStore.activeSharedTranscodeSetting()
+        )
+    }
+
+    public func resolveMedia(
+        track: Track,
+        quality: AudioQuality,
+        transcodeSetting: RemoteTranscodeSetting?
+    ) async throws -> ResolvedMediaSource {
+        var extraQuery = [URLQueryItem(name: "id", value: track.id)]
+        let resolvedQuality: AudioQuality
+        if let transcodeSetting, transcodeSetting.codec != .original {
+            extraQuery.append(contentsOf: RemoteTranscodeURLBuilder.subsonicTranscodeQueryItems(
+                codec: transcodeSetting.codec,
+                bitrateKbps: transcodeSetting.bitrateKbps
+            ))
+            resolvedQuality = transcodeSetting.mappedAudioQuality
+        } else {
+            let suffix = track.rawPayload?["suffix"]?.stringValue?.lowercased() ?? ""
+            resolvedQuality = ["flac", "alac", "wav", "aiff"].contains(suffix) ? .flac : quality
+        }
         let streamURL = try buildEndpointURL(
             "stream.view",
-            extraQuery: [URLQueryItem(name: "id", value: track.id)]
+            extraQuery: extraQuery
         )
-        let suffix = track.rawPayload?["suffix"]?.stringValue?.lowercased() ?? ""
-        let resolvedQuality: AudioQuality = ["flac", "alac", "wav", "aiff"].contains(suffix) ? .flac : quality
         return ResolvedMediaSource(
             url: streamURL,
             headers: [:],
@@ -194,6 +216,40 @@ public final class OpenSubsonicProvider: MusicSourceProvider, @unchecked Sendabl
             isLocalFile: false,
             resolverId: "opensubsonic.\(config.id)"
         )
+    }
+
+    /// Replays a queued offline playback/favorite event back to OpenSubsonic/Navidrome.
+    public func syncOfflineEvent(_ event: RemoteOfflineSyncEvent) async throws {
+        let trackId = event.trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trackId.isEmpty else {
+            throw OpenSubsonicError.invalidResponse("歌曲 ID 不能为空")
+        }
+        let epochMs = Int64(event.createdAt.timeIntervalSince1970 * 1000)
+        switch event.action {
+        case .favorite:
+            try await star(songId: trackId)
+        case .unfavorite:
+            try await unstar(songId: trackId)
+        case .scrobblePlay:
+            _ = try await requestJSON(
+                endpoint: "scrobble.view",
+                query: [
+                    URLQueryItem(name: "id", value: trackId),
+                    URLQueryItem(name: "submission", value: "true"),
+                    URLQueryItem(name: "time", value: "\(epochMs)")
+                ]
+            )
+        case .progress(let seconds):
+            _ = try await requestJSON(
+                endpoint: "scrobble.view",
+                query: [
+                    URLQueryItem(name: "id", value: trackId),
+                    URLQueryItem(name: "submission", value: "false"),
+                    URLQueryItem(name: "time", value: "\(epochMs)"),
+                    URLQueryItem(name: "position", value: "\(Int(max(0, seconds) * 1000))")
+                ]
+            )
+        }
     }
 
     // MARK: - M15.1 Two-Way Star & Playlist Sync

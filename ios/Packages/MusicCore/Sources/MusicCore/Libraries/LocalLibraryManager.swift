@@ -98,6 +98,22 @@ public final class AVFoundationMetadataReader: AudioMetadataReader {
             }
         }
 
+        if ExtendedFormatHeaderParser.isExtendedFormatExtension(url.pathExtension),
+           let extMeta = ExtendedFormatHeaderParser.parse(url: url) {
+            if title == fallbackTitle, let parsedTitle = extMeta.title, !parsedTitle.isEmpty {
+                title = parsedTitle
+            }
+            if artist == "未知歌手", let parsedArtist = extMeta.artist, !parsedArtist.isEmpty {
+                artist = parsedArtist
+            }
+            if album == nil, let parsedAlbum = extMeta.album, !parsedAlbum.isEmpty {
+                album = parsedAlbum
+            }
+            if duration == nil, let parsedDuration = extMeta.durationSeconds, parsedDuration > 0 {
+                duration = parsedDuration
+            }
+        }
+
         return LocalAudioMetadata(
             title: title,
             artist: artist,
@@ -172,7 +188,8 @@ private final class SecurityScopeHolder: @unchecked Sendable {
 @MainActor
 public final class LocalLibraryManager {
     public nonisolated static let supportedExtensions: Set<String> = [
-        "mp3", "m4a", "aac", "flac", "alac", "wav", "aiff", "aif"
+        "mp3", "m4a", "aac", "flac", "alac", "wav", "aiff", "aif",
+        "opus", "ogg", "wv", "ape"
     ]
 
     public private(set) var singleTracks: [Track] = []
@@ -269,7 +286,8 @@ public final class LocalLibraryManager {
         defer { if didStart { url.stopAccessingSecurityScopedResource() } }
 
         let bookmark = try Self.makeBookmark(for: url)
-        let metadata = await metadataReader.readMetadata(from: url)
+        let rawMetadata = await metadataReader.readMetadata(from: url)
+        let metadata = Self.enrichWithExtendedFormatMetadataIfNeeded(url: url, metadata: rawMetadata)
 
         let trackId = UUID().uuidString
         var artworkFileName: String?
@@ -468,15 +486,20 @@ public final class LocalLibraryManager {
                     scopeHolder.replace(with: nil)
                     throw LocalLibraryError.fileUnavailable
                 }
+                let playableURL = try Self.preparePlayableLocalURL(for: resolved.url)
                 scopeHolder.replace(with: didStart ? resolved.url : nil)
                 return ResolvedMediaSource(
-                    url: resolved.url,
+                    url: playableURL,
                     headers: [:],
                     quality: Self.inferredQuality(for: resolved.url),
                     isLocalFile: true,
                     resolverId: "local"
                 )
             } catch let error as LocalLibraryError {
+                throw error
+            } catch let error as ExtendedAudioFormatError {
+                if didStart { resolved.url.stopAccessingSecurityScopedResource() }
+                scopeHolder.replace(with: nil)
                 throw error
             } catch {
                 if didStart { resolved.url.stopAccessingSecurityScopedResource() }
@@ -514,15 +537,20 @@ public final class LocalLibraryManager {
                     scopeHolder.replace(with: nil)
                     throw LocalLibraryError.fileUnavailable
                 }
+                let playableURL = try Self.preparePlayableLocalURL(for: fileURL)
                 scopeHolder.replace(with: didStart ? resolvedFolder.url : nil)
                 return ResolvedMediaSource(
-                    url: fileURL,
+                    url: playableURL,
                     headers: [:],
                     quality: Self.inferredQuality(for: fileURL),
                     isLocalFile: true,
                     resolverId: "local"
                 )
             } catch let error as LocalLibraryError {
+                throw error
+            } catch let error as ExtendedAudioFormatError {
+                if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
+                scopeHolder.replace(with: nil)
                 throw error
             } catch {
                 if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
@@ -907,7 +935,27 @@ public final class LocalLibraryManager {
 
     public func inspectAudioInfo(for track: Track) async -> AudioTechnicalInfo? {
         try? await withTransientLocalURL(for: track) { url in
-            await AudioFileInfoReader.inspect(url: url)
+            let info = await AudioFileInfoReader.inspect(url: url)
+            if info.sampleRateHz == nil,
+               ExtendedFormatHeaderParser.isExtendedFormatExtension(url.pathExtension),
+               let extMeta = ExtendedFormatHeaderParser.parse(url: url) {
+                let estimatedBitrate: Double? = {
+                    guard let bytes = info.fileSizeBytes, bytes > 0,
+                          let dur = extMeta.durationSeconds, dur > 0 else {
+                        return info.bitrateKbps
+                    }
+                    return (Double(bytes) * 8.0) / (dur * 1000.0)
+                }()
+                return AudioTechnicalInfo(
+                    codec: extMeta.formatName,
+                    sampleRateHz: extMeta.sampleRate.map(Double.init),
+                    bitrateKbps: estimatedBitrate,
+                    channelCount: extMeta.channels,
+                    fileSizeBytes: info.fileSizeBytes,
+                    fileExtension: info.fileExtension
+                )
+            }
+            return info
         }
     }
 
@@ -1095,7 +1143,53 @@ public final class LocalLibraryManager {
                 artworkData: nil
             )
         }
-        return await metadataReader.readMetadata(from: url)
+        let raw = await metadataReader.readMetadata(from: url)
+        return Self.enrichWithExtendedFormatMetadataIfNeeded(url: url, metadata: raw)
+    }
+
+    private static func enrichWithExtendedFormatMetadataIfNeeded(
+        url: URL,
+        metadata: LocalAudioMetadata
+    ) -> LocalAudioMetadata {
+        guard ExtendedFormatHeaderParser.isExtendedFormatExtension(url.pathExtension) else {
+            return metadata
+        }
+        let fallbackTitle = url.deletingPathExtension().lastPathComponent
+        let needsFallback = metadata.duration == nil
+            || metadata.artist == "未知歌手"
+            || metadata.title == fallbackTitle
+            || metadata.album == nil
+        guard needsFallback, let extMeta = ExtendedFormatHeaderParser.parse(url: url) else {
+            return metadata
+        }
+        let title = (metadata.title == fallbackTitle ? extMeta.title : nil) ?? metadata.title
+        let artist = (metadata.artist == "未知歌手" ? extMeta.artist : nil) ?? metadata.artist
+        let album = metadata.album ?? extMeta.album
+        let duration = metadata.duration ?? extMeta.durationSeconds
+        return LocalAudioMetadata(
+            title: title,
+            artist: artist,
+            album: album,
+            duration: duration,
+            artworkData: metadata.artworkData
+        )
+    }
+
+    private static func preparePlayableLocalURL(for fileURL: URL) throws -> URL {
+        let ext = fileURL.pathExtension.lowercased()
+        switch ext {
+        case "opus", "ogg":
+            if OggOpusDecoder.isOggOpusFile(fileURL) {
+                return try OggOpusDecoder.decodeToCachedCAF(sourceURL: fileURL)
+            }
+            return fileURL
+        case "wv":
+            throw ExtendedAudioFormatError.requiresServerOrDesktopTranscode(formatName: "WavPack (.wv)")
+        case "ape":
+            throw ExtendedAudioFormatError.requiresServerOrDesktopTranscode(formatName: "Monkey's Audio (.ape)")
+        default:
+            return fileURL
+        }
     }
 
     private static func makeBookmark(for url: URL) throws -> Data {
@@ -1154,7 +1248,7 @@ public final class LocalLibraryManager {
 
     private static func inferredQuality(for url: URL) -> AudioQuality {
         switch url.pathExtension.lowercased() {
-        case "flac", "alac", "wav", "aiff", "aif":
+        case "flac", "alac", "wav", "aiff", "aif", "wv", "ape":
             return .flac
         default:
             return .q320k

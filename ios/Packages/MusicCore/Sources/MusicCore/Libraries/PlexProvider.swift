@@ -138,7 +138,38 @@ public final class PlexProvider: MusicSourceProvider, @unchecked Sendable {
     }
 
     public func resolveMedia(track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+        try await resolveMedia(
+            track: track,
+            quality: quality,
+            transcodeSetting: RemoteTranscodePolicyStore.activeSharedTranscodeSetting()
+        )
+    }
+
+    public func resolveMedia(
+        track: Track,
+        quality: AudioQuality,
+        transcodeSetting: RemoteTranscodeSetting?
+    ) async throws -> ResolvedMediaSource {
         let token = try requireToken()
+        if let transcodeSetting, transcodeSetting.codec != .original {
+            let transcodeURL = try RemoteTranscodeURLBuilder.buildPlexTranscodeURL(
+                baseURL: config.baseURL,
+                ratingKey: track.id,
+                partKey: track.rawPayload?["partKey"]?.stringValue,
+                token: token,
+                clientIdentifier: "Xinran-\(config.id)",
+                codec: transcodeSetting.codec,
+                bitrateKbps: transcodeSetting.bitrateKbps
+            )
+            return ResolvedMediaSource(
+                url: transcodeURL,
+                headers: ["X-Plex-Token": token],
+                quality: transcodeSetting.mappedAudioQuality,
+                isLocalFile: false,
+                resolverId: sourceId
+            )
+        }
+
         let partKey: String
         if let direct = track.rawPayload?["partKey"]?.stringValue, !direct.isEmpty {
             partKey = direct
@@ -159,6 +190,76 @@ public final class PlexProvider: MusicSourceProvider, @unchecked Sendable {
             isLocalFile: false,
             resolverId: sourceId
         )
+    }
+
+    /// Replays a queued offline playback/favorite event back to Plex Media Server.
+    public func syncOfflineEvent(_ event: RemoteOfflineSyncEvent) async throws {
+        let token = try requireToken()
+        let key = event.trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { throw PlexError.invalidResponse }
+
+        switch event.action {
+        case .scrobblePlay:
+            try await sendStatusRequest(
+                path: "/:/scrobble",
+                query: [
+                    URLQueryItem(name: "identifier", value: "com.plexapp.plugins.library"),
+                    URLQueryItem(name: "key", value: key)
+                ],
+                token: token
+            )
+        case .favorite:
+            try await sendStatusRequest(
+                path: "/:/rate",
+                query: [
+                    URLQueryItem(name: "identifier", value: "com.plexapp.plugins.library"),
+                    URLQueryItem(name: "key", value: key),
+                    URLQueryItem(name: "rating", value: "10")
+                ],
+                token: token
+            )
+        case .unfavorite:
+            try await sendStatusRequest(
+                path: "/:/rate",
+                query: [
+                    URLQueryItem(name: "identifier", value: "com.plexapp.plugins.library"),
+                    URLQueryItem(name: "key", value: key),
+                    URLQueryItem(name: "rating", value: "-1")
+                ],
+                token: token
+            )
+        case .progress(let seconds):
+            let ms = Int(max(0, seconds) * 1000)
+            try await sendStatusRequest(
+                path: "/:/timeline",
+                query: [
+                    URLQueryItem(name: "identifier", value: "com.plexapp.plugins.library"),
+                    URLQueryItem(name: "ratingKey", value: key),
+                    URLQueryItem(name: "key", value: "/library/metadata/\(key)"),
+                    URLQueryItem(name: "state", value: "paused"),
+                    URLQueryItem(name: "time", value: "\(ms)")
+                ],
+                token: token
+            )
+        }
+    }
+
+    private func sendStatusRequest(path: String, query: [URLQueryItem], token: String) async throws {
+        var allQuery = query
+        allQuery.append(URLQueryItem(name: "X-Plex-Token", value: token))
+        let url = try buildURL(path: path, query: allQuery)
+        let req = HTTPBridgeRequest(
+            url: url,
+            method: "GET",
+            headers: [
+                "Accept": "application/json",
+                "X-Plex-Token": token
+            ]
+        )
+        let resp = try await httpClient.send(req)
+        guard (200..<300).contains(resp.statusCode) else {
+            throw PlexError.httpError(resp.statusCode, String(resp.body.prefix(160)))
+        }
     }
 
     // MARK: - Helpers

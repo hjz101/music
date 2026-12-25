@@ -127,43 +127,85 @@ public enum HTTPBridgeRedirectPolicy {
 }
 
 public final class URLSessionHTTPBridgeClient: HTTPBridgeClient, @unchecked Sendable {
-    public init() {}
+    private let routingStore: NetworkProxyRoutingStore?
+    private let proxyCacheLock = NSLock()
+    private var cachedProxySessions: [String: (session: URLSession, delegate: MultiplexedBridgeSessionDelegate)] = [:]
+
+    public init(routingStore: NetworkProxyRoutingStore? = nil) {
+        self.routingStore = routingStore
+    }
+
+    deinit {
+        let sessions = proxyCacheLock.withLock { () -> [URLSession] in
+            let all = cachedProxySessions.values.map(\.session)
+            cachedProxySessions.removeAll()
+            return all
+        }
+        for session in sessions {
+            session.invalidateAndCancel()
+        }
+    }
 
     public func send(_ request: HTTPBridgeRequest) async throws -> HTTPBridgeResponse {
-        let scheme = (request.url.scheme ?? "").lowercased()
-        guard scheme == "http" || scheme == "https" else {
-            throw PluginError.disallowedURLScheme(scheme.isEmpty ? "<empty>" : scheme)
+        let originalScheme = (request.url.scheme ?? "").lowercased()
+        guard originalScheme == "http" || originalScheme == "https" else {
+            throw PluginError.disallowedURLScheme(originalScheme.isEmpty ? "<empty>" : originalScheme)
         }
 
-        var urlRequest = URLRequest(url: request.url)
+        let decision = routingStore?.resolve(for: request.url)
+            ?? NetworkProxyRoutingStore.resolveShared(for: request.url)
+        let effectiveScheme = (decision.effectiveURL.scheme ?? "").lowercased()
+        guard effectiveScheme == "http" || effectiveScheme == "https" else {
+            throw PluginError.disallowedURLScheme(effectiveScheme.isEmpty ? "<empty>" : effectiveScheme)
+        }
+
+        var urlRequest = URLRequest(url: decision.effectiveURL)
         urlRequest.httpMethod = request.method
         urlRequest.timeoutInterval = max(1, min(request.timeoutSeconds, 60))
         urlRequest.httpBody = request.body
         for (k, v) in request.headers {
             urlRequest.setValue(v, forHTTPHeaderField: k)
         }
+        if let proxyAuth = decision.proxyAuthorizationHeaderValue(),
+           urlRequest.value(forHTTPHeaderField: "Proxy-Authorization") == nil {
+            urlRequest.setValue(proxyAuth, forHTTPHeaderField: "Proxy-Authorization")
+        }
 
         let maxBytes = request.maxResponseBytes.map { max(1, $0) }
-        let delegate = BoundedBridgeSessionDelegate(
-            maxRedirects: max(0, request.followMax),
-            maxResponseBytes: maxBytes
-        )
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = urlRequest.timeoutInterval
-        config.timeoutIntervalForResource = urlRequest.timeoutInterval
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let maxRedirects = max(0, request.followMax)
 
-        let (data, http): (Data, HTTPURLResponse) = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                delegate.start(continuation: continuation)
-                let task = session.dataTask(with: urlRequest)
-                delegate.attach(task: task)
-                task.resume()
+        let (data, http): (Data, HTTPURLResponse)
+        if let cacheKey = decision.sessionCacheKey,
+           let proxyDict = decision.makeConnectionProxyDictionary() {
+            let entry = cachedProxySession(for: cacheKey, proxyDictionary: proxyDict)
+            (data, http) = try await entry.delegate.execute(
+                request: urlRequest,
+                on: entry.session,
+                maxRedirects: maxRedirects,
+                maxResponseBytes: maxBytes
+            )
+        } else {
+            let delegate = BoundedBridgeSessionDelegate(
+                maxRedirects: maxRedirects,
+                maxResponseBytes: maxBytes
+            )
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = urlRequest.timeoutInterval
+            config.timeoutIntervalForResource = urlRequest.timeoutInterval
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+
+            (data, http) = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    delegate.start(continuation: continuation)
+                    let task = session.dataTask(with: urlRequest)
+                    delegate.attach(task: task)
+                    task.resume()
+                }
+            } onCancel: {
+                delegate.cancel()
             }
-        } onCancel: {
-            delegate.cancel()
+            session.finishTasksAndInvalidate()
         }
-        session.finishTasksAndInvalidate()
 
         var responseHeaders: [String: String] = [:]
         for (k, v) in http.allHeaderFields {
@@ -175,6 +217,178 @@ public final class URLSessionHTTPBridgeClient: HTTPBridgeClient, @unchecked Send
             headers: responseHeaders,
             bodyData: data
         )
+    }
+
+    private func cachedProxySession(
+        for key: String,
+        proxyDictionary: [AnyHashable: Any]
+    ) -> (session: URLSession, delegate: MultiplexedBridgeSessionDelegate) {
+        proxyCacheLock.withLock {
+            if let existing = cachedProxySessions[key] {
+                return existing
+            }
+            // Keep cache bounded to prevent unbounded session growth when users experiment with proxies.
+            if cachedProxySessions.count >= 8, let oldestKey = cachedProxySessions.keys.first {
+                let evicted = cachedProxySessions.removeValue(forKey: oldestKey)
+                evicted?.session.finishTasksAndInvalidate()
+            }
+            let delegate = MultiplexedBridgeSessionDelegate()
+            let config = URLSessionConfiguration.ephemeral
+            config.connectionProxyDictionary = proxyDictionary
+            config.timeoutIntervalForRequest = 30
+            config.timeoutIntervalForResource = 60
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            let entry = (session: session, delegate: delegate)
+            cachedProxySessions[key] = entry
+            return entry
+        }
+    }
+}
+
+private final class MultiplexedBridgeSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private final class TaskState {
+        let maxRedirects: Int
+        let maxResponseBytes: Int?
+        var redirectCount = 0
+        var httpResponse: HTTPURLResponse?
+        var buffer = Data()
+        var overflowedLimit: Int?
+        var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+        weak var task: URLSessionDataTask?
+        var isFinished = false
+
+        init(maxRedirects: Int, maxResponseBytes: Int?) {
+            self.maxRedirects = maxRedirects
+            self.maxResponseBytes = maxResponseBytes
+        }
+    }
+
+    private let lock = NSLock()
+    private var statesByTaskId: [Int: TaskState] = [:]
+
+    func execute(
+        request: URLRequest,
+        on session: URLSession,
+        maxRedirects: Int,
+        maxResponseBytes: Int?
+    ) async throws -> (Data, HTTPURLResponse) {
+        let task = session.dataTask(with: request)
+        let taskId = task.taskIdentifier
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let state = TaskState(maxRedirects: maxRedirects, maxResponseBytes: maxResponseBytes)
+                state.continuation = continuation
+                state.task = task
+                lock.withLock {
+                    statesByTaskId[taskId] = state
+                }
+                task.resume()
+            }
+        } onCancel: {
+            let activeTask = lock.withLock { statesByTaskId[taskId]?.task }
+            activeTask?.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let nextRequest: URLRequest? = lock.withLock {
+            guard let state = statesByTaskId[task.taskIdentifier] else { return nil }
+            guard let evaluated = HTTPBridgeRedirectPolicy.evaluate(
+                originalURL: task.originalRequest?.url,
+                newRequest: request,
+                redirectCount: state.redirectCount,
+                maxRedirects: state.maxRedirects
+            ) else {
+                return nil
+            }
+            state.redirectCount += 1
+            return evaluated
+        }
+        completionHandler(nextRequest)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            finish(taskId: dataTask.taskIdentifier, with: .failure(PluginError.invalidResponse("非 HTTP 响应")))
+            completionHandler(.cancel)
+            return
+        }
+        let overflowLimit: Int? = lock.withLock {
+            guard let state = statesByTaskId[dataTask.taskIdentifier] else { return nil }
+            if let maxBytes = state.maxResponseBytes,
+               http.expectedContentLength > 0,
+               http.expectedContentLength > Int64(maxBytes) {
+                state.overflowedLimit = maxBytes
+                return maxBytes
+            }
+            state.httpResponse = http
+            return nil
+        }
+        if let overflowLimit {
+            finish(taskId: dataTask.taskIdentifier, with: .failure(HTTPBridgeError.responseTooLarge(maxBytes: overflowLimit)))
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let exceeded: Int? = lock.withLock {
+            guard let state = statesByTaskId[dataTask.taskIdentifier], !state.isFinished else { return nil }
+            if let maxBytes = state.maxResponseBytes, state.buffer.count + data.count > maxBytes {
+                state.overflowedLimit = maxBytes
+                return maxBytes
+            }
+            state.buffer.append(data)
+            return nil
+        }
+        if let exceeded {
+            finish(taskId: dataTask.taskIdentifier, with: .failure(HTTPBridgeError.responseTooLarge(maxBytes: exceeded)))
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let snapshot: (Data, HTTPURLResponse?, Int?)? = lock.withLock {
+            guard let state = statesByTaskId[task.taskIdentifier] else { return nil }
+            return (state.buffer, state.httpResponse, state.overflowedLimit)
+        }
+        guard let snapshot else { return }
+        if let limit = snapshot.2 {
+            finish(taskId: task.taskIdentifier, with: .failure(HTTPBridgeError.responseTooLarge(maxBytes: limit)))
+            return
+        }
+        if let error {
+            finish(taskId: task.taskIdentifier, with: .failure(error))
+            return
+        }
+        guard let http = snapshot.1 else {
+            finish(taskId: task.taskIdentifier, with: .failure(PluginError.invalidResponse("非 HTTP 响应")))
+            return
+        }
+        finish(taskId: task.taskIdentifier, with: .success((snapshot.0, http)))
+    }
+
+    private func finish(taskId: Int, with result: Result<(Data, HTTPURLResponse), Error>) {
+        let cont: CheckedContinuation<(Data, HTTPURLResponse), Error>? = lock.withLock {
+            guard let state = statesByTaskId.removeValue(forKey: taskId), !state.isFinished else { return nil }
+            state.isFinished = true
+            let c = state.continuation
+            state.continuation = nil
+            return c
+        }
+        cont?.resume(with: result)
     }
 }
 

@@ -199,21 +199,147 @@ public final class JellyfinEmbyProvider: MusicSourceProvider, @unchecked Sendabl
     }
 
     public func resolveMedia(track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
-        let auth = try await ensureAuth()
-        let url = try buildURL(
-            path: "/Audio/\(track.id)/stream",
-            query: [
-                URLQueryItem(name: "static", value: "true"),
-                URLQueryItem(name: "api_key", value: auth.token)
-            ]
+        try await resolveMedia(
+            track: track,
+            quality: quality,
+            transcodeSetting: RemoteTranscodePolicyStore.activeSharedTranscodeSetting()
         )
+    }
+
+    public func resolveMedia(
+        track: Track,
+        quality: AudioQuality,
+        transcodeSetting: RemoteTranscodeSetting?
+    ) async throws -> ResolvedMediaSource {
+        let auth = try await ensureAuth()
+        let url: URL
+        let resolvedQuality: AudioQuality
+        if let transcodeSetting, transcodeSetting.codec != .original {
+            url = try RemoteTranscodeURLBuilder.buildJellyfinUniversalURL(
+                baseURL: config.baseURL,
+                itemId: track.id,
+                userId: auth.userId,
+                token: auth.token,
+                deviceId: config.id,
+                codec: transcodeSetting.codec,
+                bitrateKbps: transcodeSetting.bitrateKbps
+            )
+            resolvedQuality = transcodeSetting.mappedAudioQuality
+        } else {
+            url = try buildURL(
+                path: "/Audio/\(track.id)/stream",
+                query: [
+                    URLQueryItem(name: "static", value: "true"),
+                    URLQueryItem(name: "api_key", value: auth.token)
+                ]
+            )
+            resolvedQuality = quality
+        }
         return ResolvedMediaSource(
             url: url,
             headers: ["X-Emby-Token": auth.token],
-            quality: quality,
+            quality: resolvedQuality,
             isLocalFile: false,
             resolverId: sourceId
         )
+    }
+
+    /// Replays a queued offline playback/favorite event back to Jellyfin/Emby.
+    public func syncOfflineEvent(_ event: RemoteOfflineSyncEvent) async throws {
+        let auth = try await ensureAuth()
+        let trackId = event.trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trackId.isEmpty else { throw JellyfinEmbyError.invalidResponse }
+
+        switch event.action {
+        case .favorite:
+            let uid = try await requireUserId(auth: auth)
+            try await sendMutation(
+                path: "/Users/\(uid)/FavoriteItems/\(trackId)",
+                method: "POST",
+                token: auth.token,
+                jsonBody: nil
+            )
+        case .unfavorite:
+            let uid = try await requireUserId(auth: auth)
+            try await sendMutation(
+                path: "/Users/\(uid)/FavoriteItems/\(trackId)",
+                method: "DELETE",
+                token: auth.token,
+                jsonBody: nil
+            )
+        case .scrobblePlay:
+            let payload: [String: Any] = [
+                "ItemId": trackId,
+                "PlaySessionId": event.id,
+                "PositionTicks": 0,
+                "Failed": false
+            ]
+            try await sendMutation(
+                path: "/Sessions/Playing/Stopped",
+                method: "POST",
+                token: auth.token,
+                jsonBody: payload
+            )
+        case .progress(let seconds):
+            let ticks = Int64(max(0, seconds) * 10_000_000.0)
+            let payload: [String: Any] = [
+                "ItemId": trackId,
+                "PlaySessionId": event.id,
+                "PositionTicks": ticks,
+                "Failed": false
+            ]
+            try await sendMutation(
+                path: "/Sessions/Playing/Stopped",
+                method: "POST",
+                token: auth.token,
+                jsonBody: payload
+            )
+        }
+    }
+
+    private func requireUserId(auth: (token: String, userId: String?)) async throws -> String {
+        if let uid = auth.userId, !uid.isEmpty {
+            return uid
+        }
+        // Fallback: query /Users with API key and cache first user ID if available
+        let url = try buildURL(path: "/Users", query: [URLQueryItem(name: "api_key", value: auth.token)])
+        let resp = try await httpClient.send(
+            HTTPBridgeRequest(
+                url: url,
+                method: "GET",
+                headers: ["Accept": "application/json", "X-Emby-Token": auth.token]
+            )
+        )
+        if (200..<300).contains(resp.statusCode),
+           let users = try? JSONSerialization.jsonObject(with: Data(resp.body.utf8)) as? [[String: Any]],
+           let firstId = users.first.flatMap({ str($0["Id"]) }) {
+            lock.withLock { cachedUserId = firstId }
+            return firstId
+        }
+        throw JellyfinEmbyError.authFailed("缺少 UserId，请使用用户名密码登录以同步收藏")
+    }
+
+    private func sendMutation(
+        path: String,
+        method: String,
+        token: String,
+        jsonBody: [String: Any]?
+    ) async throws {
+        let url = try buildURL(path: path, query: [URLQueryItem(name: "api_key", value: token)])
+        var headers: [String: String] = [
+            "Accept": "application/json",
+            "X-Emby-Token": token
+        ]
+        var bodyData: Data?
+        if let jsonBody {
+            headers["Content-Type"] = "application/json"
+            bodyData = try JSONSerialization.data(withJSONObject: jsonBody)
+        }
+        let req = HTTPBridgeRequest(url: url, method: method, headers: headers, body: bodyData)
+        let resp = try await httpClient.send(req)
+        guard (200..<300).contains(resp.statusCode) else {
+            throw JellyfinEmbyError.httpError(resp.statusCode, String(resp.body.prefix(160)))
+        }
     }
 
     // MARK: - Auth & Helpers
