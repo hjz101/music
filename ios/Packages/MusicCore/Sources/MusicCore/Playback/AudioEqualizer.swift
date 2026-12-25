@@ -921,7 +921,7 @@ public struct EqualizerSettings: Codable, Equatable, Sendable {
             || loudnessNormalizationEnabled
             || replayGainEnabled
             || hasNonFlatBands
-        )) || pitchShift.isActive
+        )) || pitchShift.isActive || ConvolverSpatialRuntimeState.shared.isAnyActive
     }
 
     /// Analytical combined magnitude response (dB) of all active parametric EQ bands at `hz`.
@@ -1243,14 +1243,22 @@ public final class EqualizerDSP: @unchecked Sendable {
     private var currentAutoGain: Float = 1.0
     private var activeBlockAutoGain: Float = 1.0
 
+    // Optional real-time IR convolver + AirPods spatial head-tracking stages (lazily instantiated only when enabled).
+    private let convolverSpatialState: ConvolverSpatialRuntimeState
+    private var convolverDSP: PartitionedConvolverDSP?
+    private var spatialDSP: SpatialHeadTrackDSP?
+    private var appliedIRGeneration: UInt64 = 0
+
     public init(
         sampleRate: Double,
         settings: EqualizerSettings,
         channelCount: Int = 2,
         maxFrames: Int = 4096,
-        trackReplayGainDB: Double = 0
+        trackReplayGainDB: Double = 0,
+        convolverSpatialState: ConvolverSpatialRuntimeState = .shared
     ) {
         self.sampleRate = max(8000, sampleRate)
+        self.convolverSpatialState = convolverSpatialState
         self.maxSectionCount = EqualizerSettings.tenBandFrequenciesHz.count + EqualizerSettings.maxParametricBandCount
         self.plan = EqualizerBiquadPlan(sampleRate: self.sampleRate, settings: settings, trackReplayGainDB: trackReplayGainDB)
         let safeChannels = max(1, channelCount)
@@ -1541,31 +1549,129 @@ public final class EqualizerDSP: @unchecked Sendable {
         }
     }
 
-    /// Processes a stereo pair jointly so Mid/Side stereo runs BEFORE RMS/peak loudness metering & peak limiting.
-    public func processStereoPair(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
-        guard !plan.isBypass, count > 0, channelDelays.count >= 2 else { return }
-        applyBiquad(channel: 0, samples: left, count: count)
-        applyBiquad(channel: 1, samples: right, count: count)
-        applyMidSideStereo(left: left, right: right, count: count)
-        if plan.loudnessNormalizationEnabled {
-            let m0 = measureChannel(samples: left, count: count)
-            let m1 = measureChannel(samples: right, count: count)
-            updateLinkedLoudnessGain(
-                maxRMS: max(m0.rms, m1.rms),
-                maxPeak: max(m0.peak, m1.peak),
-                frameCount: count,
-                activeChannels: 2
-            )
+    private func applyConvolverAndSpatial(
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>,
+        count: Int
+    ) -> Bool {
+        guard count > 0, convolverSpatialState.isAnyActive else { return false }
+        guard let snapshot = convolverSpatialState.trySnapshotForAudioThread(sampleRate: sampleRate) else {
+            return false
         }
-        applyGainAndClip(channel: 0, samples: left, count: count, activeChannels: 2)
-        applyGainAndClip(channel: 1, samples: right, count: count, activeChannels: 2)
+        var didProcess = false
+
+        if snapshot.convolverActive {
+            let conv: PartitionedConvolverDSP
+            if let existing = convolverDSP {
+                conv = existing
+            } else {
+                let created = PartitionedConvolverDSP(sampleRate: sampleRate, wetMix: snapshot.wetMix)
+                convolverDSP = created
+                conv = created
+            }
+            if appliedIRGeneration != snapshot.irGeneration, let readyPlan = snapshot.prebuiltPlan {
+                conv.installPlan(readyPlan)
+                appliedIRGeneration = snapshot.irGeneration
+            }
+            if conv.isLoaded {
+                conv.wetMix = snapshot.wetMix
+                conv.processStereoPointers(left: left, right: right, count: count)
+                didProcess = true
+            }
+        }
+
+        if snapshot.headTrackingActive {
+            let spatial: SpatialHeadTrackDSP
+            if let existing = spatialDSP {
+                spatial = existing
+            } else {
+                let created = SpatialHeadTrackDSP(sampleRate: sampleRate)
+                spatialDSP = created
+                spatial = created
+            }
+            spatial.updateParameters(
+                headYawRadians: snapshot.headYawRadians,
+                sourceAzimuthRadians: snapshot.virtualSourceAzimuthRadians,
+                strength: snapshot.spatialStrength
+            )
+            spatial.processStereoPointers(left: left, right: right, count: count)
+            didProcess = true
+        }
+
+        if didProcess {
+            sanitizeNonFinite(left, count: count)
+            sanitizeNonFinite(right, count: count)
+        }
+        return didProcess
     }
 
-    /// Processes all non-interleaved buffers in an `AudioBufferList` (biquad -> Mid/Side -> loudness metering -> gain/clip).
+    private func clipOnly(_ samples: UnsafeMutablePointer<Float>, count: Int) {
+        var low: Float = -1.0
+        var high: Float = 1.0
+        vDSP_vclip(samples, 1, &low, &high, samples, 1, vDSP_Length(count))
+    }
+
+    /// Processes a stereo pair jointly so Mid/Side stereo runs BEFORE RMS/peak loudness metering & peak limiting.
+    public func processStereoPair(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, count: Int) {
+        let eqActive = !plan.isBypass
+        let acousticActive = convolverSpatialState.isAnyActive
+        guard (eqActive || acousticActive), count > 0, channelDelays.count >= 2 else { return }
+
+        if eqActive {
+            applyBiquad(channel: 0, samples: left, count: count)
+            applyBiquad(channel: 1, samples: right, count: count)
+            applyMidSideStereo(left: left, right: right, count: count)
+            if acousticActive {
+                _ = applyConvolverAndSpatial(left: left, right: right, count: count)
+            }
+            if plan.loudnessNormalizationEnabled {
+                let m0 = measureChannel(samples: left, count: count)
+                let m1 = measureChannel(samples: right, count: count)
+                updateLinkedLoudnessGain(
+                    maxRMS: max(m0.rms, m1.rms),
+                    maxPeak: max(m0.peak, m1.peak),
+                    frameCount: count,
+                    activeChannels: 2
+                )
+            }
+            applyGainAndClip(channel: 0, samples: left, count: count, activeChannels: 2)
+            applyGainAndClip(channel: 1, samples: right, count: count, activeChannels: 2)
+        } else {
+            sanitizeNonFinite(left, count: count)
+            sanitizeNonFinite(right, count: count)
+            if applyConvolverAndSpatial(left: left, right: right, count: count) {
+                clipOnly(left, count: count)
+                clipOnly(right, count: count)
+            }
+        }
+    }
+
+    /// Processes all non-interleaved buffers in an `AudioBufferList` (biquad -> Mid/Side -> convolver/spatial -> loudness metering -> gain/clip).
     func processNonInterleaved(bufferList: UnsafeMutableAudioBufferListPointer, frameCount: Int) {
-        guard !plan.isBypass, frameCount > 0 else { return }
+        let eqActive = !plan.isBypass
+        let acousticActive = convolverSpatialState.isAnyActive
+        guard (eqActive || acousticActive), frameCount > 0 else { return }
         let activeChannels = min(bufferList.count, channelDelays.count)
         guard activeChannels > 0 else { return }
+
+        if !eqActive {
+            guard activeChannels >= 2,
+                  let lData = bufferList[0].mData,
+                  let rData = bufferList[1].mData else { return }
+            let lCount = min(frameCount, Int(bufferList[0].mDataByteSize) / MemoryLayout<Float>.size)
+            let rCount = min(frameCount, Int(bufferList[1].mDataByteSize) / MemoryLayout<Float>.size)
+            let stereoCount = min(lCount, rCount)
+            guard stereoCount > 0 else { return }
+            let lPtr = lData.assumingMemoryBound(to: Float.self)
+            let rPtr = rData.assumingMemoryBound(to: Float.self)
+            sanitizeNonFinite(lPtr, count: stereoCount)
+            sanitizeNonFinite(rPtr, count: stereoCount)
+            if applyConvolverAndSpatial(left: lPtr, right: rPtr, count: stereoCount) {
+                clipOnly(lPtr, count: stereoCount)
+                clipOnly(rPtr, count: stereoCount)
+            }
+            return
+        }
 
         for ch in 0..<activeChannels {
             let buffer = bufferList[ch]
@@ -1582,11 +1688,12 @@ public final class EqualizerDSP: @unchecked Sendable {
             let rCount = min(frameCount, Int(bufferList[1].mDataByteSize) / MemoryLayout<Float>.size)
             let stereoCount = min(lCount, rCount)
             if stereoCount > 0 {
-                applyMidSideStereo(
-                    left: lData.assumingMemoryBound(to: Float.self),
-                    right: rData.assumingMemoryBound(to: Float.self),
-                    count: stereoCount
-                )
+                let lPtr = lData.assumingMemoryBound(to: Float.self)
+                let rPtr = rData.assumingMemoryBound(to: Float.self)
+                applyMidSideStereo(left: lPtr, right: rPtr, count: stereoCount)
+                if acousticActive {
+                    _ = applyConvolverAndSpatial(left: lPtr, right: rPtr, count: stereoCount)
+                }
             }
         }
 
@@ -1617,7 +1724,9 @@ public final class EqualizerDSP: @unchecked Sendable {
 
     /// Processes interleaved Float32 samples in place using pre-allocated per-channel scratch buffers.
     public func processInterleaved(samples: UnsafeMutablePointer<Float>, frames: Int, channels: Int) {
-        guard !plan.isBypass, frames > 0, channels > 0 else { return }
+        let eqActive = !plan.isBypass
+        let acousticActive = convolverSpatialState.isAnyActive
+        guard (eqActive || acousticActive), frames > 0, channels > 0 else { return }
         let processChannels = min(channels, min(channelDelays.count, channelScratch.count))
         guard processChannels > 0 else { return }
         let chunkCap = channelScratch[0].count
@@ -1633,7 +1742,11 @@ public final class EqualizerDSP: @unchecked Sendable {
                 }
                 channelScratch[ch].withUnsafeMutableBufferPointer { buf in
                     guard let base = buf.baseAddress else { return }
-                    applyBiquad(channel: ch, samples: base, count: chunkFrames)
+                    if eqActive {
+                        applyBiquad(channel: ch, samples: base, count: chunkFrames)
+                    } else {
+                        sanitizeNonFinite(base, count: chunkFrames)
+                    }
                 }
             }
 
@@ -1642,13 +1755,18 @@ public final class EqualizerDSP: @unchecked Sendable {
                     outer[0].withUnsafeMutableBufferPointer { lBuf in
                         outer[1].withUnsafeMutableBufferPointer { rBuf in
                             guard let lBase = lBuf.baseAddress, let rBase = rBuf.baseAddress else { return }
-                            applyMidSideStereo(left: lBase, right: rBase, count: chunkFrames)
+                            if eqActive {
+                                applyMidSideStereo(left: lBase, right: rBase, count: chunkFrames)
+                            }
+                            if acousticActive {
+                                _ = applyConvolverAndSpatial(left: lBase, right: rBase, count: chunkFrames)
+                            }
                         }
                     }
                 }
             }
 
-            if plan.loudnessNormalizationEnabled {
+            if eqActive && plan.loudnessNormalizationEnabled {
                 var maxRMS: Float = 0
                 var maxPeak: Float = 0
                 for ch in 0..<processChannels {
@@ -1665,7 +1783,11 @@ public final class EqualizerDSP: @unchecked Sendable {
             for ch in 0..<processChannels {
                 channelScratch[ch].withUnsafeMutableBufferPointer { buf in
                     guard let base = buf.baseAddress else { return }
-                    applyGainAndClip(channel: ch, samples: base, count: chunkFrames, activeChannels: processChannels)
+                    if eqActive {
+                        applyGainAndClip(channel: ch, samples: base, count: chunkFrames, activeChannels: processChannels)
+                    } else {
+                        clipOnly(base, count: chunkFrames)
+                    }
                 }
                 for f in 0..<chunkFrames {
                     samples[(offset + f) * channels + ch] = channelScratch[ch][f]
@@ -1995,7 +2117,10 @@ final class EqualizerTapController: @unchecked Sendable {
             || (settings.isEnabled && abs(trackReplayGainDB) >= 0.05)
             || pitchShift.isActive
         os_unfair_lock_unlock(lockPtr)
-        return eqActive || spectrumEnabledFlag.get() || silenceMonitorFlag.get()
+        return eqActive
+            || ConvolverSpatialRuntimeState.shared.isAnyActive
+            || spectrumEnabledFlag.get()
+            || silenceMonitorFlag.get()
     }
 
     func update(settings: EqualizerSettings) {
