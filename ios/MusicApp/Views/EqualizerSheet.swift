@@ -7,6 +7,7 @@ struct EqualizerSheet: View {
     @State private var showAutoEQPicker = false
     @State private var showParametricEQSheet = false
     @State private var showBatchLoudnessSheet = false
+    @State private var showConvolverSpatialSheet = false
 
     var body: some View {
         let settings = env.equalizerSettings
@@ -586,6 +587,31 @@ struct EqualizerSheet: View {
                         .buttonStyle(.plain)
 
                         Button {
+                            showConvolverSpatialSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "airpodspro.chargingcase.wireless.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(AppTheme.accentLavender)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("IR 脉冲卷积器与 AirPods 头部追踪")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                    Text("实时 FFT 卷积模拟胆机/音乐厅 · 导入 .wav IR · 空间声场")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.textTertiary)
+                            }
+                            .padding(16)
+                            .glassCard(cornerRadius: 22)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
                             showAutoEQPicker = true
                         } label: {
                             HStack(spacing: 12) {
@@ -642,6 +668,11 @@ struct EqualizerSheet: View {
         }
         .sheet(isPresented: $showBatchLoudnessSheet) {
             BatchLoudnessScannerSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showConvolverSpatialSheet) {
+            ConvolverAndSpatialSheet()
                 .environment(env)
                 .preferredColorScheme(env.appearanceMode.colorScheme)
         }

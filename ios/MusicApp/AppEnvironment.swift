@@ -693,6 +693,12 @@ final class AppEnvironment {
             await ControlCenterActionBridge.handle(action, env: self)
         }
         HapticBeatEngine.shared.attach(player: self.playerService)
+        ConvolverAndSpatialStore.shared.onAudioTapRequirementChanged = { [weak self] in
+            guard let self else { return }
+            let current = self.playerService.equalizerSettings
+            self.playerService.equalizerSettings = current
+        }
+        HeadTrackingSpatialService.shared.syncWithStore()
         self.audioRouteObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil,

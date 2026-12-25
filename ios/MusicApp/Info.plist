@@ -118,6 +118,8 @@
 	<string>用于离线语音转歌词，将冷门歌曲或播客音频自动识别为带时间戳的 .lrc 歌词。</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>用于读取您本机系统「音乐」中无 DRM 保护的本地歌曲以供播放。</string>
+	<key>NSMotionUsageDescription</key>
+	<string>用于 AirPods 空间头部追踪音频，根据头部转动实时调整双耳声场方位。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

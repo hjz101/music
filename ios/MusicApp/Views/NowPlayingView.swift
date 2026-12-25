@@ -54,6 +54,8 @@ struct NowPlayingView: View {
     @State private var showMetalVisualizerSheet = false
     @State private var showMetalFullScreenStage = false
     @State private var showArchitecturePickerSheet = false
+    @State private var showConvolverSpatialSheet = false
+    @State private var showStemsMixerSheet = false
     @State private var selectedEntityQuery: MusicEntityQuery?
     @State private var lrcImportError: String?
     @State private var lyricOffsetSeconds: Double = 0
@@ -444,6 +446,16 @@ struct NowPlayingView: View {
             )
             .environment(env)
             .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showConvolverSpatialSheet) {
+            ConvolverAndSpatialSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+        .sheet(isPresented: $showStemsMixerSheet) {
+            StemsMixerSheet(initialTrack: track)
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
         }
         .sheet(item: $selectedEntityQuery) { entityQuery in
             NavigationStack {
@@ -1762,6 +1774,30 @@ struct NowPlayingView: View {
                             showMoreTools = false
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                 showArchitecturePickerSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "airpodspro.chargingcase.wireless.fill",
+                            title: "IR 与空间追踪",
+                            subtitle: (ConvolverAndSpatialStore.shared.convolverEnabled || ConvolverAndSpatialStore.shared.headTrackingEnabled) ? "声学引擎已开" : "卷积/头部追踪",
+                            isActive: ConvolverAndSpatialStore.shared.convolverEnabled || ConvolverAndSpatialStore.shared.headTrackingEnabled
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showConvolverSpatialSheet = true
+                            }
+                        }
+
+                        moreToolTile(
+                            icon: "slider.horizontal.below.square.and.square.filled",
+                            title: "4 轨分轨台",
+                            subtitle: "人声/鼓/贝斯/伴奏",
+                            isActive: false
+                        ) {
+                            showMoreTools = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                showStemsMixerSheet = true
                             }
                         }
                     }

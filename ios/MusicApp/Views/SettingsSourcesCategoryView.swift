@@ -114,6 +114,7 @@ struct SettingsSourcesCategoryView: View {
     private enum ActiveSheet: String, Identifiable {
         case platformAccounts
         case pluginSubscriptionHub
+        case pluginStudio
         case addRemoteSource
         case remoteTranscode
         case networkProxy
@@ -242,6 +243,8 @@ struct SettingsSourcesCategoryView: View {
                     PlatformAccountsView(showsDismissButton: true)
                 case .pluginSubscriptionHub:
                     PluginSubscriptionHubSheet()
+                case .pluginStudio:
+                    PluginStudioSheet()
                 case .addRemoteSource:
                     AddRemoteSourceSheet()
                 case .remoteTranscode:
@@ -318,6 +321,17 @@ struct SettingsSourcesCategoryView: View {
                 subtitle: "管理 \(env.pluginManager.subscriptions.count) 个订阅 · 一键更新与按延迟自动排序"
             ) {
                 activeSheet = .pluginSubscriptionHub
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            SettingsFeatureRow(
+                icon: "chevron.left.forwardslash.chevron.right",
+                tint: AppTheme.accentLavender,
+                title: "Plugin Studio 音源开发调试工作台",
+                subtitle: "编辑 JS 音源 · MusicFree/LX/QT 校验 · 单步调试与 HTTP 抓包"
+            ) {
+                activeSheet = .pluginStudio
             }
 
             Divider().overlay(AppTheme.surfaceSubtle)

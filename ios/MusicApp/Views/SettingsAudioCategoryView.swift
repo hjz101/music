@@ -7,6 +7,9 @@ struct SettingsAudioCategoryView: View {
     private enum ActiveSheet: String, Identifiable {
         case equalizer
         case parametricEQ
+        case convolverSpatial
+        case hiResFormatDecoder
+        case stemsMixer
         case deviceAudioProfiles
         case batchLoudness
         case smartDJCrossfade
@@ -57,6 +60,12 @@ struct SettingsAudioCategoryView: View {
                     EqualizerSheet()
                 case .parametricEQ:
                     ParametricEQEditorSheet()
+                case .convolverSpatial:
+                    ConvolverAndSpatialSheet()
+                case .hiResFormatDecoder:
+                    HiResFormatDecoderSheet()
+                case .stemsMixer:
+                    StemsMixerSheet()
                 case .deviceAudioProfiles:
                     DeviceAudioProfileSheet()
                 case .batchLoudness:
@@ -156,6 +165,41 @@ struct SettingsAudioCategoryView: View {
                 subtitle: eqSubtitle
             ) {
                 activeSheet = .equalizer
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            SettingsFeatureRow(
+                icon: "airpodspro.chargingcase.wireless.fill",
+                tint: AppTheme.accentLavender,
+                title: "IR 脉冲卷积器与 AirPods 头部追踪",
+                subtitle: ConvolverAndSpatialStore.shared.convolverEnabled || ConvolverAndSpatialStore.shared.headTrackingEnabled
+                    ? "实时 FFT 卷积 / 空间声场运行中"
+                    : "4 套内置胆机/音乐厅 IR · 导入 .wav · 空间头部追踪"
+            ) {
+                activeSheet = .convolverSpatial
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            SettingsFeatureRow(
+                icon: "waveform.badge.magnifyingglass",
+                tint: AppTheme.accentMint,
+                title: "Hi-Res 格式软解内核（DSD / Opus）",
+                subtitle: "DSD64/128 端侧软解 · \(LosslessDecoderConfigStore.shared.dsdOutputSampleRate.shortLabel) · Ogg-Vorbis 索引"
+            ) {
+                activeSheet = .hiResFormatDecoder
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            SettingsFeatureRow(
+                icon: "slider.horizontal.below.square.and.square.filled",
+                tint: AppTheme.accentRose,
+                title: "4 轨 AI 分轨混音台（Stems）",
+                subtitle: "\(StemsConfigurationStore.shared.backendMode.shortLabel) · 人声/鼓/贝斯/伴奏独立推子与 Solo"
+            ) {
+                activeSheet = .stemsMixer
             }
 
             Divider().overlay(AppTheme.surfaceSubtle)
