@@ -45,6 +45,9 @@ private struct CompanionPopoverView: View {
     @State private var pluginURLInput: String = ""
     @State private var isDraggingSlider = false
     @State private var draftSeekTime: TimeInterval = 0
+    @State private var isHandoffExpanded = false
+    @State private var manualHandoffEndpoint: String = ""
+    @State private var remoteHandoffPairCode: String = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -100,6 +103,10 @@ private struct CompanionPopoverView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+
+            lanHandoffCompactSection
 
             Divider()
 
@@ -452,6 +459,159 @@ private struct CompanionPopoverView: View {
         if let msg = store.statusMessage, !msg.isEmpty { return msg }
         if case .failed(let err) = store.playerService.status { return "播放失败：\(err)" }
         return nil
+    }
+
+    @ViewBuilder
+    private var lanHandoffCompactSection: some View {
+        let bridge = store.handoffBridge
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isHandoffExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: bridge.isRunning ? "laptopcomputer.and.iphone" : "wifi.slash")
+                            .foregroundStyle(bridge.isRunning ? Color.accentColor : Color.secondary)
+                        Text("局域网接力（iPhone ↔ Mac）")
+                            .font(.caption.weight(.semibold))
+                        Text("· \(bridge.discoveredDevices.count) 台")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Image(systemName: isHandoffExpanded ? "chevron.down" : "chevron.up")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    if bridge.isRunning {
+                        bridge.refreshDiscovery()
+                    } else {
+                        bridge.start()
+                    }
+                } label: {
+                    Image(systemName: bridge.isRunning ? "arrow.clockwise" : "play.fill")
+                        .font(.caption2)
+                }
+                .buttonStyle(.borderless)
+                .help(bridge.isRunning ? "刷新附近 iPhone / iPad" : "启动局域网接力")
+            }
+
+            if isHandoffExpanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let endpoint = bridge.localEndpointString {
+                        HStack(spacing: 6) {
+                            Text("本机：\(endpoint)")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                            Spacer()
+                            Toggle("配对码 \(bridge.pairCode)", isOn: Binding(
+                                get: { bridge.requirePairCode },
+                                set: { bridge.requirePairCode = $0 }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .controlSize(.mini)
+                            .font(.caption2)
+                        }
+                    }
+
+                    if bridge.discoveredDevices.isEmpty {
+                        Text("正在发现同一 Wi-Fi 下的 iPhone / iPad…")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(bridge.discoveredDevices) { device in
+                            HStack(spacing: 6) {
+                                Image(systemName: device.role.systemImage)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(device.name)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    if let title = device.nowPlayingTitle, !title.isEmpty {
+                                        Text(title)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Button {
+                                    Task {
+                                        await store.handoffCurrentTrackToDevice(device, pairCodeOverride: remoteHandoffPairCode)
+                                    }
+                                } label: {
+                                    Image(systemName: "arrow.up.right.circle")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(store.playerService.currentTrack == nil || bridge.isSendingCommand)
+                                .help("接力当前歌曲到 \(device.name)")
+
+                                Button {
+                                    Task {
+                                        _ = await bridge.sendCommand(.previousTrack, to: device, pairCodeOverride: remoteHandoffPairCode)
+                                    }
+                                } label: {
+                                    Image(systemName: "backward.fill")
+                                }
+                                .buttonStyle(.borderless)
+
+                                Button {
+                                    Task {
+                                        _ = await bridge.sendCommand(.togglePlayPause, to: device, pairCodeOverride: remoteHandoffPairCode)
+                                    }
+                                } label: {
+                                    Image(systemName: device.isPlaying ? "pause.fill" : "play.fill")
+                                }
+                                .buttonStyle(.borderless)
+
+                                Button {
+                                    Task {
+                                        _ = await bridge.sendCommand(.nextTrack, to: device, pairCodeOverride: remoteHandoffPairCode)
+                                    }
+                                } label: {
+                                    Image(systemName: "forward.fill")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
+                    HStack(spacing: 4) {
+                        TextField("iPhone IP:端口", text: $manualHandoffEndpoint)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption2)
+                        TextField("配对码", text: $remoteHandoffPairCode)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption2)
+                            .frame(width: 56)
+                        Button("探测") {
+                            let target = manualHandoffEndpoint
+                            let code = remoteHandoffPairCode
+                            Task {
+                                let res = await bridge.sendCommand(.requestStatus, toManualEndpoint: target, pairCodeOverride: code)
+                                if case .failure(let err) = res {
+                                    store.statusMessage = "接力探测失败：\(err.localizedDescription)"
+                                }
+                            }
+                        }
+                        .controlSize(.mini)
+                        .disabled(manualHandoffEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.quaternary.opacity(0.25))
     }
 
     private func playModeSymbol(_ mode: PlayMode) -> String {

@@ -69,4 +69,81 @@ struct MacCompanionTests {
         store.performSearch()
         #expect(store.isSearching == false)
     }
+
+    @MainActor
+    @Test("MacCompanionStore dispatches incoming LAN handoff play, transport, and pairing verification")
+    func macCompanionStoreLANHandoffDispatch() async {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacCompanionHandoffTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = MacCompanionStore(inMemory: true, baseDirectory: dir)
+        await store.bootstrapIfNeeded()
+
+        let track = Track(
+            id: "handoff-42",
+            sourceId: "wy",
+            sourceKind: .plugin,
+            platformCode: .wy,
+            title: "夜曲",
+            artist: "周杰伦",
+            duration: 226
+        )
+
+        // Pairing code enforcement rejects mismatched token
+        store.handoffBridge.pairCode = "7788"
+        store.handoffBridge.requirePairCode = true
+        let rejected = store.handleIncomingHandoffEnvelope(
+            HandoffEnvelope(
+                senderDeviceId: "iphone-1",
+                senderName: "My iPhone",
+                senderRole: .ios,
+                pairCode: "0000",
+                command: .handoffPlay(track: track, positionSeconds: 64.5, autoplay: false)
+            )
+        )
+        #expect(rejected.ok == false)
+        #expect(store.playerService.currentTrack == nil)
+
+        // Matching pair code restores track + exact position cleanly
+        let accepted = store.handleIncomingHandoffEnvelope(
+            HandoffEnvelope(
+                senderDeviceId: "iphone-1",
+                senderName: "My iPhone",
+                senderRole: .ios,
+                pairCode: "7788",
+                command: .handoffPlay(track: track, positionSeconds: 64.5, autoplay: false)
+            )
+        )
+        #expect(accepted.ok == true)
+        #expect(store.playerService.currentTrack?.id == "handoff-42")
+        #expect(abs(store.playerService.currentTime - 64.5) < 0.01)
+        #expect(accepted.device?.role == .macOS)
+        #expect(accepted.device?.nowPlayingTitle == "夜曲")
+
+        // Volume and status commands update state cleanly
+        let volResp = store.handleIncomingHandoffEnvelope(
+            HandoffEnvelope(
+                senderDeviceId: "iphone-1",
+                senderName: "My iPhone",
+                senderRole: .ios,
+                pairCode: "7788",
+                command: .setVolume(0.65)
+            )
+        )
+        #expect(volResp.ok == true)
+        #expect(abs(store.playerService.alarmVolumeFactor - 0.65) < 0.01)
+
+        let statusResp = store.handleIncomingHandoffEnvelope(
+            HandoffEnvelope(
+                senderDeviceId: "iphone-1",
+                senderName: "My iPhone",
+                senderRole: .ios,
+                pairCode: "7788",
+                command: .requestStatus
+            )
+        )
+        #expect(statusResp.ok == true)
+        #expect(statusResp.device?.nowPlayingTitle == "夜曲")
+    }
 }
