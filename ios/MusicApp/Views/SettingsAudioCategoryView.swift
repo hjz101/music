@@ -4,8 +4,340 @@ import SwiftUI
 struct SettingsAudioCategoryView: View {
     @Environment(AppEnvironment.self) private var env
 
-    private enum ActiveSheet: String, Identifiable {
-        case equalizer
+    @State private var showEqualizerSheet = false
+
+    private var activeEQCurveGains: [Double] {
+        env.equalizerSettings.use10BandMode
+            ? env.equalizerSettings.tenBandGainsDB
+            : env.equalizerSettings.bandGainsDB
+    }
+
+    private var eqPillText: String {
+        let eq = env.equalizerSettings
+        let bands = eq.use10BandMode ? "10段" : "5段"
+        guard eq.isEffectivelyActive else { return "\(bands) · 直通" }
+        if eq.headphoneProfile != .none {
+            return "\(bands) · AutoEQ"
+        }
+        return "\(bands) · \(eq.preset.displayName)"
+    }
+
+    private var longAudioThresholdMinutes: Int {
+        Int((env.longAudioBookmarkStore.autoThresholdSeconds / 60.0).rounded())
+    }
+
+    private var gridColumns: [GridItem] {
+        [
+            GridItem(.flexible(), spacing: 14),
+            GridItem(.flexible(), spacing: 14)
+        ]
+    }
+
+    var body: some View {
+        ZStack {
+            SettingsBackdropView()
+
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    equalizerHeroCard
+
+                    coreAudioBentoGrid
+
+                    acousticLabStripCard
+
+                    morePlaybackBehaviorDrawer
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 156)
+            }
+        }
+        .navigationTitle("音频与声学")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showEqualizerSheet) {
+            EqualizerSheet()
+                .environment(env)
+                .preferredColorScheme(env.appearanceMode.colorScheme)
+        }
+    }
+
+    // MARK: - Top Hero: Equalizer & AutoEQ
+
+    private var equalizerHeroCard: some View {
+        Button {
+            showEqualizerSheet = true
+        } label: {
+            SettingsHeroVisualCard(
+                icon: "slider.horizontal.3",
+                tint: AppTheme.accentPrimary,
+                title: "均衡器与 AutoEQ",
+                pillText: eqPillText,
+                pillActive: env.equalizerSettings.isEffectivelyActive,
+                showsChevron: true
+            ) {
+                PlanDMiniEQWaveVisual(
+                    gainsDB: activeEQCurveGains,
+                    isActive: env.equalizerSettings.isEffectivelyActive
+                )
+            }
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    // MARK: - 2x2 Bento Grid (Quality Menu + 3 Core Toggles)
+
+    private var coreAudioBentoGrid: some View {
+        LazyVGrid(columns: gridColumns, spacing: 14) {
+            Menu {
+                ForEach(AudioQuality.allCases, id: \.self) { quality in
+                    Button {
+                        env.playerService.preferredQuality = quality
+                    } label: {
+                        if quality == env.playerService.preferredQuality {
+                            Label(quality.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(quality.displayName)
+                        }
+                    }
+                }
+            } label: {
+                SettingsBentoSquareCard(
+                    icon: "hifispeaker.fill",
+                    tint: AppTheme.accentLavender,
+                    title: "默认在线音质",
+                    pillText: env.playerService.preferredQuality.displayName,
+                    minHeight: 110,
+                    trailingSymbol: "chevron.up.chevron.down"
+                )
+            }
+            .buttonStyle(TactileScaleButtonStyle())
+
+            SettingsBentoToggleTile(
+                icon: "speaker.wave.2.fill",
+                tint: AppTheme.accentPrimary,
+                title: "多应用混音",
+                isOn: Binding(
+                    get: { env.allowMixWithOtherApps },
+                    set: { env.allowMixWithOtherApps = $0 }
+                )
+            )
+
+            SettingsBentoToggleTile(
+                icon: "arrow.down.circle.fill",
+                tint: AppTheme.accentMint,
+                title: "边听边存",
+                isOn: Binding(
+                    get: { env.cacheWhilePlayingEnabled },
+                    set: { env.cacheWhilePlayingEnabled = $0 }
+                )
+            )
+
+            SettingsBentoToggleTile(
+                icon: "infinity.circle.fill",
+                tint: AppTheme.accentSecondary,
+                title: "无缝播放",
+                isOn: Binding(
+                    get: { env.gaplessPlaybackEnabled && env.crossfadeDuration <= 0 },
+                    set: { enabled in
+                        env.gaplessPlaybackEnabled = enabled
+                        if enabled { env.nextTrackPreloadEnabled = true }
+                    }
+                )
+            )
+        }
+    }
+
+    // MARK: - Stratified Acoustic Lab Entry
+
+    private var acousticLabStripCard: some View {
+        NavigationLink {
+            SettingsAcousticLabView()
+        } label: {
+            SettingsTagPillStripCard(
+                icon: "waveform.badge.magnifyingglass",
+                tint: .indigo,
+                title: "发烧声学实验室",
+                tags: ["PEQ", "IR 卷积", "DSD", "4 轨分轨"],
+                badgeText: "8 项引擎"
+            )
+        }
+        .buttonStyle(TactileScaleButtonStyle())
+    }
+
+    // MARK: - Compact Collapsible Drawer: More Playback Behavior
+
+    private var morePlaybackBehaviorDrawer: some View {
+        CollapsibleSettingsDrawer(
+            icon: "gearshape.2.fill",
+            tint: AppTheme.accentPrimary,
+            title: "更多播放行为",
+            pillText: "9 项"
+        ) {
+            Toggle(
+                isOn: Binding(
+                    get: { env.playerService.preferExternalResolvers },
+                    set: { newValue in
+                        env.playerService.preferExternalResolvers = newValue
+                        env.downloadManager.preferExternalResolvers = newValue
+                    }
+                )
+            ) {
+                Text("优先使用独立解析源（LX / QT）")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            HStack {
+                Text("切歌淡入淡出")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                Spacer()
+                Picker(
+                    "淡入淡出",
+                    selection: Binding(
+                        get: { env.crossfadeDuration },
+                        set: { env.crossfadeDuration = $0 }
+                    )
+                ) {
+                    Text("关").tag(0.0 as TimeInterval)
+                    Text("1.5s").tag(1.5 as TimeInterval)
+                    Text("3s").tag(3.0 as TimeInterval)
+                    Text("5s").tag(5.0 as TimeInterval)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 188)
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.nextTrackPreloadEnabled },
+                    set: { env.nextTrackPreloadEnabled = $0 }
+                )
+            ) {
+                Text("下一首智能预加载")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.spectrumVisualizerEnabled },
+                    set: { env.spectrumVisualizerEnabled = $0 }
+                )
+            ) {
+                Text("实时音频频谱可视化")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            HStack {
+                Text("长音频自动断点阈值")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                Spacer(minLength: 6)
+                Menu {
+                    ForEach([5, 10, 15, 30, 60], id: \.self) { minutes in
+                        let seconds = TimeInterval(minutes * 60)
+                        Button {
+                            env.longAudioBookmarkStore.autoThresholdSeconds = seconds
+                        } label: {
+                            if longAudioThresholdMinutes == minutes {
+                                Label("\(minutes) 分钟", systemImage: "checkmark")
+                            } else {
+                                Text("\(minutes) 分钟")
+                            }
+                        }
+                    }
+                } label: {
+                    SettingsCompactPill(text: "\(longAudioThresholdMinutes) 分钟", tint: AppTheme.accentPrimary)
+                }
+            }
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.shakeToSkipEnabled },
+                    set: { env.shakeToSkipEnabled = $0 }
+                )
+            ) {
+                Text("摇一摇切歌")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.keepScreenAwakeOnNowPlaying },
+                    set: { env.keepScreenAwakeOnNowPlaying = $0 }
+                )
+            ) {
+                Text("播放页 / 歌词页防息屏常亮")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.audioRoutePolicy.pauseOnHeadphonesDisconnect },
+                    set: { enabled in
+                        var next = env.audioRoutePolicy
+                        next.pauseOnHeadphonesDisconnect = enabled
+                        env.audioRoutePolicy = next
+                    }
+                )
+            ) {
+                Text("耳机/蓝牙断开时自动暂停")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+            .tint(AppTheme.accentPrimary)
+
+            Divider().overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { env.audioRoutePolicy.resumeOnHeadphonesConnect },
+                    set: { enabled in
+                        var next = env.audioRoutePolicy
+                        next.resumeOnHeadphonesConnect = enabled
+                        env.audioRoutePolicy = next
+                    }
+                )
+            ) {
+                Text("连接耳机/蓝牙时自动续播")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+            .tint(AppTheme.accentPrimary)
+        }
+    }
+}
+
+// MARK: - Acoustic Lab Sub-View (2-Column Large Visual Tiles)
+
+struct SettingsAcousticLabView: View {
+    @Environment(AppEnvironment.self) private var env
+
+    private enum LabSheet: String, Identifiable {
         case parametricEQ
         case convolverSpatial
         case hiResFormatDecoder
@@ -17,20 +349,28 @@ struct SettingsAudioCategoryView: View {
         var id: String { rawValue }
     }
 
-    @State private var activeSheet: ActiveSheet?
+    @State private var activeSheet: LabSheet?
 
-    private var eqSubtitle: String {
-        let eq = env.equalizerSettings
-        let bands = eq.use10BandMode ? "10 段" : "5 段"
-        guard eq.isEffectivelyActive else { return "\(bands) EQ · 直通（已关闭）" }
-        if eq.headphoneProfile != .none {
-            return "\(bands) EQ · \(eq.preset.displayName) · AutoEQ 已开"
-        }
-        return "\(bands) EQ · \(eq.preset.displayName)"
+    private var gridColumns: [GridItem] {
+        [
+            GridItem(.flexible(), spacing: 14),
+            GridItem(.flexible(), spacing: 14)
+        ]
     }
 
-    private var longAudioThresholdMinutes: Int {
-        Int((env.longAudioBookmarkStore.autoThresholdSeconds / 60.0).rounded())
+    private var peqPillText: String {
+        let eq = env.equalizerSettings
+        guard eq.parametricEQEnabled else { return "参数曲线" }
+        let activeCount = eq.parametricBands.filter(\.isActive).count
+        return activeCount > 0 ? "\(activeCount) 频点" : "已启用"
+    }
+
+    private var convolverPillText: String {
+        let store = ConvolverAndSpatialStore.shared
+        if store.convolverEnabled || store.headTrackingEnabled {
+            return "运行中"
+        }
+        return "4 套 IR"
     }
 
     var body: some View {
@@ -38,26 +378,84 @@ struct SettingsAudioCategoryView: View {
             SettingsBackdropView()
 
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    qualityAndResolverCard
+                LazyVGrid(columns: gridColumns, spacing: 14) {
+                    labTile(
+                        icon: "slider.vertical.3",
+                        tint: AppTheme.accentPrimary,
+                        title: "参数均衡 PEQ",
+                        pillText: peqPillText,
+                        pillActive: env.equalizerSettings.parametricEQEnabled,
+                        sheet: .parametricEQ
+                    )
 
-                    acousticsToolsCard
+                    labTile(
+                        icon: "airpodspro.chargingcase.wireless.fill",
+                        tint: AppTheme.accentLavender,
+                        title: "IR 卷积与追踪",
+                        pillText: convolverPillText,
+                        pillActive: ConvolverAndSpatialStore.shared.convolverEnabled || ConvolverAndSpatialStore.shared.headTrackingEnabled,
+                        sheet: .convolverSpatial
+                    )
 
-                    playbackTogglesCard
+                    labTile(
+                        icon: "waveform.badge.magnifyingglass",
+                        tint: AppTheme.accentMint,
+                        title: "DSD 软解内核",
+                        pillText: LosslessDecoderConfigStore.shared.dsdOutputSampleRate.shortLabel,
+                        sheet: .hiResFormatDecoder
+                    )
+
+                    labTile(
+                        icon: "slider.horizontal.below.square.and.square.filled",
+                        tint: AppTheme.accentRose,
+                        title: "4 轨 AI 分轨",
+                        pillText: StemsConfigurationStore.shared.backendMode.shortLabel,
+                        sheet: .stemsMixer
+                    )
+
+                    labTile(
+                        icon: "headphones.circle.fill",
+                        tint: .indigo,
+                        title: "分设备配置",
+                        pillText: "路由预设",
+                        sheet: .deviceAudioProfiles
+                    )
+
+                    labTile(
+                        icon: "dial.medium.fill",
+                        tint: .orange,
+                        title: "批量 LUFS",
+                        pillText: "响度平衡",
+                        sheet: .batchLoudness
+                    )
+
+                    labTile(
+                        icon: "dial.high.fill",
+                        tint: AppTheme.accentSecondary,
+                        title: "智能 DJ 混音",
+                        pillText: "BPM 衔接",
+                        sheet: .smartDJCrossfade
+                    )
+
+                    labTile(
+                        icon: "tuningfork",
+                        tint: AppTheme.accentRose,
+                        title: "升降调与 A-B",
+                        pillText: "移调复读",
+                        sheet: .pitchAndAB
+                    )
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 10)
                 .padding(.bottom, 156)
             }
         }
-        .navigationTitle("音频与声学")
+        .navigationTitle("发烧声学实验室")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .sheet(item: $activeSheet) { sheet in
             Group {
                 switch sheet {
-                case .equalizer:
-                    EqualizerSheet()
                 case .parametricEQ:
                     ParametricEQEditorSheet()
                 case .convolverSpatial:
@@ -81,440 +479,31 @@ struct SettingsAudioCategoryView: View {
         }
     }
 
-    // MARK: - Quality & Resolver Priority
-
-    private var qualityAndResolverCard: some View {
-        VStack(spacing: 14) {
-            HStack {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(AppTheme.accentLavender.opacity(0.16))
-                            .frame(width: 34, height: 34)
-                        Image(systemName: "hifispeaker.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.accentLavender)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("默认在线音质")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        Text("播歌与离线下载默认优先请求的音质档位")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.textSecondary)
-                    }
-                }
-                Spacer(minLength: 6)
-                Menu {
-                    ForEach(AudioQuality.allCases, id: \.self) { quality in
-                        Button {
-                            env.playerService.preferredQuality = quality
-                        } label: {
-                            if quality == env.playerService.preferredQuality {
-                                Label(quality.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(quality.displayName)
-                            }
-                        }
-                    }
-                } label: {
-                    Text(env.playerService.preferredQuality.displayName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accentPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(AppTheme.surfacePill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                }
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.playerService.preferExternalResolvers },
-                    set: { newValue in
-                        env.playerService.preferExternalResolvers = newValue
-                        env.downloadManager.preferExternalResolvers = newValue
-                    }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("优先使用独立解析源（LX / QT）")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("优先通过高音质直链解析脚本取流，失败自动回退原目录源")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
+    private func labTile(
+        icon: String,
+        tint: Color,
+        title: String,
+        pillText: String,
+        pillActive: Bool = true,
+        sheet: LabSheet
+    ) -> some View {
+        Button {
+            activeSheet = sheet
+        } label: {
+            SettingsBentoSquareCard(
+                icon: icon,
+                tint: tint,
+                title: title,
+                pillText: pillText,
+                pillActive: pillActive,
+                minHeight: 124
+            )
         }
-        .padding(14)
-        .glassCard(cornerRadius: 22)
-    }
-
-    // MARK: - Acoustics & DSP Tools
-
-    private var acousticsToolsCard: some View {
-        VStack(spacing: 14) {
-            SettingsFeatureRow(
-                icon: "slider.horizontal.3",
-                tint: AppTheme.accentPrimary,
-                title: "均衡器（5/10 段 EQ）与 AutoEQ",
-                subtitle: eqSubtitle
-            ) {
-                activeSheet = .equalizer
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "airpodspro.chargingcase.wireless.fill",
-                tint: AppTheme.accentLavender,
-                title: "IR 脉冲卷积器与 AirPods 头部追踪",
-                subtitle: ConvolverAndSpatialStore.shared.convolverEnabled || ConvolverAndSpatialStore.shared.headTrackingEnabled
-                    ? "实时 FFT 卷积 / 空间声场运行中"
-                    : "4 套内置胆机/音乐厅 IR · 导入 .wav · 空间头部追踪"
-            ) {
-                activeSheet = .convolverSpatial
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "waveform.badge.magnifyingglass",
-                tint: AppTheme.accentMint,
-                title: "Hi-Res 格式软解内核（DSD / Opus）",
-                subtitle: "DSD64/128 端侧软解 · \(LosslessDecoderConfigStore.shared.dsdOutputSampleRate.shortLabel) · Ogg-Vorbis 索引"
-            ) {
-                activeSheet = .hiResFormatDecoder
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "slider.horizontal.below.square.and.square.filled",
-                tint: AppTheme.accentRose,
-                title: "4 轨 AI 分轨混音台（Stems）",
-                subtitle: "\(StemsConfigurationStore.shared.backendMode.shortLabel) · 人声/鼓/贝斯/伴奏独立推子与 Solo"
-            ) {
-                activeSheet = .stemsMixer
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "slider.vertical.3",
-                tint: AppTheme.accentSecondary,
-                title: "可视化参数均衡器（PEQ）与交叉馈送",
-                subtitle: "拖拽频点/Q 值曲线 · 耳机交叉馈送 · 声道平衡与单声道"
-            ) {
-                activeSheet = .parametricEQ
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "headphones.circle",
-                tint: AppTheme.accentLavender,
-                title: "分设备音频配置",
-                subtitle: "按耳机 / 车载路由自动切换 AutoEQ、增益与静音裁切"
-            ) {
-                activeSheet = .deviceAudioProfiles
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "dial.medium.fill",
-                tint: AppTheme.accentMint,
-                title: "整库 / 整专辑批量 LUFS 响度扫描",
-                subtitle: "后台批量计算单曲与专辑 Album Gain，拉平切歌响度"
-            ) {
-                activeSheet = .batchLoudness
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "dial.high.fill",
-                tint: AppTheme.accentRose,
-                title: "BPM 检测与智能 DJ 节拍混音",
-                subtitle: "按拍点对齐淡入淡出过渡，预览双碟混音衔接"
-            ) {
-                activeSheet = .smartDJCrossfade
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            SettingsFeatureRow(
-                icon: "tuningfork",
-                tint: AppTheme.accentPrimary,
-                title: "升降调、变速与 A-B 循环复读",
-                subtitle: "半音移调不变速 · 乐器扒谱 / 外语练耳 A-B 区间复读"
-            ) {
-                activeSheet = .pitchAndAB
-            }
-        }
-        .padding(14)
-        .glassCard(cornerRadius: 22)
-    }
-
-    // MARK: - Playback & Device Interaction Toggles
-
-    private var playbackTogglesCard: some View {
-        VStack(spacing: 14) {
-            Toggle(
-                isOn: Binding(
-                    get: { env.allowMixWithOtherApps },
-                    set: { env.allowMixWithOtherApps = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("允许多应用同时播放")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("开启后可与视频、导航、游戏等其他应用同时出声")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.cacheWhilePlayingEnabled },
-                    set: { env.cacheWhilePlayingEnabled = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("边听边存")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text(env.cacheWhilePlayingEnabled ? "播完自动缓存音频，重听与离线保存免重复耗流" : "已关闭，在线播歌不写入本地流媒体缓存")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("切歌淡入淡出")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text(env.crossfadeDuration > 0 ? "曲尾与新歌平滑过渡 \(String(format: "%.1f", env.crossfadeDuration)) 秒" : "已关闭")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-                Spacer()
-                Picker(
-                    "淡入淡出",
-                    selection: Binding(
-                        get: { env.crossfadeDuration },
-                        set: { env.crossfadeDuration = $0 }
-                    )
-                ) {
-                    Text("关").tag(0.0 as TimeInterval)
-                    Text("1.5s").tag(1.5 as TimeInterval)
-                    Text("3s").tag(3.0 as TimeInterval)
-                    Text("5s").tag(5.0 as TimeInterval)
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 188)
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.gaplessPlaybackEnabled && env.crossfadeDuration <= 0 },
-                    set: { enabled in
-                        env.gaplessPlaybackEnabled = enabled
-                        if enabled { env.nextTrackPreloadEnabled = true }
-                    }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("真无缝播放（Gapless）")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text(env.crossfadeDuration > 0 ? "开启后将自动关闭淡入淡出，实现 Live / 古典曲目零停顿衔接" : "队列采样级预衔接，曲目过渡零缝隙（含沙盒本地音乐）")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentMint)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.nextTrackPreloadEnabled },
-                    set: { env.nextTrackPreloadEnabled = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("下一首智能预加载")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("曲尾 20 秒提前解析并预缓冲下一首，切歌几乎零停顿")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.spectrumVisualizerEnabled },
-                    set: { env.spectrumVisualizerEnabled = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("实时音频频谱可视化")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("基于 Accelerate FFT 驱动播放页与驾驶模式频谱条（退后台自动休眠）")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("长音频自动断点续播阈值")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("超过 \(longAudioThresholdMinutes) 分钟的播客 / 有声书 / Live 自动记忆播放进度")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-                Spacer(minLength: 6)
-                Menu {
-                    ForEach([5, 10, 15, 30, 60], id: \.self) { minutes in
-                        let seconds = TimeInterval(minutes * 60)
-                        Button {
-                            env.longAudioBookmarkStore.autoThresholdSeconds = seconds
-                        } label: {
-                            if longAudioThresholdMinutes == minutes {
-                                Label("\(minutes) 分钟", systemImage: "checkmark")
-                            } else {
-                                Text("\(minutes) 分钟")
-                            }
-                        }
-                    }
-                } label: {
-                    Text("\(longAudioThresholdMinutes) 分钟")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.accentPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(AppTheme.surfacePill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
-                }
-            }
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.shakeToSkipEnabled },
-                    set: { env.shakeToSkipEnabled = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("摇一摇切歌")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("正在播放时晃动设备自动切换下一首（1.5 秒防抖）")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.keepScreenAwakeOnNowPlaying },
-                    set: { env.keepScreenAwakeOnNowPlaying = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("播放页 / 歌词页防息屏常亮")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("展开播放页或看歌词时保持屏幕常亮（退出或切后台自动恢复）")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.audioRoutePolicy.pauseOnHeadphonesDisconnect },
-                    set: { enabled in
-                        var next = env.audioRoutePolicy
-                        next.pauseOnHeadphonesDisconnect = enabled
-                        env.audioRoutePolicy = next
-                    }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("耳机/蓝牙断开时自动暂停")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("拔出有线耳机或断开蓝牙音频时避免外放")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
-
-            Divider().overlay(AppTheme.surfaceSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { env.audioRoutePolicy.resumeOnHeadphonesConnect },
-                    set: { enabled in
-                        var next = env.audioRoutePolicy
-                        next.resumeOnHeadphonesConnect = enabled
-                        env.audioRoutePolicy = next
-                    }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("连接耳机/蓝牙时自动续播")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text("仅在已有暂停曲目且接入蓝牙/有线耳机或车载音频时自动恢复播放")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            }
-            .tint(AppTheme.accentPrimary)
-        }
-        .padding(14)
-        .glassCard(cornerRadius: 22)
+        .buttonStyle(TactileScaleButtonStyle())
     }
 }
 
-// MARK: - Shared Settings Components
+// MARK: - Shared Settings Components (Preserved for Sibling Category Views)
 
 enum SettingsFormatters {
     static func formatByteSize(_ bytes: Int64) -> String {

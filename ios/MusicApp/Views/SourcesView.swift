@@ -4,6 +4,7 @@ import SwiftUI
 struct SourcesView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     var showsDismissButton: Bool = false
 
     private enum HubActiveSheet: String, Identifiable {
@@ -28,12 +29,12 @@ struct SourcesView: View {
         env.pluginManager.installedPlugins.filter(\.isEnabled).count
     }
 
-    private var totalPluginsCount: Int {
-        env.pluginManager.installedPlugins.count
-    }
-
     private var remoteSourcesCount: Int {
         env.remoteLibraryManager.sources.count
+    }
+
+    private var onlineSourcesCount: Int {
+        enabledPluginsCount + remoteSourcesCount
     }
 
     private var activeEQCurveGains: [Double] {
@@ -42,32 +43,36 @@ struct SourcesView: View {
             : env.equalizerSettings.bandGainsDB
     }
 
-    // MARK: - Live Category Subtitles
-
-    private var audioCategorySubtitle: String {
-        let bands = env.equalizerSettings.use10BandMode ? "10段 EQ" : "5段 EQ"
-        return "\(bands) · PEQ · 批量 LUFS · BPM 混音 · \(env.playerService.preferredQuality.displayName)"
-    }
-
-    private var sourcesCategorySubtitle: String {
-        if totalPluginsCount == 0 && remoteSourcesCount == 0 {
-            return "平台账号 · JS 插件 · 远端网盘 · 代理 · Wi-Fi 传歌"
+    private var shortQualityLabel: String {
+        switch env.playerService.preferredQuality {
+        case .q128k: return "128k"
+        case .q320k: return "320k"
+        case .flac: return "FLAC"
+        case .flac24bit: return "24bit"
+        case .hires: return "Hi-Res"
+        case .atmos: return "全景声"
+        case .atmosPlus: return "臻品全景"
+        case .master: return "母带"
         }
-        return "插件 \(enabledPluginsCount)/\(totalPluginsCount) · 远端 \(remoteSourcesCount) 个 · 代理 · Wi-Fi 传歌"
     }
 
-    private var appearanceCategorySubtitle: String {
-        "\(env.skinTheme.displayName) · 字体 · 桌面图标 · 外语注音 · 语音转歌词"
+    private var audioHeroPill: String {
+        let bands = env.equalizerSettings.use10BandMode ? "10段 EQ" : "5段 EQ"
+        return "\(bands) · \(shortQualityLabel)"
     }
 
-    private var libraryBackupCategorySubtitle: String {
-        let cacheTag = cacheUsageBytes > 0 ? "缓存 \(SettingsFormatters.formatByteSize(cacheUsageBytes))" : "存储体检"
-        return "\(cacheTag) · 加密备份 · 查重 · 规则歌单 · 车载导出"
+    private var storageUsageRatio: Double {
+        let cap = max(1.0, Double(env.streamCacheManager.maxBytes))
+        return min(1.0, max(0.0, Double(cacheUsageBytes) / cap))
     }
 
-    private var hardwareToolsCategorySubtitle: String {
-        let remoteTag = env.lanWebRemoteServer.isRunning ? "遥控运行中" : "网页遥控"
-        return "定时闹钟 · 黑胶时钟 · NFC · \(remoteTag) · Mac 接力"
+    private var storageHeroPill: String {
+        cacheUsageBytes > 0 ? SettingsFormatters.formatByteSize(cacheUsageBytes) : "已清理"
+    }
+
+    private var themeSwatchTriplet: (Color, Color, Color) {
+        let orbs = env.skinTheme.ambientOrbs(isDark: colorScheme == .dark)
+        return (env.skinTheme.primaryColor, env.skinTheme.secondaryColor, orbs.2)
     }
 
     var body: some View {
@@ -77,11 +82,9 @@ struct SourcesView: View {
 
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        quickCommandAndOfflineBar
+                        experienceModesCapsuleBar
 
-                        bentoDashboardGrid
-
-                        categoriesHubSection
+                        planDHomeCardsStack
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 10)
@@ -106,13 +109,13 @@ struct SourcesView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Button {
                             showQuickCommandPalette = true
                         } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.body.weight(.semibold))
+                            circularGlassToolbarGlyph(systemName: "magnifyingglass")
                         }
+                        .buttonStyle(.plain)
                         .accessibilityLabel("快捷指令与设置搜索")
 
                         importSourceToolbarMenu
@@ -154,291 +157,145 @@ struct SourcesView: View {
         }
     }
 
-    // MARK: - Top Quick Command & Experience Mode Bar
+    // MARK: - Top Slim Floating Capsule (Pure Offline | Animated Artwork)
 
-    private var quickCommandAndOfflineBar: some View {
+    private var experienceModesCapsuleBar: some View {
         let modes = AppExperienceModesStore.shared
-        return VStack(spacing: 10) {
-            Button {
-                showQuickCommandPalette = true
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.accentPrimary)
-                    Text("搜索设置项或快捷指令（PEQ / SMB / 代理 / 接力 / 离线…）")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Text("⌘K")
-                        .font(.caption2.monospaced().weight(.bold))
-                        .foregroundStyle(AppTheme.textTertiary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(AppTheme.surfaceRow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .glassCard(cornerRadius: 18)
-            }
-            .buttonStyle(.plain)
-
-            HStack(spacing: 10) {
-                Toggle(
-                    isOn: Binding(
-                        get: { modes.pureOfflineModeEnabled },
-                        set: { modes.pureOfflineModeEnabled = $0 }
-                    )
-                ) {
-                    Label("纯享离线模式", systemImage: "airplane.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                }
-                .tint(AppTheme.accentMint)
-
-                Divider().frame(height: 18)
-
-                Toggle(
-                    isOn: Binding(
-                        get: { modes.animatedArtworkEnabled },
-                        set: { modes.animatedArtworkEnabled = $0 }
-                    )
-                ) {
-                    Label("动态封面", systemImage: "sparkles.tv")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                }
-                .tint(AppTheme.accentLavender)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .glassCard(cornerRadius: 16)
-        }
-    }
-
-    // MARK: - Compact 2-Column Bento Dashboard Grid
-
-    private var bentoDashboardGrid: some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 12),
-            GridItem(.flexible(), spacing: 12)
-        ]
-
-        return LazyVGrid(columns: columns, spacing: 12) {
-            equalizerBentoTile
-            sourcesSummaryBentoTile
-        }
-    }
-
-    private var equalizerBentoTile: some View {
-        let isActive = env.equalizerSettings.isEffectivelyActive
-        let eqModeLabel = env.equalizerSettings.use10BandMode ? "10 段 EQ" : "5 段 EQ"
-        let statusText: String = {
-            if !isActive { return "直通（已关闭）" }
-            if env.equalizerSettings.headphoneProfile != .none {
-                return "\(env.equalizerSettings.preset.displayName) · AutoEQ"
-            }
-            return env.equalizerSettings.preset.displayName
-        }()
-
-        return Button {
-            activeHubSheet = .equalizer
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(AppTheme.accentPrimary.opacity(0.16))
-                            .frame(width: 34, height: 34)
-                        Image(systemName: "slider.vertical.3")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.primaryGradient)
-                    }
-                    Spacer()
-                    GlassBadge(
-                        text: isActive ? "已启用" : "直通",
-                        tint: isActive ? AppTheme.accentPrimary : AppTheme.textTertiary
-                    )
-                }
-
-                Spacer(minLength: 8)
-
-                BentoEQCurvePreview(gainsDB: activeEQCurveGains, isActive: isActive)
-                    .frame(height: 30)
-                    .padding(.bottom, 8)
-
-                Text("\(eqModeLabel) · AutoEQ")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .lineLimit(1)
-                Text(statusText)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(AppTheme.textPrimary)
-                    .lineLimit(1)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 142, alignment: .leading)
-            .glassCard(cornerRadius: 22, tint: AppTheme.accentPrimary)
-        }
-        .buttonStyle(TactileScaleButtonStyle())
-    }
-
-    private var sourcesSummaryBentoTile: some View {
-        let subsCount = env.pluginManager.subscriptions.count
-        let total = totalPluginsCount + remoteSourcesCount
-
-        return NavigationLink {
-            SettingsSourcesCategoryView()
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(AppTheme.accentMint.opacity(0.16))
-                            .frame(width: 34, height: 34)
-                        Image(systemName: "puzzlepiece.extension.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.mintGradient)
-                    }
-                    Spacer()
-                    GlassBadge(
-                        text: total > 0 ? "\(enabledPluginsCount + remoteSourcesCount) 在线" : "待配置",
-                        tint: total > 0 ? AppTheme.accentMint : AppTheme.textTertiary
-                    )
-                }
-
-                Spacer(minLength: 8)
-
-                HStack(spacing: 6) {
-                    Text("\(totalPluginsCount) 插件")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(AppTheme.textSecondary)
-                    Text("·")
-                        .foregroundStyle(AppTheme.textTertiary)
-                    Text("\(remoteSourcesCount) 远端")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(AppTheme.textSecondary)
-                    if subsCount > 0 {
-                        Text("· \(subsCount) 订阅")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(AppTheme.textSecondary)
-                    }
-                }
-                .lineLimit(1)
-                .padding(.bottom, 8)
-
-                Text("音源与网盘")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .lineLimit(1)
-                Text(total > 0 ? "管理插件与远端" : "导入插件或 NAS")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(AppTheme.textPrimary)
-                    .lineLimit(1)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 142, alignment: .leading)
-            .glassCard(cornerRadius: 22, tint: AppTheme.accentMint)
-        }
-        .buttonStyle(TactileScaleButtonStyle())
-    }
-
-    // MARK: - 5-Category Hub Cards
-
-    private var categoriesHubSection: some View {
-        VStack(spacing: 12) {
-            categoryHubCard(
-                icon: "waveform.and.person.filled",
-                tint: AppTheme.accentPrimary,
-                title: "音频与声学",
-                subtitle: audioCategorySubtitle
+        return HStack(spacing: 10) {
+            Toggle(
+                isOn: Binding(
+                    get: { modes.pureOfflineModeEnabled },
+                    set: { modes.pureOfflineModeEnabled = $0 }
+                )
             ) {
+                Label("纯离线模式", systemImage: "airplane.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.88)
+            }
+            .tint(AppTheme.accentMint)
+
+            Divider()
+                .frame(height: 18)
+                .overlay(AppTheme.surfaceSubtle)
+
+            Toggle(
+                isOn: Binding(
+                    get: { modes.animatedArtworkEnabled },
+                    set: { modes.animatedArtworkEnabled = $0 }
+                )
+            ) {
+                Label("动态封面", systemImage: "sparkles.tv")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.88)
+            }
+            .tint(AppTheme.accentLavender)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .glassCard(cornerRadius: 20)
+    }
+
+    // MARK: - 5 Spacious Plan D Full-Width Hero Visual Cards
+
+    private var planDHomeCardsStack: some View {
+        let swatches = themeSwatchTriplet
+
+        return VStack(spacing: 16) {
+            NavigationLink {
                 SettingsAudioCategoryView()
+            } label: {
+                SettingsHeroVisualCard(
+                    icon: "waveform.and.person.filled",
+                    tint: AppTheme.accentPrimary,
+                    title: "音频与声学",
+                    pillText: audioHeroPill
+                ) {
+                    PlanDMiniEQWaveVisual(
+                        gainsDB: activeEQCurveGains,
+                        isActive: env.equalizerSettings.isEffectivelyActive
+                    )
+                }
             }
+            .buttonStyle(TactileScaleButtonStyle())
 
-            categoryHubCard(
-                icon: "externaldrive.connected.to.line.below.fill",
-                tint: AppTheme.accentMint,
-                title: "音源与网盘",
-                subtitle: sourcesCategorySubtitle
-            ) {
+            NavigationLink {
                 SettingsSourcesCategoryView()
+            } label: {
+                SettingsHeroVisualCard(
+                    icon: "externaldrive.connected.to.line.below.fill",
+                    tint: AppTheme.accentMint,
+                    title: "音源与网盘",
+                    pillText: "\(onlineSourcesCount) 源在线",
+                    pillActive: onlineSourcesCount > 0
+                ) {
+                    PlanDMiniStatusDotsVisual(onlineCount: onlineSourcesCount)
+                }
             }
+            .buttonStyle(TactileScaleButtonStyle())
 
-            categoryHubCard(
-                icon: "paintpalette.fill",
-                tint: AppTheme.accentRose,
-                title: "外观与歌词",
-                subtitle: appearanceCategorySubtitle
-            ) {
+            NavigationLink {
                 SettingsAppearanceCategoryView()
+            } label: {
+                SettingsHeroVisualCard(
+                    icon: "paintpalette.fill",
+                    tint: AppTheme.accentLavender,
+                    title: "外观与歌词",
+                    pillText: NowPlayingArchitectureStore.shared.layout.displayName
+                ) {
+                    PlanDMiniThemeSwatchesVisual(
+                        primary: swatches.0,
+                        secondary: swatches.1,
+                        tertiary: swatches.2
+                    )
+                }
             }
+            .buttonStyle(TactileScaleButtonStyle())
 
-            categoryHubCard(
-                icon: "externaldrive.badge.icloud",
-                tint: AppTheme.accentSecondary,
-                title: "曲库与备份",
-                subtitle: libraryBackupCategorySubtitle
-            ) {
+            NavigationLink {
                 SettingsLibraryBackupCategoryView()
+            } label: {
+                SettingsHeroVisualCard(
+                    icon: "externaldrive.badge.icloud",
+                    tint: AppTheme.accentRose,
+                    title: "曲库与备份",
+                    pillText: storageHeroPill
+                ) {
+                    PlanDMiniStorageRingVisual(ratio: storageUsageRatio)
+                }
             }
+            .buttonStyle(TactileScaleButtonStyle())
 
-            categoryHubCard(
-                icon: "sparkles.tv.fill",
-                tint: AppTheme.accentLavender,
-                title: "硬件与效率",
-                subtitle: hardwareToolsCategorySubtitle
-            ) {
+            NavigationLink {
                 SettingsHardwareToolsCategoryView()
+            } label: {
+                SettingsHeroVisualCard(
+                    icon: "sparkles.tv.fill",
+                    tint: .indigo,
+                    title: "硬件与实验室",
+                    pillText: "接力 · IR · DSD"
+                ) {
+                    PlanDMiniDevicesClusterVisual()
+                }
             }
+            .buttonStyle(TactileScaleButtonStyle())
         }
     }
 
-    private func categoryHubCard<Destination: View>(
-        icon: String,
-        tint: Color,
-        title: String,
-        subtitle: String,
-        @ViewBuilder destination: () -> Destination
-    ) -> some View {
-        NavigationLink {
-            destination()
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(tint.opacity(0.16))
-                        .frame(width: 42, height: 42)
-                    Image(systemName: icon)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
+    // MARK: - Circular Frosted Toolbar Buttons & Import Menu
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 6)
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.bold())
-                    .foregroundStyle(AppTheme.textTertiary)
-            }
-            .padding(14)
-            .contentShape(Rectangle())
-            .glassCard(cornerRadius: 22, tint: tint)
-        }
-        .buttonStyle(TactileScaleButtonStyle())
+    private func circularGlassToolbarGlyph(systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(AppTheme.textPrimary)
+            .frame(width: 34, height: 34)
+            .background(AppTheme.surfacePill, in: Circle())
+            .overlay(Circle().strokeBorder(AppTheme.borderHairline, lineWidth: 0.7))
+            .shadow(color: AppTheme.softShadow, radius: 5, y: 2)
     }
-
-    // MARK: - Toolbar Import Menu
 
     private var importSourceToolbarMenu: some View {
         Menu {
@@ -465,11 +322,12 @@ struct SourcesView: View {
             }
         } label: {
             if isImporting {
-                ProgressView().tint(AppTheme.accentInk)
+                ProgressView()
+                    .tint(AppTheme.accentInk)
+                    .frame(width: 34, height: 34)
+                    .background(AppTheme.surfacePill, in: Circle())
             } else {
-                Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppTheme.textPrimary)
+                circularGlassToolbarGlyph(systemName: "plus")
             }
         }
     }
@@ -585,87 +443,5 @@ struct SettingsBackdropView: View {
             artworkURL: env.playerService.currentTrack?.artworkURL,
             artworkOpacity: 0.14
         )
-    }
-}
-
-private struct BentoEQCurvePreview: View {
-    let gainsDB: [Double]
-    let isActive: Bool
-
-    var body: some View {
-        GeometryReader { geo in
-            let points = normalizedPoints(in: geo.size)
-            ZStack {
-                Path { path in
-                    let midY = geo.size.height * 0.5
-                    path.move(to: CGPoint(x: 0, y: midY))
-                    path.addLine(to: CGPoint(x: geo.size.width, y: midY))
-                }
-                .stroke(AppTheme.surfaceSubtle, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                if points.count >= 2 {
-                    Path { path in
-                        path.move(to: CGPoint(x: points[0].x, y: geo.size.height))
-                        path.addLine(to: points[0])
-                        for idx in 1..<points.count {
-                            let prev = points[idx - 1]
-                            let cur = points[idx]
-                            let midX = (prev.x + cur.x) * 0.5
-                            path.addCurve(
-                                to: cur,
-                                control1: CGPoint(x: midX, y: prev.y),
-                                control2: CGPoint(x: midX, y: cur.y)
-                            )
-                        }
-                        if let last = points.last {
-                            path.addLine(to: CGPoint(x: last.x, y: geo.size.height))
-                        }
-                        path.closeSubpath()
-                    }
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                (isActive ? AppTheme.accentPrimary : AppTheme.textTertiary).opacity(0.26),
-                                (isActive ? AppTheme.accentSecondary : AppTheme.textTertiary).opacity(0.02)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-
-                    Path { path in
-                        path.move(to: points[0])
-                        for idx in 1..<points.count {
-                            let prev = points[idx - 1]
-                            let cur = points[idx]
-                            let midX = (prev.x + cur.x) * 0.5
-                            path.addCurve(
-                                to: cur,
-                                control1: CGPoint(x: midX, y: prev.y),
-                                control2: CGPoint(x: midX, y: cur.y)
-                            )
-                        }
-                    }
-                    .stroke(
-                        isActive ? AnyShapeStyle(AppTheme.primaryGradient) : AnyShapeStyle(AppTheme.textTertiary.opacity(0.55)),
-                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
-                    )
-                }
-            }
-        }
-    }
-
-    private func normalizedPoints(in size: CGSize) -> [CGPoint] {
-        let values = gainsDB.isEmpty ? [0, 0, 0, 0, 0] : gainsDB
-        let count = max(2, values.count)
-        let stepX = size.width / CGFloat(count - 1)
-        let padY: CGFloat = 4
-        let usableH = max(1, size.height - padY * 2)
-        return values.enumerated().map { idx, db in
-            let clamped = min(12.0, max(-12.0, db))
-            let ratio = (clamped + 12.0) / 24.0
-            let y = padY + usableH * CGFloat(1.0 - ratio)
-            return CGPoint(x: CGFloat(idx) * stepX, y: y)
-        }
     }
 }
