@@ -1,5 +1,10 @@
 package com.hjz101.music.catalog
 
+import com.hjz101.music.curation.ArtistDiscographyTimeline
+import com.hjz101.music.curation.TrackMetadataAndSocialService
+import com.hjz101.music.lyrics.AmllLyricProvider
+import com.hjz101.music.lyrics.TtmlLyricParser
+import com.hjz101.music.lyrics.YrcAndKrcParser
 import com.hjz101.music.model.CatalogOrigin
 import com.hjz101.music.model.FeaturedChartPreview
 import com.hjz101.music.model.LyricDocument
@@ -12,6 +17,7 @@ import com.hjz101.music.storage.PluginRepository
 import kotlinx.coroutines.CancellationException
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 /**
  * Multi-platform catalog coordinator using an Official-First strategy:
@@ -21,7 +27,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class CatalogService(
     private val pluginRepository: PluginRepository,
-    private val officialCatalog: OfficialCatalogService = OfficialCatalogService()
+    private val officialCatalog: OfficialCatalogService = OfficialCatalogService(),
+    private val amllLyricProvider: AmllLyricProvider? = null
 ) {
     private val portalCache = ConcurrentHashMap<String, PlatformPortalSnapshot>()
     private val topListTrackCache = ConcurrentHashMap<String, List<Track>>()
@@ -253,20 +260,122 @@ class CatalogService(
     }
 
     /**
-     * Official-first lyrics lookup with automatic plugin fallback.
+     * Parses raw lyrics in TTML (AMLL), YRC, KRC, or LRC format into a unified [LyricDocument].
+     */
+    fun parseRichLyrics(raw: String, translation: String? = null): LyricDocument =
+        YrcAndKrcParser.parseAny(raw, translation)
+
+    /**
+     * Official-first lyrics lookup with AMLL word-timed TTML enrichment,
+     * TTML/YRC/KRC re-parsing, and automatic plugin fallback.
      */
     suspend fun fetchLyrics(track: Track): LyricDocument? {
-        val official = try {
+        val officialRaw = try {
             officialCatalog.fetchLyrics(track)
         } catch (c: CancellationException) {
             throw c
         } catch (_: Throwable) {
             null
         }
+        val official = officialRaw?.let { normalizeRichLyricDocument(it) }
+        val officialHasWords = official != null && official.lines.any { it.words.isNotEmpty() }
+        if (officialHasWords) {
+            return official
+        }
+
+        // Try AMLL community word-timed TTML when wired (preserves deterministic offline unit tests when null)
+        if (amllLyricProvider != null) {
+            val amllDoc = try {
+                amllLyricProvider.fetchLyricDocument(track)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
+            if (amllDoc != null && amllDoc.lines.isNotEmpty()) {
+                return mergeFallbackTranslations(amllDoc, official)
+            }
+        }
+
         if (official != null && official.lines.isNotEmpty()) {
             return official
         }
-        return pluginRepository.fetchLyrics(track)
+        return pluginRepository.fetchLyrics(track)?.let { normalizeRichLyricDocument(it) }
+    }
+
+    /**
+     * Aggregates all tracks for an artist from local/library pool plus multi-platform search,
+     * ordered by discography timeline.
+     */
+    suspend fun fetchArtistTracks(
+        artistName: String,
+        platformCode: String? = null,
+        localPool: List<Track> = emptyList()
+    ): List<Track> {
+        val cleanArtist = artistName.trim()
+        if (cleanArtist.isEmpty()) return emptyList()
+        val remoteHits = try {
+            searchAll(cleanArtist, platformCode = platformCode)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val combined = deduplicate(localPool + remoteHits)
+        val timeline = TrackMetadataAndSocialService.buildArtistDiscography(cleanArtist, combined)
+        return if (timeline.allTracks.isNotEmpty()) timeline.allTracks else remoteHits
+    }
+
+    suspend fun fetchArtistDiscography(
+        artistName: String,
+        platformCode: String? = null,
+        localPool: List<Track> = emptyList()
+    ): ArtistDiscographyTimeline {
+        val cleanArtist = artistName.trim()
+        val remoteHits = if (cleanArtist.isEmpty()) {
+            emptyList()
+        } else {
+            try {
+                searchAll(cleanArtist, platformCode = platformCode)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        val combined = deduplicate(localPool + remoteHits)
+        return TrackMetadataAndSocialService.buildArtistDiscography(cleanArtist, combined)
+    }
+
+    private fun normalizeRichLyricDocument(doc: LyricDocument): LyricDocument {
+        if (doc.lines.isEmpty() || doc.lines.any { it.words.isNotEmpty() }) return doc
+        val joined = doc.lines.joinToString("\n") { it.text }
+        if (TtmlLyricParser.looksLikeTtml(joined) ||
+            YrcAndKrcParser.looksLikeYrc(joined) ||
+            YrcAndKrcParser.looksLikeKrcText(joined)
+        ) {
+            val reparsed = YrcAndKrcParser.parseAny(joined)
+            if (reparsed.lines.isNotEmpty()) {
+                return mergeFallbackTranslations(reparsed, doc)
+            }
+        }
+        return doc
+    }
+
+    private fun mergeFallbackTranslations(primary: LyricDocument, fallback: LyricDocument?): LyricDocument {
+        if (fallback == null || fallback.lines.isEmpty()) return primary
+        if (primary.lines.any { !it.translation.isNullOrBlank() }) return primary
+        val transSource = fallback.lines.filter { !it.translation.isNullOrBlank() }
+        if (transSource.isEmpty()) return primary
+        val mergedLines = primary.lines.map { line ->
+            val nearest = transSource.minByOrNull { abs(it.timeSec - line.timeSec) }
+            if (nearest != null && abs(nearest.timeSec - line.timeSec) <= 0.6) {
+                line.copy(translation = nearest.translation)
+            } else {
+                line
+            }
+        }
+        return primary.copy(lines = mergedLines)
     }
 
     private fun deduplicate(tracks: List<Track>): List<Track> {

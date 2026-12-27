@@ -5,6 +5,8 @@ import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.nfc.NdefMessage
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -34,11 +36,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.hjz101.music.hardware.NfcVinylKind
+import com.hjz101.music.hardware.NfcVinylLinkCodec
+import com.hjz101.music.hardware.NfcVinylPayload
+import com.hjz101.music.hardware.XinranUrlRoute
+import com.hjz101.music.hardware.XinranUrlSchemeRouter
 import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.storage.PluginRepository
+import com.hjz101.music.sync.HandoffCommand
 import com.hjz101.music.ui.MusicAppScreen
 import com.hjz101.music.ui.components.KaraokeLyricText
 import com.hjz101.music.ui.components.rememberSmoothPositionSec
+import com.hjz101.music.ui.theme.CustomThemeConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -178,8 +187,35 @@ class MainActivity : ComponentActivity() {
             "com.hjz101.music.SHORTCUT_DISCOVER" -> {
                 requestedTabIndex = 1
             }
+            Intent.ACTION_VIEW -> {
+                val rawUri = incoming.dataString ?: return
+                val route = XinranUrlSchemeRouter.parse(rawUri)
+                if (route != null) {
+                    handleXinranRoute(route, app)
+                } else {
+                    statusBanner = "不支持的外部链接格式"
+                }
+            }
+            NfcAdapter.ACTION_NDEF_DISCOVERED -> {
+                val payload = extractNfcVinylPayload(incoming)
+                if (payload != null) {
+                    handleXinranRoute(XinranUrlRoute.NfcVinyl(payload), app)
+                } else {
+                    incoming.dataString?.let { XinranUrlSchemeRouter.parse(it) }?.let {
+                        handleXinranRoute(it, app)
+                    }
+                }
+            }
             Intent.ACTION_SEND -> {
                 val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
+                if (sharedText.startsWith(CustomThemeConfig.SHARE_PREFIX)) {
+                    handleXinranRoute(XinranUrlRoute.ImportTheme(sharedText), app)
+                    return
+                }
+                XinranUrlSchemeRouter.parse(sharedText)?.let { route ->
+                    handleXinranRoute(route, app)
+                    return
+                }
                 val urlMatch = Regex("""https?://\S+""").find(sharedText)?.value ?: return
                 lifecycleScope.launch {
                     statusBanner = "正在从系统分享导入链接..."
@@ -192,6 +228,189 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         .onFailure { err -> statusBanner = "分享导入失败：${LogRedactor.redact(err.message ?: "不支持的链接")}" }
+                }
+            }
+        }
+    }
+
+    private fun extractNfcVinylPayload(incoming: Intent): NfcVinylPayload? {
+        val rawMessages: Array<*>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            incoming.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES, NdefMessage::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            incoming.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES)
+        }
+        rawMessages?.forEach { item ->
+            val msg = item as? NdefMessage ?: return@forEach
+            NfcVinylLinkCodec.parseNdefMessage(msg)?.let { return it }
+        }
+        return null
+    }
+
+    private fun handleXinranRoute(route: XinranUrlRoute, app: MusicApplication) {
+        when (route) {
+            is XinranUrlRoute.PlayUrl -> {
+                app.playerController.playDirectStreamUrl(
+                    url = route.url,
+                    title = route.title ?: "外部链接",
+                    artist = route.artist ?: "外部直链"
+                )
+                statusBanner = "正在播放外部链接：${route.title ?: "直链音频"}"
+            }
+            is XinranUrlRoute.PlayTrack -> {
+                val allKnown = buildList {
+                    addAll(app.libraryStore.localTracks.value)
+                    addAll(app.repository.favorites.value)
+                    app.libraryStore.playlists.value.forEach { addAll(it.tracks) }
+                    addAll(app.libraryStore.history.value.map { it.track })
+                }
+                val match = allKnown.firstOrNull {
+                    it.id == route.trackId && it.sourceId == route.sourceId
+                } ?: allKnown.firstOrNull { it.id == route.trackId }
+                if (match != null) {
+                    app.playerController.playTracks(listOf(match), 0)
+                    statusBanner = "正在播放：${match.title}"
+                } else {
+                    app.emitDeepLinkEvent(route)
+                    statusBanner = route.summaryDescription()
+                }
+            }
+            is XinranUrlRoute.Search -> {
+                requestedTabIndex = 2
+                app.emitDeepLinkEvent(route)
+                statusBanner = route.summaryDescription()
+            }
+            is XinranUrlRoute.OpenPlaylist -> {
+                requestedTabIndex = 0
+                val playlist = app.libraryStore.playlists.value.firstOrNull { it.id == route.playlistId }
+                if (playlist != null && playlist.tracks.isNotEmpty()) {
+                    app.playerController.playTracks(playlist.tracks, 0)
+                    statusBanner = "已打开歌单：${playlist.name}"
+                } else {
+                    app.emitDeepLinkEvent(route)
+                    statusBanner = route.summaryDescription()
+                }
+            }
+            is XinranUrlRoute.ImportPlaylist -> {
+                lifecycleScope.launch {
+                    statusBanner = "正在导入外部歌单..."
+                    runCatching { app.playlistImporter.importPlaylist(route.url) }
+                        .onSuccess { imported ->
+                            val created = app.libraryStore.createPlaylist(imported.title)
+                            for (t in imported.tracks.asReversed()) {
+                                app.libraryStore.addTrackToPlaylist(created.id, t)
+                            }
+                            requestedTabIndex = 0
+                            statusBanner = "已导入歌单「${imported.title}」（共 ${imported.tracks.size} 首）"
+                        }
+                        .onFailure { err ->
+                            statusBanner = "歌单导入失败：${LogRedactor.redact(err.message ?: "不支持的链接")}"
+                        }
+                }
+            }
+            is XinranUrlRoute.ImportPlugin -> {
+                lifecycleScope.launch {
+                    statusBanner = "正在从深链导入音源插件..."
+                    runCatching { app.repository.importFromUrlOrSubscription(route.url) }
+                        .onSuccess { list ->
+                            statusBanner = if (list.size == 1) {
+                                "已导入音源插件：${list.first().name}"
+                            } else {
+                                "已批量导入 ${list.size} 个音源插件"
+                            }
+                        }
+                        .onFailure { err ->
+                            statusBanner = "插件导入失败：${LogRedactor.redact(err.message ?: "导入异常")}"
+                        }
+                }
+            }
+            is XinranUrlRoute.ImportTheme -> {
+                val imported = app.customThemeStore.importShareCode(route.shareCode)
+                statusBanner = if (imported != null) {
+                    "已应用自定义主题：${imported.name}"
+                } else {
+                    "主题分享码无效或已损坏"
+                }
+            }
+            is XinranUrlRoute.Handoff -> {
+                app.emitDeepLinkEvent(route)
+                lifecycleScope.launch {
+                    val current = app.playerController.state.value.currentTrack
+                    val posSec = app.playerController.state.value.positionMs / 1000.0
+                    val cmd = if (current != null) {
+                        HandoffCommand.HandoffPlay(current, posSec, autoplay = true)
+                    } else {
+                        HandoffCommand.RequestStatus
+                    }
+                    runCatching {
+                        app.lanHandoffService.sendCommand(route.host, route.port, cmd, route.pairCode)
+                    }.onSuccess { resp ->
+                        statusBanner = if (resp.ok) {
+                            "局域网接力成功：${route.host}:${route.port}"
+                        } else {
+                            "局域网接力返回：${resp.message}"
+                        }
+                    }.onFailure { err ->
+                        statusBanner = "局域网接力失败：${LogRedactor.redact(err.message ?: "连接失败")}"
+                    }
+                }
+            }
+            is XinranUrlRoute.NfcVinyl -> {
+                handleNfcVinylPayload(route.payload, app)
+            }
+            is XinranUrlRoute.OpenCommand -> {
+                app.customThemeStore.recordRecentCommand(route.commandId)
+                app.emitDeepLinkEvent(route)
+                statusBanner = route.summaryDescription()
+            }
+        }
+    }
+
+    private fun handleNfcVinylPayload(payload: NfcVinylPayload, app: MusicApplication) {
+        when (payload.kind) {
+            NfcVinylKind.PLAYLIST -> {
+                requestedTabIndex = 0
+                val playlist = app.libraryStore.playlists.value.firstOrNull { it.id == payload.id }
+                if (playlist != null && playlist.tracks.isNotEmpty()) {
+                    app.playerController.playTracks(playlist.tracks, 0)
+                    statusBanner = "NFC 黑胶已播放歌单：${playlist.name}"
+                } else {
+                    app.emitDeepLinkEvent(XinranUrlRoute.NfcVinyl(payload))
+                    statusBanner = "未找到 NFC 歌单：${payload.title ?: payload.id}"
+                }
+            }
+            NfcVinylKind.TRACK -> {
+                val allKnown = buildList {
+                    addAll(app.libraryStore.localTracks.value)
+                    addAll(app.repository.favorites.value)
+                    app.libraryStore.playlists.value.forEach { addAll(it.tracks) }
+                    addAll(app.libraryStore.history.value.map { it.track })
+                }
+                val direct = allKnown.firstOrNull { t ->
+                    t.id == payload.id && (payload.sourceId.isNullOrBlank() || t.sourceId == payload.sourceId)
+                } ?: allKnown.firstOrNull { it.id == payload.id }
+                if (direct != null) {
+                    app.playerController.playTracks(listOf(direct), 0)
+                    statusBanner = "NFC 黑胶正在播放：${direct.title}"
+                    return
+                }
+                val query = listOfNotNull(payload.title, payload.artist).joinToString(" ").trim()
+                if (query.isNotEmpty()) {
+                    lifecycleScope.launch {
+                        statusBanner = "正在检索 NFC 黑胶曲目：$query"
+                        val found = runCatching { app.catalogService.searchAll(query) }.getOrDefault(emptyList())
+                        val picked = found.firstOrNull { it.id == payload.id } ?: found.firstOrNull()
+                        if (picked != null) {
+                            app.playerController.playTracks(listOf(picked), 0)
+                            statusBanner = "NFC 黑胶正在播放：${picked.title}"
+                        } else {
+                            app.emitDeepLinkEvent(XinranUrlRoute.NfcVinyl(payload))
+                            statusBanner = "未检索到 NFC 黑胶曲目：$query"
+                        }
+                    }
+                } else {
+                    app.emitDeepLinkEvent(XinranUrlRoute.NfcVinyl(payload))
+                    statusBanner = "已识别 NFC 黑胶卡片：${payload.id}"
                 }
             }
         }

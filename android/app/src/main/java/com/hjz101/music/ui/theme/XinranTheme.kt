@@ -7,16 +7,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 
 enum class AppearanceMode(val key: String, val label: String) {
     SYSTEM("system", "跟随系统"),
@@ -125,6 +128,8 @@ private val XinranDarkColorScheme = darkColorScheme(
 @Composable
 fun XinranTheme(
     appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    customTheme: CustomThemeConfig? = null,
+    fontFamilyOption: AppFontFamilyOption = AppFontFamilyOption.SYSTEM,
     content: @Composable () -> Unit
 ) {
     val isDark = when (appearanceMode) {
@@ -132,12 +137,65 @@ fun XinranTheme(
         AppearanceMode.LIGHT -> false
         AppearanceMode.DARK -> true
     }
-    val colors = if (isDark) DarkXinranColors else LightXinranColors
-    val materialScheme = if (isDark) XinranDarkColorScheme else XinranLightColorScheme
+    val baseColors = if (isDark) DarkXinranColors else LightXinranColors
+    val baseMaterialScheme = if (isDark) XinranDarkColorScheme else XinranLightColorScheme
+
+    val activeCustom = customTheme?.takeIf { it.isEnabled }
+    val colors = if (activeCustom != null) {
+        val primaryAccent = CustomThemeConfig.parseHexColor(activeCustom.primaryHex, baseColors.accentPrimary)
+        val secondaryAccent = CustomThemeConfig.parseHexColor(activeCustom.secondaryHex, baseColors.accentSecondary)
+        baseColors.copy(
+            accentPrimary = primaryAccent,
+            accentSecondary = secondaryAccent,
+            meshOrbA = primaryAccent.copy(alpha = if (isDark) 0.28f else 0.34f),
+            meshOrbB = secondaryAccent.copy(alpha = if (isDark) 0.24f else 0.30f)
+        )
+    } else {
+        baseColors
+    }
+
+    val materialScheme = if (activeCustom != null) {
+        val primaryAccent = colors.accentPrimary
+        val secondaryAccent = colors.accentSecondary
+        baseMaterialScheme.copy(
+            primary = primaryAccent,
+            secondary = secondaryAccent,
+            primaryContainer = primaryAccent.copy(alpha = if (isDark) 0.26f else 0.16f)
+        )
+    } else {
+        baseMaterialScheme
+    }
+
+    val typography = remember(fontFamilyOption) {
+        val family = fontFamilyOption.toComposeFontFamily()
+        if (family == FontFamily.Default) {
+            Typography()
+        } else {
+            val base = Typography()
+            Typography(
+                displayLarge = base.displayLarge.copy(fontFamily = family),
+                displayMedium = base.displayMedium.copy(fontFamily = family),
+                displaySmall = base.displaySmall.copy(fontFamily = family),
+                headlineLarge = base.headlineLarge.copy(fontFamily = family),
+                headlineMedium = base.headlineMedium.copy(fontFamily = family),
+                headlineSmall = base.headlineSmall.copy(fontFamily = family),
+                titleLarge = base.titleLarge.copy(fontFamily = family),
+                titleMedium = base.titleMedium.copy(fontFamily = family),
+                titleSmall = base.titleSmall.copy(fontFamily = family),
+                bodyLarge = base.bodyLarge.copy(fontFamily = family),
+                bodyMedium = base.bodyMedium.copy(fontFamily = family),
+                bodySmall = base.bodySmall.copy(fontFamily = family),
+                labelLarge = base.labelLarge.copy(fontFamily = family),
+                labelMedium = base.labelMedium.copy(fontFamily = family),
+                labelSmall = base.labelSmall.copy(fontFamily = family)
+            )
+        }
+    }
 
     CompositionLocalProvider(LocalXinranColors provides colors) {
         MaterialTheme(
             colorScheme = materialScheme,
+            typography = typography,
             content = content
         )
     }

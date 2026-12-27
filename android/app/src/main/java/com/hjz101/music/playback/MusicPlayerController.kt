@@ -4,28 +4,56 @@ import android.content.Context
 import android.content.Intent
 import android.media.audiofx.Equalizer
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.hjz101.music.account.OfficialAccountService
+import com.hjz101.music.account.PlatformAccountStore
+import com.hjz101.music.audiophile.NativeDsdSoftDecoder
+import com.hjz101.music.dsp.AbRepeatAction
+import com.hjz101.music.dsp.AbRepeatPhase
+import com.hjz101.music.dsp.AudioTelemetry
+import com.hjz101.music.dsp.PlaybackPrecisionStore
+import com.hjz101.music.dsp.ReplayGainStore
+import com.hjz101.music.dsp.XinranAudioProcessor
+import com.hjz101.music.hardware.BeatHapticsEngine
+import com.hjz101.music.hardware.MusicAlarmAndSleepService
+import com.hjz101.music.lyrics.FloatingLyricsOverlayController
+import com.hjz101.music.lyrics.LyricOverrideStore
+import com.hjz101.music.lyrics.LyricSyncOffsetStore
 import com.hjz101.music.model.AudioQuality
 import com.hjz101.music.model.EqPreset
 import com.hjz101.music.model.LyricDocument
+import com.hjz101.music.model.PlatformCode
 import com.hjz101.music.model.PlayMode
+import com.hjz101.music.model.ResolvedMediaSource
 import com.hjz101.music.model.Track
 import com.hjz101.music.offline.OfflineDownloadManager
 import com.hjz101.music.offline.StreamCacheManager
 import com.hjz101.music.plugin.LogRedactor
+import com.hjz101.music.smartplay.AudiobookPodcastProService
+import com.hjz101.music.smartplay.AutoQueueRadioEngine
+import com.hjz101.music.smartplay.AutoQueueRadioStore
+import com.hjz101.music.smartplay.BpmAnalysisCache
+import com.hjz101.music.smartplay.ShowPlaybackProfile
 import com.hjz101.music.storage.LibraryStore
 import com.hjz101.music.storage.PluginRepository
+import com.hjz101.music.ui.theme.CustomThemeStore
 import com.hjz101.music.widget.XinranWidgetProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,14 +69,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
-import com.hjz101.music.model.ResolvedMediaSource
-import java.util.concurrent.TimeUnit
 import okhttp3.Request
-import kotlinx.coroutines.withContext
-import java.io.IOException
+import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 data class PlaybackUiState(
     val queue: List<Track> = emptyList(),
@@ -67,11 +97,21 @@ data class PlaybackUiState(
     val eqEnabled: Boolean = false,
     val eqPreset: EqPreset = EqPreset.FLAT,
     val eqBandLevelsMb: List<Int> = EqPreset.FLAT.bandLevelsMb,
-    val sleepTimerRemainingSec: Int? = null
+    val sleepTimerRemainingSec: Int? = null,
+    val playbackChannelLabel: String = "",
+    val activeResolverName: String? = null,
+    val preferredSourceOverride: String? = null,
+    val playbackRate: Float = 1.0f,
+    val pitchSemitones: Float = 0f,
+    val allowMultiAppAudio: Boolean = false,
+    val cacheWhileListening: Boolean = true,
+    val audioTelemetry: AudioTelemetry = AudioTelemetry(),
+    val abLoopActive: Boolean = false
 ) {
     val currentTrack: Track? get() = queue.getOrNull(currentIndex)
 }
 
+@OptIn(UnstableApi::class)
 class MusicPlayerController(
     context: Context,
     private val repository: PluginRepository,
@@ -79,7 +119,23 @@ class MusicPlayerController(
     private val streamCacheManager: StreamCacheManager? = null,
     private val offlineDownloadManager: OfflineDownloadManager? = null,
     private val remoteHeaderResolver: (String) -> Map<String, String> = { emptyMap() },
-    private val lyricFetcher: suspend (Track) -> LyricDocument? = { repository.fetchLyrics(it) }
+    private val lyricFetcher: suspend (Track) -> LyricDocument? = { repository.fetchLyrics(it) },
+    val audioProcessor: XinranAudioProcessor = XinranAudioProcessor(),
+    private val officialAccountService: OfficialAccountService? = null,
+    private val accountStore: PlatformAccountStore? = null,
+    private val playbackPrecisionStore: PlaybackPrecisionStore? = null,
+    private val autoQueueRadioStore: AutoQueueRadioStore? = null,
+    private val autoQueueRadioEngine: AutoQueueRadioEngine = AutoQueueRadioEngine,
+    private val audiobookPodcastService: AudiobookPodcastProService? = null,
+    private val dsdDecoder: NativeDsdSoftDecoder = NativeDsdSoftDecoder,
+    private val floatingLyricsController: FloatingLyricsOverlayController? = null,
+    private val beatHapticsEngine: BeatHapticsEngine? = null,
+    private val customThemeStore: CustomThemeStore? = null,
+    private val replayGainStore: ReplayGainStore? = null,
+    private val bpmAnalysisCache: BpmAnalysisCache? = null,
+    private val lyricSyncOffsetStore: LyricSyncOffsetStore? = null,
+    private val lyricOverrideStore: LyricOverrideStore? = null,
+    private val musicAlarmAndSleepService: MusicAlarmAndSleepService? = null
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -130,19 +186,48 @@ class MusicPlayerController(
         .setUserAgent(defaultStreamUserAgent)
     private val dataSourceFactory = DefaultDataSource.Factory(appContext, httpDataSourceFactory)
 
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
+    private val initialAllowMultiApp: Boolean =
+        customThemeStore?.experience?.value?.allowMultiAppAudio ?: false
+    private val initialCacheWhileListening: Boolean =
+        customThemeStore?.experience?.value?.cacheWhileListening ?: true
+    private val initialPitchSemitones: Float =
+        playbackPrecisionStore?.pitchShift?.value?.totalSemitones?.toFloat() ?: 0f
+
+    private val renderersFactory = object : DefaultRenderersFactory(appContext) {
+        override fun buildAudioSink(
+            context: Context,
+            enableFloatOutput: Boolean,
+            enableAudioTrackPlaybackParams: Boolean
+        ): AudioSink {
+            return DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(audioProcessor))
+                .build()
+        }
+    }
+
+    val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext, renderersFactory)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .setUsage(C.USAGE_MEDIA)
                 .build(),
-            true
+            !initialAllowMultiApp
         )
         .setHandleAudioBecomingNoisy(true)
         .build()
 
-    private val _state = MutableStateFlow(PlaybackUiState())
+    val audioTelemetryFlow: StateFlow<AudioTelemetry> = audioProcessor.telemetry
+
+    private val _state = MutableStateFlow(
+        PlaybackUiState(
+            pitchSemitones = initialPitchSemitones,
+            allowMultiAppAudio = initialAllowMultiApp,
+            cacheWhileListening = initialCacheWhileListening
+        )
+    )
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     private var equalizer: Equalizer? = null
@@ -153,8 +238,20 @@ class MusicPlayerController(
     private var activeFailedResolvers: Set<String> = emptySet()
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var lastFloatingLyricKey: String? = null
+    private var lastEpisodeProgressSaveMs: Long = 0L
+
+    @Volatile
+    var currentVolume: Float = 1.0f
+        private set
 
     init {
+        if (initialPitchSemitones != 0f) {
+            exoPlayer.playbackParameters = PlaybackParameters(
+                1.0f,
+                2.0.pow(initialPitchSemitones / 12.0).toFloat()
+            )
+        }
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
@@ -170,11 +267,13 @@ class MusicPlayerController(
                     val candidate = pendingCacheCandidate
                     if (candidate != null) {
                         pendingCacheCandidate = null
-                        val (cachedTrack, cachedSource) = candidate
-                        streamCacheManager?.let { cache ->
-                            cache.activeKey = cache.cacheKey(cachedTrack, cachedSource.quality)
-                            scope.launch {
-                                runCatching { cache.cacheRemoteInBackground(cachedTrack, cachedSource, okHttpClient) }
+                        if (_state.value.cacheWhileListening) {
+                            val (cachedTrack, cachedSource) = candidate
+                            streamCacheManager?.let { cache ->
+                                cache.activeKey = cache.cacheKey(cachedTrack, cachedSource.quality)
+                                scope.launch {
+                                    runCatching { cache.cacheRemoteInBackground(cachedTrack, cachedSource, okHttpClient) }
+                                }
                             }
                         }
                     }
@@ -214,10 +313,83 @@ class MusicPlayerController(
 
         progressJob = scope.launch {
             while (isActive) {
+                val telemetry = audioProcessor.telemetry.value
+                val abActive = playbackPrecisionStore?.abPhase?.value is AbRepeatPhase.Looping
                 if (exoPlayer.isPlaying) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val dur = exoPlayer.duration.takeIf { it > 0 } ?: _state.value.durationMs
-                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                    _state.update {
+                        it.copy(
+                            positionMs = pos,
+                            durationMs = dur,
+                            audioTelemetry = telemetry,
+                            abLoopActive = abActive
+                        )
+                    }
+
+                    // 1. A-B loop bounds check
+                    playbackPrecisionStore?.evaluateAbPlayback(pos)?.let { action ->
+                        if (action is AbRepeatAction.SeekTo) {
+                            exoPlayer.seekTo(action.positionMs)
+                        }
+                    }
+
+                    // 2. Beat haptics feedback from low-frequency band telemetry
+                    if (beatHapticsEngine?.config?.value?.enabled == true) {
+                        val b0 = telemetry.bandLevels.getOrNull(0) ?: 0f
+                        val b1 = telemetry.bandLevels.getOrNull(1) ?: 0f
+                        val bassEnergy = (b0 * 0.65f + b1 * 0.35f)
+                            .takeIf { it > 0.01f }
+                            ?: max(telemetry.peakLeft, telemetry.peakRight)
+                        beatHapticsEngine.onAudioEnergySample(bassEnergy.coerceIn(0f, 1f))
+                    }
+
+                    // 3. Floating desktop lyrics sync
+                    if (floatingLyricsController?.isShowing?.value == true) {
+                        val curState = _state.value
+                        val track = curState.currentTrack
+                        if (track != null) {
+                            val baseDoc = lyricOverrideStore?.resolveDocument(track.stableKey, curState.lyrics)
+                                ?: curState.lyrics
+                            val resolvedDoc = baseDoc?.let {
+                                lyricSyncOffsetStore?.applyOffset(it, track.stableKey) ?: it
+                            }
+                            val activeIdx = resolvedDoc?.activeLineIndex(pos / 1000.0)
+                            val activeLine = if (activeIdx != null) resolvedDoc.lines.getOrNull(activeIdx) else null
+                            val primaryText = activeLine?.text ?: "${track.title} · ${track.artist}"
+                            val translationText = activeLine?.translation
+                            val key = "${track.stableKey}|$primaryText|${translationText.orEmpty()}"
+                            if (key != lastFloatingLyricKey) {
+                                lastFloatingLyricKey = key
+                                floatingLyricsController.updateLyric(primaryText, translationText)
+                            }
+                        }
+                    }
+
+                    // 4. Audiobook/Podcast skip-outro & periodic resume checkpoint
+                    val track = _state.value.currentTrack
+                    if (track != null && audiobookPodcastService != null) {
+                        val showKey = ShowPlaybackProfile.showKeyFor(track)
+                        val hasProfile = audiobookPodcastService.showProfiles.value.containsKey(showKey)
+                        if (hasProfile) {
+                            if (audiobookPodcastService.shouldSkipOutro(showKey, pos, dur)) {
+                                advance(manual = false)
+                            } else {
+                                val now = System.currentTimeMillis()
+                                if (now - lastEpisodeProgressSaveMs >= 5_000L) {
+                                    lastEpisodeProgressSaveMs = now
+                                    audiobookPodcastService.recordEpisodeProgress(
+                                        episodeKey = track.stableKey,
+                                        showKey = showKey,
+                                        positionMs = pos,
+                                        durationMs = dur
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (_state.value.abLoopActive != abActive) {
+                    _state.update { it.copy(abLoopActive = abActive) }
                 }
                 delay(100)
             }
@@ -311,6 +483,94 @@ class MusicPlayerController(
 
     fun setPreferredQuality(quality: AudioQuality) {
         _state.update { it.copy(preferredQuality = quality) }
+    }
+
+    fun setAllowMultiAppAudio(enabled: Boolean) {
+        _state.update { it.copy(allowMultiAppAudio = enabled) }
+        val attrs = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+        exoPlayer.setAudioAttributes(attrs, !enabled)
+        customThemeStore?.let { store ->
+            store.updateExperience(store.experience.value.copy(allowMultiAppAudio = enabled))
+        }
+    }
+
+    fun setCacheWhileListening(enabled: Boolean) {
+        _state.update { it.copy(cacheWhileListening = enabled) }
+        customThemeStore?.let { store ->
+            store.updateExperience(store.experience.value.copy(cacheWhileListening = enabled))
+        }
+    }
+
+    fun setPlaybackSpeedAndPitch(speed: Float, pitchSemitones: Float) {
+        val clampedSpeed = speed.coerceIn(0.5f, 3.0f)
+        val clampedPitch = pitchSemitones.coerceIn(-12f, 12f)
+        val pitchMultiplier = 2.0.pow(clampedPitch / 12.0).toFloat()
+        exoPlayer.playbackParameters = PlaybackParameters(clampedSpeed, pitchMultiplier)
+        _state.update {
+            it.copy(
+                playbackRate = clampedSpeed,
+                pitchSemitones = clampedPitch
+            )
+        }
+        playbackPrecisionStore?.let { store ->
+            val wholeSemitones = clampedPitch.roundToInt().coerceIn(-12, 12)
+            val cents = ((clampedPitch - wholeSemitones) * 100f).roundToInt().coerceIn(-50, 50)
+            store.setPitchShift(wholeSemitones, cents)
+        }
+    }
+
+    fun setPreferredSourceOverride(overrideId: String?) {
+        val normalized = overrideId?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals("auto", ignoreCase = true)
+        }
+        _state.update { it.copy(preferredSourceOverride = normalized) }
+    }
+
+    fun switchPlaybackSourceAndReplay(overrideId: String?) {
+        setPreferredSourceOverride(overrideId)
+        val cur = _state.value
+        if (cur.currentIndex in cur.queue.indices) {
+            loadAndPlay(
+                index = cur.currentIndex,
+                skipStreamCache = true,
+                initialSeekMs = cur.positionMs.takeIf { it > 1_000L }
+            )
+        }
+    }
+
+    fun playDirectStreamUrl(url: String, title: String = "外部链接", artist: String = "外部直链") {
+        val cleanedUrl = url.trim()
+        if (cleanedUrl.isEmpty()) return
+        val track = Track(
+            id = cleanedUrl,
+            sourceId = "direct_url",
+            platformCode = null,
+            title = title.ifBlank { "外部链接" },
+            artist = artist.ifBlank { "外部直链" }
+        )
+        playTracks(listOf(track), startIndex = 0)
+    }
+
+    fun playTrackAtPosition(track: Track, positionMs: Long, autoplay: Boolean = true) {
+        _state.update { it.copy(queue = listOf(track), currentIndex = 0, errorMessage = null) }
+        loadAndPlay(
+            index = 0,
+            initialSeekMs = positionMs.coerceAtLeast(0L).takeIf { it > 0L },
+            autoplay = autoplay
+        )
+    }
+
+    fun pause() {
+        exoPlayer.pause()
+    }
+
+    fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        currentVolume = clamped
+        exoPlayer.volume = clamped
     }
 
     fun refreshLyrics(onComplete: (Boolean) -> Unit = {}) {
@@ -413,6 +673,10 @@ class MusicPlayerController(
     private fun advance(manual: Boolean) {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
+        if (!manual && musicAlarmAndSleepService?.onTrackCompleted() == true) {
+            exoPlayer.pause()
+            return
+        }
         val nextIdx = when {
             !manual && cur.playMode == PlayMode.LOOP_ONE -> cur.currentIndex
             cur.playMode == PlayMode.SHUFFLE && cur.queue.size > 1 -> {
@@ -421,6 +685,42 @@ class MusicPlayerController(
             cur.currentIndex + 1 < cur.queue.size -> cur.currentIndex + 1
             cur.playMode == PlayMode.LOOP_ALL || manual -> 0
             else -> {
+                val radioStore = autoQueueRadioStore
+                val seedTrack = cur.currentTrack
+                if (!manual && radioStore != null && radioStore.prefs.value.enabled && seedTrack != null) {
+                    val prefs = radioStore.prefs.value
+                    val candidatePool = buildList {
+                        libraryStore?.let { ls ->
+                            addAll(ls.localTracks.value)
+                            ls.playlists.value.forEach { addAll(it.tracks) }
+                            addAll(ls.history.value.map { it.track })
+                        }
+                        addAll(repository.favorites.value)
+                    }
+                    val recentKeys = libraryStore?.history?.value
+                        ?.take(20)
+                        ?.map { it.track.stableKey }
+                        ?.toSet()
+                        .orEmpty()
+                    val recommendations = autoQueueRadioEngine.recommendNext(
+                        seed = seedTrack,
+                        candidates = candidatePool,
+                        existingQueueKeys = cur.queue.map { it.stableKey }.toSet(),
+                        recentHistoryKeys = recentKeys,
+                        mode = prefs.mode,
+                        limit = prefs.batchSize,
+                        bpmCache = bpmAnalysisCache?.all().orEmpty()
+                    )
+                    if (recommendations.isNotEmpty()) {
+                        val addedTracks = recommendations.map { it.track }
+                        radioStore.recordEnqueueSummary(addedTracks.size, recommendations.firstOrNull()?.reason)
+                        val nextQueue = cur.queue + addedTracks
+                        val startNext = cur.queue.size
+                        _state.update { it.copy(queue = nextQueue) }
+                        loadAndPlay(startNext)
+                        return
+                    }
+                }
                 exoPlayer.pause()
                 return
             }
@@ -431,7 +731,9 @@ class MusicPlayerController(
     private fun loadAndPlay(
         index: Int,
         failedResolvers: Set<String> = emptySet(),
-        skipStreamCache: Boolean = false
+        skipStreamCache: Boolean = false,
+        initialSeekMs: Long? = null,
+        autoplay: Boolean = true
     ) {
         val curQueue = _state.value.queue
         val track = curQueue.getOrNull(index) ?: return
@@ -440,6 +742,8 @@ class MusicPlayerController(
         activeStreamCacheKey = null
         pendingCacheCandidate = null
         activeFailedResolvers = failedResolvers
+        lastFloatingLyricKey = null
+        playbackPrecisionStore?.resetAb()
         loadJob?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
@@ -447,21 +751,39 @@ class MusicPlayerController(
             it.copy(
                 currentIndex = index,
                 isLoading = true,
-                positionMs = 0L,
+                positionMs = initialSeekMs ?: 0L,
                 durationMs = ((track.durationSec ?: 0.0) * 1000).toLong(),
                 qualityVerified = false,
                 qualityDetail = null,
                 lyrics = null,
-                errorMessage = null
+                errorMessage = null,
+                abLoopActive = false
             )
         }
 
+        // Apply ReplayGain dB compensation for this track if configured
+        replayGainStore?.let { rg ->
+            val gainDb = rg.resolvePlaybackGainDb(track.stableKey, track.album)
+            audioProcessor.updateConfig { cfg -> cfg.copy(replayGainDb = gainDb) }
+        }
+
         loadJob = scope.launch {
+            val sourceOverride = _state.value.preferredSourceOverride
+            val isRemoteTrack = track.sourceId == "remote" ||
+                track.platformCode == "smb" ||
+                track.id.startsWith("http://127.0.0.1:")
+            val isDirectUrlTrack = track.sourceId == "direct_url"
+
             // 1. Direct local MediaStore track, permanent offline download, library cache, or LRU stream cache
             val offlineFile = offlineDownloadManager?.completedFile(track.stableKey)
             val localFile = offlineFile ?: libraryStore?.localCachedFile(track.stableKey)
-            val streamHit = if (!skipStreamCache && failedResolvers.isEmpty() && localFile == null &&
-                track.sourceId != "local" && track.sourceId != "remote"
+            val streamHit = if (!skipStreamCache &&
+                sourceOverride == null &&
+                failedResolvers.isEmpty() &&
+                localFile == null &&
+                track.sourceId != "local" &&
+                !isRemoteTrack &&
+                !isDirectUrlTrack
             ) {
                 streamCacheManager?.completeCachedFile(track, _state.value.preferredQuality)
             } else {
@@ -469,30 +791,134 @@ class MusicPlayerController(
             }
             val directUri: Uri? = when {
                 track.sourceId == "local" -> Uri.parse(track.id)
-                track.sourceId == "remote" -> Uri.parse(track.id)
+                isDirectUrlTrack -> Uri.parse(track.id)
+                isRemoteTrack -> Uri.parse(track.id)
                 localFile != null -> Uri.fromFile(localFile)
                 streamHit != null -> Uri.fromFile(streamHit.first)
                 else -> null
             }
 
-            val resolvedQuality: AudioQuality
+            var resolvedQuality: AudioQuality
             var resolvedQualityVerified = false
             var resolvedQualityDetail: String? = null
-            val targetUri: Uri
+            var targetUri: Uri
             var explicitMimeType: String? = null
+            var channelLabel: String
+            var resolverDisplayName: String?
+
             if (directUri != null) {
-                val hdrs = if (track.sourceId == "remote") remoteHeaderResolver(track.id) else emptyMap()
+                val hdrs = if (isRemoteTrack) remoteHeaderResolver(track.id) else emptyMap()
                 applyStreamHeaders(hdrs)
                 targetUri = directUri
                 resolvedQuality = streamHit?.second ?: AudioQuality.FLAC
                 val hitKey = streamHit?.let { streamCacheManager?.cacheKey(track, it.second) }
                 activeStreamCacheKey = hitKey
                 streamCacheManager?.activeKey = hitKey
+                channelLabel = when {
+                    isDirectUrlTrack -> "外部直链"
+                    isRemoteTrack -> "远端曲库"
+                    track.sourceId == "local" -> "本地文件"
+                    else -> "本地缓存"
+                }
+                resolverDisplayName = when {
+                    isDirectUrlTrack -> "直链"
+                    isRemoteTrack -> "远端曲库"
+                    track.sourceId == "local" -> "本地曲库"
+                    streamHit != null -> "边播边存"
+                    else -> "离线缓存"
+                }
+
+                // Transparent soft-decoding for local DSD (.dsf / .dff) files
+                val dsdCandidateFile = localFile
+                    ?: directUri.takeIf { it.scheme == "file" }?.path?.let { File(it) }
+                    ?: track.takeIf { it.sourceId == "local" && !it.id.contains("://") }?.id?.let { File(it) }
+                if (dsdCandidateFile != null && dsdCandidateFile.exists() && dsdDecoder.isDsdFile(dsdCandidateFile)) {
+                    val decodedWav = runCatching {
+                        dsdDecoder.decodeToCachedWav(
+                            sourceFile = dsdCandidateFile,
+                            cacheDir = File(appContext.cacheDir, "dsd_pcm_cache")
+                        )
+                    }.getOrNull()
+                    ensureActive()
+                    if (loadGeneration.get() != gen) return@launch
+                    if (decodedWav != null) {
+                        targetUri = Uri.fromFile(decodedWav)
+                        resolvedQuality = AudioQuality.FLAC24
+                        resolvedQualityVerified = true
+                        resolvedQualityDetail = "DSD→PCM 88.2kHz"
+                        channelLabel = "本地 DSD 软解"
+                        resolverDisplayName = "DSD 软解引擎"
+                    }
+                }
             } else {
                 val tried = failedResolvers.toMutableSet()
                 var chosen: ResolvedMediaSource? = null
                 var chosenProbe: AudioProbeResult? = null
                 var lastProbeFailure: String? = null
+                val platform = PlatformCode.normalize(track.platformCode)
+
+                // 2a. Try Official Account Direct Link first when logged in & override is null or "official"
+                val officialSvc = officialAccountService
+                val officialResolverId = platform?.let { "official_account::$it" }
+                val shouldTryOfficial = officialSvc != null &&
+                    platform != null &&
+                    officialResolverId !in tried &&
+                    (sourceOverride == "official" ||
+                        (sourceOverride == null && (accountStore == null || accountStore.preferOfficialPlayback.value)))
+                if (shouldTryOfficial) {
+                    ensureActive()
+                    if (loadGeneration.get() != gen) return@launch
+                    val officialCandidate = try {
+                        officialSvc.resolveOfficialMediaUrl(platform, track, _state.value.preferredQuality)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (officialCandidate != null) {
+                        val probe = probePlayableAudio(officialCandidate)
+                        if (probe.kind != AudioStreamKind.INVALID) {
+                            chosen = officialCandidate
+                            chosenProbe = probe
+                        } else {
+                            lastProbeFailure = probe.errorReason
+                            tried.add(officialCandidate.resolverId)
+                        }
+                    } else if (officialResolverId != null && accountStore?.cookieHeader(platform) != null) {
+                        tried.add(officialResolverId)
+                    }
+                }
+
+                // 2b. If specific JS plugin override requested, attempt it first before general failover
+                if (chosen == null && sourceOverride != null && sourceOverride != "official" && sourceOverride !in tried) {
+                    ensureActive()
+                    if (loadGeneration.get() != gen) return@launch
+                    val excludeOthers = repository.plugins.value
+                        .map { it.id }
+                        .filterNot { it == sourceOverride }
+                        .toSet() + tried
+                    val overrideCandidate = try {
+                        repository.resolveMedia(track, _state.value.preferredQuality, excludeResolverIds = excludeOthers)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (overrideCandidate != null) {
+                        val probe = probePlayableAudio(overrideCandidate)
+                        if (probe.kind != AudioStreamKind.INVALID) {
+                            chosen = overrideCandidate
+                            chosenProbe = probe
+                        } else {
+                            lastProbeFailure = probe.errorReason
+                            tried.add(overrideCandidate.resolverId)
+                        }
+                    } else {
+                        tried.add(sourceOverride)
+                    }
+                }
+
+                // 2c. Standard JS plugin resolver failover (LX / QT -> CR3 -> MusicFree)
                 var attempts = 0
                 while (attempts < MAX_RESOLVER_FAILOVER_ATTEMPTS && chosen == null) {
                     attempts++
@@ -538,9 +964,37 @@ class MusicPlayerController(
                 resolvedQuality = chosenProbe?.verifiedQuality ?: resolved.quality
                 resolvedQualityVerified = chosenProbe?.verifiedQuality != null
                 resolvedQualityDetail = chosenProbe?.qualityDetail
+                if (resolved.resolverId.startsWith("official_account::")) {
+                    val platCode = resolved.resolverId.removePrefix("official_account::")
+                    resolverDisplayName = "官方直链"
+                    channelLabel = "官方直链 · ${platformShortDisplayName(platCode)}"
+                } else {
+                    val pluginName = repository.plugins.value
+                        .firstOrNull { it.id == resolved.resolverId }
+                        ?.name
+                        ?: resolved.resolverId
+                    resolverDisplayName = pluginName
+                    channelLabel = "JS 音源 · $pluginName"
+                }
                 // Defer disk caching until ExoPlayer reaches STATE_READY
-                if (chosenKind == AudioStreamKind.PROGRESSIVE) {
+                if (chosenKind == AudioStreamKind.PROGRESSIVE && _state.value.cacheWhileListening) {
                     pendingCacheCandidate = track to resolved
+                }
+            }
+
+            // Resolve initial seek position (explicit override > audiobook/podcast resume or skip-intro)
+            val effectiveSeekMs = initialSeekMs ?: audiobookPodcastService?.let { pod ->
+                val showKey = ShowPlaybackProfile.showKeyFor(track)
+                val hasProfile = pod.showProfiles.value.containsKey(showKey) ||
+                    pod.getResumePositionMs(track.stableKey) > 0L
+                if (hasProfile) {
+                    val profile = pod.getShowProfileForTrack(track)
+                    if (profile.playbackRate != _state.value.playbackRate) {
+                        setPlaybackSpeedAndPitch(profile.playbackRate, _state.value.pitchSemitones)
+                    }
+                    pod.resolveStartPositionMs(track.stableKey, showKey).takeIf { it > 0L }
+                } else {
+                    null
                 }
             }
 
@@ -560,12 +1014,21 @@ class MusicPlayerController(
             ensureMediaServiceStarted()
             exoPlayer.setMediaItem(item)
             exoPlayer.prepare()
-            exoPlayer.play()
+            if (effectiveSeekMs != null && effectiveSeekMs > 0L) {
+                exoPlayer.seekTo(effectiveSeekMs)
+            }
+            if (autoplay) {
+                exoPlayer.play()
+            } else {
+                exoPlayer.pause()
+            }
             _state.update {
                 it.copy(
                     activeQuality = resolvedQuality,
                     qualityVerified = resolvedQualityVerified,
                     qualityDetail = resolvedQualityDetail,
+                    playbackChannelLabel = channelLabel,
+                    activeResolverName = resolverDisplayName,
                     isLoading = false
                 )
             }
@@ -573,7 +1036,7 @@ class MusicPlayerController(
                 appContext,
                 titleOverride = track.title,
                 artistOverride = track.artist,
-                isPlayingOverride = true
+                isPlayingOverride = autoplay
             )
 
             // Record into timestamped play history for Sound Filmstrip & Listening Stats
@@ -587,6 +1050,16 @@ class MusicPlayerController(
                 _state.update { it.copy(lyrics = lyricDoc) }
             }
         }
+    }
+
+    private fun platformShortDisplayName(code: String): String = when (PlatformCode.normalize(code)) {
+        "wy" -> "网易云"
+        "tx" -> "QQ音乐"
+        "kg" -> "酷狗"
+        "kw" -> "酷我"
+        "mg" -> "咪咕"
+        "qs" -> "汽水"
+        else -> code.uppercase()
     }
 
     private data class AudioProbeResult(
