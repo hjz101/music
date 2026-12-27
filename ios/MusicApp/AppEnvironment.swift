@@ -811,7 +811,7 @@ final class AppEnvironment {
     }
 
     func toggleFavorite(_ track: Track) {
-        libraryStore.toggleFavorite(track)
+        guard libraryStore.toggleFavorite(track) else { return }
         let isNowFav = libraryStore.isFavorite(track)
         ControlCenterActionBridge.syncState(from: self)
         if platformAccountStore.syncLikesBackToOfficialAccount {

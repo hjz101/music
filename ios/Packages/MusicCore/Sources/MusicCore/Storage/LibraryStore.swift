@@ -281,11 +281,10 @@ public final class LibraryStore {
         }
 
         if changed {
-            try? modelContext.save()
+            guard writeCollection({ true }) == true else { return }
             if historyUpdated {
                 historyRevision &+= 1
             }
-            reload()
         }
     }
 
@@ -498,146 +497,135 @@ public final class LibraryStore {
         if changed { reload() }
     }
 
-    public func toggleFavorite(_ track: Track) {
-        let key = Self.trackKey(track)
-        let descriptor = FetchDescriptor<FavoriteTrackRecord>(
-            predicate: #Predicate { $0.trackKey == key }
-        )
-        if let existing = (try? modelContext.fetch(descriptor))?.first {
-            modelContext.delete(existing)
-        } else if let data = try? JSONEncoder().encode(track.sanitizedForPersistence()) {
-            modelContext.insert(FavoriteTrackRecord(trackKey: key, trackJSON: data))
-        }
-        try? modelContext.save()
-        reload()
-    }
+    public private(set) var lastWriteError: String?
 
-    /// Inserts multiple missing favorites in a single SwiftData transaction (avoids N saves/reloads during sync).
-    @discardableResult
-    public func addFavoritesBatch(_ tracks: [Track]) -> Int {
-        guard !tracks.isEmpty else { return 0 }
-        let existingKeys = Set(favorites.map(Self.trackKey))
-        var insertedKeys = existingKeys
-        var added = 0
-        for track in tracks {
-            let key = Self.trackKey(track)
-            guard insertedKeys.insert(key).inserted,
-                  let data = try? JSONEncoder().encode(track.sanitizedForPersistence()) else {
-                continue
-            }
-            modelContext.insert(FavoriteTrackRecord(trackKey: key, trackJSON: data))
-            added += 1
-        }
-        if added > 0 {
-            try? modelContext.save()
-            reload()
-        }
-        return added
-    }
+    public func dismissWriteError() { lastWriteError = nil }
 
-    @discardableResult
-    public func createPlaylist(name: String) -> UserPlaylistRecord {
-        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let record = UserPlaylistRecord(name: clean.isEmpty ? "新建歌单" : clean)
-        modelContext.insert(record)
-        try? modelContext.save()
-        reload()
-        return record
-    }
-
-    @discardableResult
-    public func importPlaylist(name: String, tracks: [Track]) -> UserPlaylistRecord {
-        var seen: Set<String> = []
-        var unique: [Track] = []
-        for track in tracks {
-            let key = Self.trackKey(track)
-            if seen.insert(key).inserted {
-                unique.append(track.sanitizedForPersistence())
-            }
-        }
-        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let data = (try? JSONEncoder().encode(unique)) ?? Data("[]".utf8)
-        let record = UserPlaylistRecord(name: clean.isEmpty ? "导入歌单" : clean, tracksJSON: data)
-        modelContext.insert(record)
-        try? modelContext.save()
-        reload()
-        return record
-    }
-
-    public func renamePlaylist(id: String, to newName: String) {
-        guard let record = findPlaylist(id: id) else { return }
-        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        record.name = clean
-        record.updatedAt = Date()
-        try? modelContext.save()
-        reload()
-    }
-
-    public func deletePlaylist(id: String) {
-        guard let record = findPlaylist(id: id) else { return }
-        modelContext.delete(record)
-        try? modelContext.save()
-        reload()
-    }
-
-    public func addTrack(_ track: Track, toPlaylist playlistId: String) {
-        guard let record = findPlaylist(id: playlistId) else { return }
-        var list = record.decodedTracks()
-        if !list.contains(where: { Self.trackKey($0) == Self.trackKey(track) }) {
-            list.append(track.sanitizedForPersistence())
-            if let data = try? JSONEncoder().encode(list) {
-                record.tracksJSON = data
-                record.updatedAt = Date()
-                try? modelContext.save()
+    private func writeCollection<Value>(_ mutation: () throws -> Value) -> Value? {
+        do {
+            let result = try mutation()
+            if modelContext.hasChanges {
+                try modelContext.save()
                 reload()
             }
+            lastWriteError = nil
+            return result
+        } catch {
+            if modelContext.hasChanges {
+                modelContext.rollbackTrackChanges()
+                reload()
+            }
+            lastWriteError = "资料库未保存：\(error.localizedDescription)"
+            return nil
         }
     }
 
-    public func removeTrack(at index: Int, fromPlaylist playlistId: String) {
-        guard let record = findPlaylist(id: playlistId) else { return }
-        var list = record.decodedTracks()
-        guard list.indices.contains(index) else { return }
-        list.remove(at: index)
-        if let data = try? JSONEncoder().encode(list) {
-            record.tracksJSON = data
-            record.updatedAt = Date()
-            try? modelContext.save()
-            reload()
-        }
-    }
-
-    public func addTracks(_ tracks: [Track], toPlaylist playlistId: String) {
-        guard !tracks.isEmpty, let record = findPlaylist(id: playlistId) else { return }
-        var list = record.decodedTracks()
-        var existing = Set(list.map(Self.trackKey))
-        var mutated = false
-        for track in tracks {
+    @discardableResult
+    public func toggleFavorite(_ track: Track) -> Bool {
+        writeCollection {
             let key = Self.trackKey(track)
-            if existing.insert(key).inserted {
+            let descriptor = FetchDescriptor<FavoriteTrackRecord>(predicate: #Predicate { $0.trackKey == key })
+            if let existing = try modelContext.fetch(descriptor).first {
+                modelContext.delete(existing)
+            } else {
+                let data = try JSONEncoder().encode(track.sanitizedForPersistence())
+                modelContext.insert(FavoriteTrackRecord(trackKey: key, trackJSON: data))
+            }
+            return true
+        } ?? false
+    }
+
+    @discardableResult
+    public func addFavoritesBatch(_ tracks: [Track]) -> Int {
+        writeCollection {
+            var keys = favoriteKeys
+            var count = 0
+            for track in tracks {
+                let key = Self.trackKey(track)
+                guard keys.insert(key).inserted else { continue }
+                let data = try JSONEncoder().encode(track.sanitizedForPersistence())
+                modelContext.insert(FavoriteTrackRecord(trackKey: key, trackJSON: data))
+                count += 1
+            }
+            return count
+        } ?? 0
+    }
+
+    @discardableResult
+    public func createPlaylist(name: String) -> UserPlaylistRecord? {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return importPlaylist(name: clean.isEmpty ? "新建歌单" : clean, tracks: [])
+    }
+
+    @discardableResult
+    public func importPlaylist(name: String, tracks: [Track]) -> UserPlaylistRecord? {
+        writeCollection {
+            var seen = Set<String>()
+            let unique = tracks.filter { seen.insert(Self.trackKey($0)).inserted }.map { $0.sanitizedForPersistence() }
+            let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let record = UserPlaylistRecord(name: clean.isEmpty ? "导入歌单" : clean,
+                                            tracksJSON: try JSONEncoder().encode(unique))
+            modelContext.insert(record)
+            return record
+        }
+    }
+
+    @discardableResult
+    public func renamePlaylist(id: String, to newName: String) -> Bool {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+        return writeCollection {
+            let record = try findPlaylist(id: id)
+            record.name = clean
+            record.updatedAt = Date()
+            return true
+        } ?? false
+    }
+
+    @discardableResult
+    public func deletePlaylist(id: String) -> Bool {
+        writeCollection {
+            modelContext.delete(try findPlaylist(id: id))
+            return true
+        } ?? false
+    }
+
+    private func editTracks(_ id: String, _ edit: (inout [Track]) -> Void) -> Bool {
+        writeCollection {
+            let record = try findPlaylist(id: id)
+            let original = try record.checkedTracks()
+            var list = original
+            edit(&list)
+            guard original != list else { return true }
+            record.tracksJSON = try JSONEncoder().encode(list)
+            record.updatedAt = Date()
+            return true
+        } ?? false
+    }
+
+    @discardableResult
+    public func addTrack(_ track: Track, toPlaylist playlistId: String) -> Bool {
+        addTracks([track], toPlaylist: playlistId)
+    }
+
+    @discardableResult
+    public func removeTrack(at index: Int, fromPlaylist playlistId: String) -> Bool {
+        editTracks(playlistId) { if $0.indices.contains(index) { $0.remove(at: index) } }
+    }
+
+    @discardableResult
+    public func addTracks(_ tracks: [Track], toPlaylist playlistId: String) -> Bool {
+        editTracks(playlistId) { list in
+            var keys = Set(list.map(Self.trackKey))
+            for track in tracks where keys.insert(Self.trackKey(track)).inserted {
                 list.append(track.sanitizedForPersistence())
-                mutated = true
             }
         }
-        if mutated, let data = try? JSONEncoder().encode(list) {
-            record.tracksJSON = data
-            record.updatedAt = Date()
-            try? modelContext.save()
-            reload()
-        }
     }
 
-    public func removeTracks(keys: Set<String>, fromPlaylist playlistId: String) {
-        guard !keys.isEmpty, let record = findPlaylist(id: playlistId) else { return }
-        var list = record.decodedTracks()
-        let before = list.count
-        list.removeAll { keys.contains(Self.trackKey($0)) }
-        guard list.count != before, let data = try? JSONEncoder().encode(list) else { return }
-        record.tracksJSON = data
-        record.updatedAt = Date()
-        try? modelContext.save()
-        reload()
+    @discardableResult
+    public func removeTracks(keys: Set<String>, fromPlaylist playlistId: String) -> Bool {
+        editTracks(playlistId) { list in list.removeAll { keys.contains(Self.trackKey($0)) } }
     }
 
     private struct TrackTitleArtistKey: Hashable {
@@ -645,75 +633,47 @@ public final class LibraryStore {
         let artist: String
     }
 
-    public func moveTracks(fromOffsets source: IndexSet, toOffset destination: Int, inPlaylist playlistId: String) {
-        guard !source.isEmpty, let record = findPlaylist(id: playlistId) else { return }
-        var list = record.decodedTracks()
-        guard list.count > 1 else { return }
-
-        let moving = source.sorted().compactMap { list.indices.contains($0) ? list[$0] : nil }
-        guard !moving.isEmpty else { return }
-        let adjustedDest = destination - source.filter { $0 < destination }.count
-        for idx in source.sorted(by: >) where list.indices.contains(idx) {
-            list.remove(at: idx)
+    @discardableResult
+    public func moveTracks(fromOffsets source: IndexSet, toOffset destination: Int, inPlaylist playlistId: String) -> Bool {
+        editTracks(playlistId) { list in
+            let moving = source.sorted().compactMap { list.indices.contains($0) ? list[$0] : nil }
+            guard !moving.isEmpty else { return }
+            let adjustedDest = destination - source.filter { $0 < destination }.count
+            for idx in source.sorted(by: >) where list.indices.contains(idx) {
+                list.remove(at: idx)
+            }
+            let target = max(0, min(adjustedDest, list.count))
+            list.insert(contentsOf: moving, at: target)
         }
-        let target = max(0, min(adjustedDest, list.count))
-        list.insert(contentsOf: moving, at: target)
-
-        guard let data = try? JSONEncoder().encode(list) else { return }
-        let prevData = record.tracksJSON
-        let prevUpdated = record.updatedAt
-        record.tracksJSON = data
-        record.updatedAt = Date()
-        do {
-            try modelContext.save()
-        } catch {
-            record.tracksJSON = prevData
-            record.updatedAt = prevUpdated
-            return
-        }
-        reload()
     }
 
     @discardableResult
     public func deduplicatePlaylist(id playlistId: String) -> Int {
-        guard let record = findPlaylist(id: playlistId) else { return 0 }
-        let list = record.decodedTracks()
-        guard list.count > 1 else { return 0 }
-        var seenKeys: Set<String> = []
-        var seenSignatures: Set<TrackTitleArtistKey> = []
-        var unique: [Track] = []
-        unique.reserveCapacity(list.count)
+        var removed = 0
+        let saved = editTracks(playlistId) { list in
+            var seenKeys: Set<String> = []
+            var seenSignatures: Set<TrackTitleArtistKey> = []
+            var unique: [Track] = []
+            unique.reserveCapacity(list.count)
 
-        for track in list {
-            let key = Self.trackKey(track)
-            let normTitle = track.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let normArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let sig = normTitle.isEmpty ? nil : TrackTitleArtistKey(title: normTitle, artist: normArtist)
+            for track in list {
+                let key = Self.trackKey(track)
+                let normTitle = track.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let normArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let sig = normTitle.isEmpty ? nil : TrackTitleArtistKey(title: normTitle, artist: normArtist)
 
-            if !seenKeys.insert(key).inserted {
-                continue
+                if !seenKeys.insert(key).inserted {
+                    continue
+                }
+                if let sig, !seenSignatures.insert(sig).inserted {
+                    continue
+                }
+                unique.append(track)
             }
-            if let sig, !seenSignatures.insert(sig).inserted {
-                continue
-            }
-            unique.append(track)
+            removed = list.count - unique.count
+            list = unique
         }
-
-        let removed = list.count - unique.count
-        guard removed > 0, let data = try? JSONEncoder().encode(unique) else { return 0 }
-        let prevData = record.tracksJSON
-        let prevUpdated = record.updatedAt
-        record.tracksJSON = data
-        record.updatedAt = Date()
-        do {
-            try modelContext.save()
-        } catch {
-            record.tracksJSON = prevData
-            record.updatedAt = prevUpdated
-            return 0
-        }
-        reload()
-        return removed
+        return saved ? removed : 0
     }
 
     public func savePlaybackSnapshot(_ snapshot: PlaybackSnapshot) {
@@ -1224,11 +1184,12 @@ public final class LibraryStore {
         ]
     }
 
-    private func findPlaylist(id: String) -> UserPlaylistRecord? {
+    private func findPlaylist(id: String) throws -> UserPlaylistRecord {
         let descriptor = FetchDescriptor<UserPlaylistRecord>(
             predicate: #Predicate { $0.playlistId == id }
         )
-        return (try? modelContext.fetch(descriptor))?.first
+        guard let record = try modelContext.fetch(descriptor).first else { throw CocoaError(.fileNoSuchFile) }
+        return record
     }
 
     private static func trackKey(_ track: Track) -> String {

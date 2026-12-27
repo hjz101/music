@@ -621,12 +621,21 @@ public final class SmartRulePlaylistStore {
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let folder = baseDir.appendingPathComponent("SmartRulePlaylists", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         self.fileURL = folder.appendingPathComponent("smart_rules_v1.json")
-        loadFromDisk()
-        if rules.isEmpty {
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            do {
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                saved = try decoder.decode(DiskPayload.self, from: Data(contentsOf: fileURL))
+                tagsByTrackKey = saved.tagsByTrackKey
+                rules = saved.rules
+            } catch {
+                unreadable = true
+                lastWriteError = "无法读取规则文件，已保留原文件。请先恢复备份后重新打开。"
+            }
+        } else {
             rules = Self.builtInPresets
-            saveToDisk()
+            saved.rules = rules
         }
     }
 
@@ -647,8 +656,7 @@ public final class SmartRulePlaylistStore {
         guard current.count < 24 else { return false }
         current.append(normalized)
         tagsByTrackKey[key] = current
-        commitMutation()
-        return true
+        return commitMutation()
     }
 
     @discardableResult
@@ -664,8 +672,7 @@ public final class SmartRulePlaylistStore {
         } else {
             tagsByTrackKey[key] = current
         }
-        commitMutation()
-        return true
+        return commitMutation()
     }
 
     public func setTags(_ rawTags: [String], for track: Track) {
@@ -733,7 +740,8 @@ public final class SmartRulePlaylistStore {
 
     // MARK: - Rule Playlists
 
-    public func addRule(_ rule: SmartRulePlaylist) {
+    @discardableResult
+    public func addRule(_ rule: SmartRulePlaylist) -> Bool {
         var next = rule
         next.updatedAt = Date()
         if let idx = rules.firstIndex(where: { $0.id == next.id }) {
@@ -741,7 +749,7 @@ public final class SmartRulePlaylistStore {
         } else {
             rules.insert(next, at: 0)
         }
-        commitMutation()
+        return commitMutation()
     }
 
     public func updateRule(_ rule: SmartRulePlaylist) {
@@ -856,35 +864,39 @@ public final class SmartRulePlaylistStore {
             rulesAdded += 1
         }
 
-        if taggedTracksAdded > 0 || rulesAdded > 0 {
-            commitMutation()
+        if (taggedTracksAdded > 0 || rulesAdded > 0), !commitMutation() {
+            return SmartRuleMergeResult(taggedTracksAdded: 0, rulesAdded: 0)
         }
         return SmartRuleMergeResult(taggedTracksAdded: taggedTracksAdded, rulesAdded: rulesAdded)
     }
 
     // MARK: - Persistence
 
-    private func commitMutation() {
-        revision &+= 1
-        saveToDisk()
-    }
+    public private(set) var lastWriteError: String?
+    private var unreadable = false
+    private var saved = DiskPayload(tagsByTrackKey: [:], rules: [])
 
-    private func loadFromDisk() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let decoded = try? decoder.decode(DiskPayload.self, from: data) else { return }
-        tagsByTrackKey = decoded.tagsByTrackKey
-        rules = decoded.rules
-    }
-
-    private func saveToDisk() {
-        let payload = DiskPayload(tagsByTrackKey: tagsByTrackKey, rules: rules)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(payload) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+    @discardableResult
+    private func commitMutation() -> Bool {
+        if !unreadable {
+            do {
+                let next = DiskPayload(tagsByTrackKey: tagsByTrackKey, rules: rules)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                encoder.dateEncodingStrategy = .iso8601
+                try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try encoder.encode(next).write(to: fileURL, options: .atomic)
+                saved = next
+                lastWriteError = nil
+                revision &+= 1
+                return true
+            } catch {
+                lastWriteError = "规则与标签未保存：\(error.localizedDescription)"
+            }
+        }
+        tagsByTrackKey = saved.tagsByTrackKey
+        rules = saved.rules
+        return false
     }
 
     private static func remapTrackKey(_ key: String, sourceIds: [String: String]) -> String {

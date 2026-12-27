@@ -177,6 +177,7 @@ struct ImportPlaylistSheet: View {
                     .padding(18)
                 }
             }
+            .libraryWriteFeedback(env.libraryStore)
             .navigationTitle("导入平台歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -242,7 +243,7 @@ struct ImportPlaylistSheet: View {
             let finalName = customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? imported.title
                 : customName.trimmingCharacters(in: .whitespacesAndNewlines)
-            env.libraryStore.importPlaylist(name: finalName, tracks: imported.tracks)
+            guard env.libraryStore.importPlaylist(name: finalName, tracks: imported.tracks) != nil else { return }
             dismiss()
         } catch {
             errorMessage = "未解析到歌曲：请确认链接为公开歌单，或手动选中对应平台后粘贴歌单 ID。（\(LogRedactor.redact(error.localizedDescription))）"

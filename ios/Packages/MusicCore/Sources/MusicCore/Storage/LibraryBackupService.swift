@@ -145,6 +145,7 @@ public enum BackupError: Error, LocalizedError, Equatable, Sendable {
     case emptyPassword
     case decryptionFailed
     case unsupportedEncryptedFormat
+    case saveFailed(String)
     case iCloudUnavailable
 
     public var errorDescription: String? {
@@ -159,6 +160,7 @@ public enum BackupError: Error, LocalizedError, Equatable, Sendable {
             return "解密失败：密码错误或备份文件已损坏"
         case .unsupportedEncryptedFormat:
             return "不支持的加密备份格式版本"
+        case .saveFailed(let message): return message
         case .iCloudUnavailable:
             return "当前未启用 iCloud 云盘容器，请使用「文件」App 或 WebDAV 同步"
         }
@@ -518,7 +520,7 @@ public enum LibraryBackupService {
         for favorite in payload.favorites.reversed() {
             let track = restoredTrack(favorite)
             if !libraryStore.isFavorite(track) {
-                libraryStore.toggleFavorite(track)
+                guard libraryStore.toggleFavorite(track) else { throw BackupError.saveFailed(libraryStore.lastWriteError ?? "收藏保存失败") }
                 favoritesAdded += 1
             }
         }
@@ -535,7 +537,9 @@ public enum LibraryBackupService {
             let keys = tracks.map { "\($0.sourceId)::\($0.id)" }.joined(separator: ",")
             let sig = "\(playlist.name)|\(keys)"
             if existingPlaylistSignatures.insert(sig).inserted {
-                libraryStore.importPlaylist(name: playlist.name, tracks: tracks)
+                guard libraryStore.importPlaylist(name: playlist.name, tracks: tracks) != nil else {
+                    throw BackupError.saveFailed(libraryStore.lastWriteError ?? "歌单保存失败")
+                }
                 playlistsAdded += 1
             }
         }
@@ -544,7 +548,7 @@ public enum LibraryBackupService {
         var existingSubs = Set(pluginManager.subscriptions.map(\.urlString))
         for rawURL in payload.pluginSubscriptionURLs where isSafeHTTPURLString(rawURL) {
             if existingSubs.insert(rawURL).inserted, let url = URL(string: rawURL) {
-                pluginManager.saveSubscriptionURL(url)
+                try pluginManager.persistSubscriptionURL(url, name: nil)
                 subscriptionsAdded += 1
             }
         }
@@ -554,6 +558,7 @@ public enum LibraryBackupService {
         let curationMerge: TrackCurationMergeResult?
         if let curationStore, let incoming = payload.curation {
             curationMerge = curationStore.mergeBackup(incoming, sourceIds: remappedSourceIds)
+            if let message = curationStore.lastWriteError { throw BackupError.saveFailed(message) }
         } else {
             curationMerge = nil
         }
@@ -592,6 +597,7 @@ public enum LibraryBackupService {
         let smartRulesMerge: SmartRuleMergeResult?
         if let smartRuleStore, let incomingRules = payload.smartRules {
             smartRulesMerge = smartRuleStore.mergeBackup(incomingRules, sourceIds: remappedSourceIds)
+            if let message = smartRuleStore.lastWriteError { throw BackupError.saveFailed(message) }
         } else {
             smartRulesMerge = nil
         }

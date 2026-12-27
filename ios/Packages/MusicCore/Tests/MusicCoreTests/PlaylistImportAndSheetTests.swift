@@ -158,7 +158,7 @@ struct PlaylistImportAndSheetTests {
         let t1 = Track(id: "1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "One", artist: "A")
         let t2 = Track(id: "2", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "Two", artist: "B")
 
-        let record = store.importPlaylist(name: "导入歌单", tracks: [t1, t2, t1])
+        let record = try #require(store.importPlaylist(name: "导入歌单", tracks: [t1, t2, t1]))
         #expect(record.name == "导入歌单")
         #expect(record.decodedTracks().map(\.id) == ["1", "2"])
     }

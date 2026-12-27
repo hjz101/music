@@ -29,6 +29,7 @@ struct RootTabView: View {
                 }
             }
             .tabViewStyle(.sidebarAdaptable)
+            .libraryWriteFeedback(env.libraryStore)
 
             if env.playerService.currentTrack != nil {
                 MiniPlayerBar {

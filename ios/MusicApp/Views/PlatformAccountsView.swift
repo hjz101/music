@@ -995,6 +995,7 @@ private struct PlatformAccountPlaylistsSheet: View {
                     .scrollContentBackground(.hidden)
                 }
             }
+            .libraryWriteFeedback(env.libraryStore)
             .navigationTitle("\(platform.displayName) · 我的歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1058,12 +1059,12 @@ private struct PlatformAccountPlaylistsSheet: View {
                 return !existingKeys.contains(k) && !existingNames.contains(n)
             }
             if !newTracks.isEmpty {
-                env.libraryStore.addTracks(newTracks, toPlaylist: existing.playlistId)
+                guard env.libraryStore.addTracks(newTracks, toPlaylist: existing.playlistId) else { return }
             }
             importedIds.insert(sheet.id)
             onImported("增量同步「\(sheet.title)」：新增 \(newTracks.count) 首（跳过 \(allTracks.count - newTracks.count) 首已存在）")
         } else {
-            env.libraryStore.importPlaylist(name: sheet.title, tracks: allTracks)
+            guard env.libraryStore.importPlaylist(name: sheet.title, tracks: allTracks) != nil else { return }
             importedIds.insert(sheet.id)
             onImported("已导入「\(sheet.title)」（共 \(allTracks.count) 首）")
         }

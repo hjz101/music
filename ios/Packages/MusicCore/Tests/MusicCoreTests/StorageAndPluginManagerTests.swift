@@ -419,6 +419,26 @@ struct StorageAndPluginManagerTests {
         #expect(store.loadPlaybackSnapshot()?.queue.isEmpty == true)
     }
 
+    @Test @MainActor func invalidTracksNeverBecomeEmptyPlaylistsOrPartialFavorites() throws {
+        let container = try makeInMemoryContainer()
+        let store = LibraryStore(modelContext: container.mainContext)
+        let good = Track(id: "1", sourceId: "local", sourceKind: .local, title: "One", artist: "Artist")
+        let bad = Track(id: "2", sourceId: "local", sourceKind: .local, title: "Two", artist: "Artist", duration: .nan)
+        #expect(store.importPlaylist(name: "Incomplete", tracks: [good, bad]) == nil)
+        #expect(store.lastWriteError != nil)
+        #expect(store.playlists.isEmpty)
+        #expect(store.addFavoritesBatch([good, bad]) == 0)
+        #expect(store.favorites.isEmpty)
+        let row = UserPlaylistRecord(name: "Original", tracksJSON: Data("malformed".utf8))
+        container.mainContext.insert(row)
+        try container.mainContext.save()
+        store.reload()
+        #expect(!store.addTrack(good, toPlaylist: row.playlistId))
+        #expect(store.lastWriteError != nil)
+        #expect(row.tracksJSON == Data("malformed".utf8))
+        #expect(!container.mainContext.hasChanges)
+    }
+
     @Test @MainActor func favoritesAndPlaylistsCRUDAndPlaybackSnapshot() throws {
         let container = try makeInMemoryContainer()
         let store = LibraryStore(modelContext: container.mainContext)
@@ -433,7 +453,7 @@ struct StorageAndPluginManagerTests {
         store.toggleFavorite(track1)
         #expect(store.isFavorite(track1) == false)
 
-        let pl = store.createPlaylist(name: "通勤歌单")
+        let pl = try #require(store.createPlaylist(name: "通勤歌单"))
         store.addTrack(track1, toPlaylist: pl.playlistId)
         store.addTrack(track2, toPlaylist: pl.playlistId)
         #expect(store.playlists.first?.decodedTracks().map(\.id) == ["t1", "t2"])

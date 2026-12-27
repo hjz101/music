@@ -481,7 +481,7 @@ struct LibraryView: View {
                 return
             }
             let title = parsed.name ?? url.deletingPathExtension().lastPathComponent
-            env.libraryStore.importPlaylist(name: title, tracks: matched)
+            guard env.libraryStore.importPlaylist(name: title, tracks: matched) != nil else { return }
             importNotice = "已导入歌单「\(title)」，匹配 \(matched.count)/\(parsed.entries.count) 首歌曲"
         } catch {
             importNotice = "导入 M3U 失败：\(LogRedactor.redact(error.localizedDescription))"
@@ -948,8 +948,9 @@ struct LibraryView: View {
                                 }
                             }
                             Button(role: .destructive) {
-                                env.playlistCoverStore.removeCover(for: playlist.playlistId)
-                                env.libraryStore.deletePlaylist(id: playlist.playlistId)
+                                let id = playlist.playlistId
+                                guard env.libraryStore.deletePlaylist(id: id) else { return }
+                                env.playlistCoverStore.removeCover(for: id)
                             } label: {
                                 Label("删除歌单", systemImage: "trash")
                             }
@@ -2140,5 +2141,21 @@ private struct RemoteSourcesListView: View {
             .scrollContentBackground(.hidden)
         }
         .navigationTitle("远端曲库")
+    }
+}
+
+
+extension View {
+    func libraryWriteFeedback(_ store: LibraryStore) -> some View {
+        safeAreaInset(edge: .top) {
+            if let message = store.lastWriteError {
+                HStack {
+                    Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                    Spacer()
+                    Button("关闭") { store.dismissWriteError() }
+                }
+                .font(.footnote).padding().background(.regularMaterial)
+            }
+        }
     }
 }

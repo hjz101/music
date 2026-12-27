@@ -395,7 +395,7 @@ struct BatchAA_IncrementalSyncTests {
         let t0 = Date(timeIntervalSince1970: 1_700_010_000)
 
         libA.toggleFavorite(track1)
-        let plA = libA.importPlaylist(name: "深夜循环", tracks: [track1])
+        let plA = try #require(libA.importPlaylist(name: "深夜循环", tracks: [track1]))
         foldersA.createFolder(name: "华语精选", icon: "sparkles", accentHex: "#737AF5", playlistIds: [plA.playlistId])
         themeA.update(CustomThemeConfig(isEnabled: true, name: "极光青", primaryHex: "#22D3EE", secondaryHex: "#818CF8"))
         defaultsA.set(["mf-qq::101": -0.45], forKey: LibraryBackupService.lyricOffsetsStorageKey)
@@ -549,8 +549,8 @@ struct BatchAA_IncrementalSyncTests {
         let (_, right, _, _, _, b, db) = try makeIsolatedStore(httpClient: client)
         try connect(a, b)
         let one = makeTrack("a", title: "One"), two = makeTrack("b", title: "Two")
-        let first = left.importPlaylist(name: "List", tracks: [one]).playlistId
-        let second = right.importPlaylist(name: "List", tracks: [two]).playlistId
+        let first = try #require(left.importPlaylist(name: "List", tracks: [one])).playlistId
+        let second = try #require(right.importPlaylist(name: "List", tracks: [two])).playlistId
         try await a.syncNow(libraryStore: left, lyricOffsetsDefaults: da)
         try await b.syncNow(libraryStore: right, lyricOffsetsDefaults: db)
         try await a.syncNow(libraryStore: left, lyricOffsetsDefaults: da)
@@ -562,7 +562,7 @@ struct BatchAA_IncrementalSyncTests {
         left.deletePlaylist(id: first)
         try await a.syncNow(libraryStore: left, lyricOffsetsDefaults: da)
         try await b.syncNow(libraryStore: right, lyricOffsetsDefaults: db)
-        let replacement = right.importPlaylist(name: "List", tracks: [one, two]).playlistId
+        let replacement = try #require(right.importPlaylist(name: "List", tracks: [one, two])).playlistId
         for _ in 0..<3 {
             try await b.syncNow(libraryStore: right, lyricOffsetsDefaults: db)
             try await a.syncNow(libraryStore: left, lyricOffsetsDefaults: da)
@@ -580,8 +580,8 @@ struct BatchAA_IncrementalSyncTests {
         let (_, right, _, fb, _, b, db) = try makeIsolatedStore(httpClient: client)
         try connect(a, b)
         let one = makeTrack("a", title: "One"), two = makeTrack("b", title: "Two")
-        let first = left.importPlaylist(name: "List", tracks: [one, two]).playlistId
-        let second = left.createPlaylist(name: "Other").playlistId
+        let first = try #require(left.importPlaylist(name: "List", tracks: [one, two])).playlistId
+        let second = try #require(left.createPlaylist(name: "Other")).playlistId
         let folder = fa.createFolder(name: "Folder", playlistIds: [first, second])
         let start = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded() + 30)
         @MainActor func sync(_ offset: Double) async throws {
@@ -635,8 +635,8 @@ struct BatchAA_IncrementalSyncTests {
         let client = MockSyncHTTPClient()
         let (_, library, _, folders, secrets, seed, defaults) = try makeIsolatedStore(httpClient: client)
         let track = makeTrack("1", title: "Leaf")
-        let id = library.importPlaylist(name: "A", tracks: [track]).playlistId
-        let another = library.createPlaylist(name: "A").playlistId
+        let id = try #require(library.importPlaylist(name: "A", tracks: [track])).playlistId
+        let another = try #require(library.createPlaylist(name: "A")).playlistId
         seed.recordPlaylistChange(playlistId: "cloud", name: "A", tracks: [track])
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

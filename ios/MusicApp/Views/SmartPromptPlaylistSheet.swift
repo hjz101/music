@@ -118,7 +118,7 @@ struct SmartPromptPlaylistSheet: View {
                                 .buttonStyle(.borderedProminent)
 
                                 Button {
-                                    env.libraryStore.importPlaylist(name: plan.suggestedName, tracks: generatedTracks)
+                                    guard env.libraryStore.importPlaylist(name: plan.suggestedName, tracks: generatedTracks) != nil else { return }
                                     savedPlaylistName = plan.suggestedName
                                 } label: {
                                     Label("存为歌单", systemImage: "folder.badge.plus")
@@ -147,6 +147,7 @@ struct SmartPromptPlaylistSheet: View {
                 }
                 .scrollContentBackground(.hidden)
             }
+            .libraryWriteFeedback(env.libraryStore)
             .navigationTitle("AI 场景智能歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

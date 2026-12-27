@@ -997,7 +997,7 @@ struct AddToPlaylistSheet: View {
                     } else {
                         ForEach(env.libraryStore.playlists, id: \.playlistId) { playlist in
                             Button {
-                                env.libraryStore.addTrack(track, toPlaylist: playlist.playlistId)
+                                guard env.libraryStore.addTrack(track, toPlaylist: playlist.playlistId) else { return }
                                 dismiss()
                             } label: {
                                 Label(playlist.name, systemImage: "music.note.list")
@@ -1009,6 +1009,7 @@ struct AddToPlaylistSheet: View {
                 }
                 .scrollContentBackground(.hidden)
             }
+            .libraryWriteFeedback(env.libraryStore)
             .navigationTitle("加入歌单")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

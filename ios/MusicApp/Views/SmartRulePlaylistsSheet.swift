@@ -53,7 +53,9 @@ struct SmartRulePlaylistsSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
 
-                    if let statusBanner {
+                    if let error = activeStore.lastWriteError {
+                        Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal)
+                    } else if let statusBanner {
                         HStack {
                             Text(statusBanner)
                                 .font(.caption.weight(.medium))
@@ -76,6 +78,7 @@ struct SmartRulePlaylistsSheet: View {
                     }
                 }
             }
+            .libraryWriteFeedback(env.libraryStore)
             .navigationTitle("标签与规则智能歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -98,8 +101,9 @@ struct SmartRulePlaylistsSheet: View {
                     existingRule: editingRule,
                     availableTags: availableTagNames
                 ) { savedRule in
-                    activeStore.addRule(savedRule)
+                    guard activeStore.addRule(savedRule) else { return activeStore.lastWriteError }
                     statusBanner = "已保存规则「\(savedRule.name)」"
+                    return nil
                 }
             }
             .sheet(item: $selectedRuleForPreview) { rule in
@@ -201,7 +205,7 @@ struct SmartRulePlaylistsSheet: View {
 
                         Button {
                             guard !matched.isEmpty else { return }
-                            env.libraryStore.importPlaylist(name: rule.name, tracks: matched)
+                            guard env.libraryStore.importPlaylist(name: rule.name, tracks: matched) != nil else { return }
                             statusBanner = "已保存为固定歌单「\(rule.name)」（\(matched.count) 首）"
                         } label: {
                             Label("存为歌单", systemImage: "folder.badge.plus")
@@ -377,7 +381,8 @@ private struct SmartRuleEditorSheet: View {
 
     let existingRule: SmartRulePlaylist?
     let availableTags: [String]
-    let onSave: (SmartRulePlaylist) -> Void
+    let onSave: (SmartRulePlaylist) -> String?
+    @State private var saveError: String?
 
     @State private var name: String = ""
     @State private var matchMode: SmartRuleMatchMode = .all
@@ -392,6 +397,7 @@ private struct SmartRuleEditorSheet: View {
                 PastelMeshBackground()
 
                 List {
+                    if let saveError { Text(saveError).foregroundStyle(.red) }
                     Section("基本信息") {
                         TextField("规则歌单名称（例如：深夜无损循环）", text: $name)
                             .listRowBackground(AppTheme.surfaceRow)
@@ -498,8 +504,8 @@ private struct SmartRuleEditorSheet: View {
                             createdAt: existingRule?.createdAt ?? Date(),
                             updatedAt: Date()
                         )
-                        onSave(rule)
-                        dismiss()
+                        saveError = onSave(rule)
+                        if saveError == nil { dismiss() }
                     }
                     .disabled(conditions.isEmpty)
                 }

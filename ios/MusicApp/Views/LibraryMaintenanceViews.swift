@@ -300,7 +300,7 @@ struct PlaylistSetOpsSheet: View {
                                     let finalName = resultName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                         ? defaultName(playlists: selectedPlaylists)
                                         : resultName.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    let created = env.libraryStore.importPlaylist(name: finalName, tracks: previewTracks)
+                                    guard let created = env.libraryStore.importPlaylist(name: finalName, tracks: previewTracks) else { return }
                                     noticeMessage = "已创建新歌单「\(created.name)」（\(created.decodedTracks().count) 首）"
                                     resultName = ""
                                 } label: {
@@ -344,6 +344,7 @@ struct PlaylistSetOpsSheet: View {
                 }
                 .scrollContentBackground(.hidden)
             }
+            .libraryWriteFeedback(env.libraryStore)
             .navigationTitle("歌单集合运算")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

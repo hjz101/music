@@ -53,7 +53,7 @@ struct M5LibraryAndLyricsTests {
         let t2 = Track(id: "b2", sourceId: "src2", sourceKind: .local, title: " 晴天 ", artist: "周杰伦")
         let t3 = Track(id: "c3", sourceId: "src1", sourceKind: .plugin, title: "七里香", artist: "周杰伦")
 
-        let pl = store.importPlaylist(name: "Jay", tracks: [t1, t2, t3])
+        let pl = try #require(store.importPlaylist(name: "Jay", tracks: [t1, t2, t3]))
         #expect(pl.decodedTracks().count == 3)
 
         let removed = store.deduplicatePlaylist(id: pl.playlistId)

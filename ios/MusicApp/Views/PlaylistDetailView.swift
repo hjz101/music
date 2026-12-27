@@ -152,7 +152,7 @@ struct PlaylistDetailView: View {
 
                                 Button("移除", role: .destructive) {
                                     let keysToRemove = Set(selectedTracks.map(trackKey))
-                                    env.libraryStore.removeTracks(keys: keysToRemove, fromPlaylist: playlistId)
+                                    guard env.libraryStore.removeTracks(keys: keysToRemove, fromPlaylist: playlistId) else { return }
                                     selectedKeys.subtract(keysToRemove)
                                     isSelecting = false
                                 }
@@ -256,6 +256,7 @@ struct PlaylistDetailView: View {
                 reorderMode = .inactive
             }
         }
+        .libraryWriteFeedback(env.libraryStore)
         .navigationTitle(playlist?.name ?? "歌单")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $filterQuery, prompt: "筛选歌名、歌手或专辑")
@@ -325,6 +326,7 @@ struct PlaylistDetailView: View {
                     if rawTracks.count > 1 {
                         Button {
                             let removed = env.libraryStore.deduplicatePlaylist(id: playlistId)
+                            guard env.libraryStore.lastWriteError == nil else { return }
                             noticeMessage = removed > 0 ? "已一键去重，移除 \(removed) 首重复曲目" : "未发现重复曲目"
                         } label: {
                             Label("一键去重", systemImage: "sparkles")

@@ -167,7 +167,7 @@ struct M12CurationTests {
         let oldTrack = makeTrack(id: "old", sourceId: "src.dead", title: "Song", artist: "Singer")
         let newTrack = makeTrack(id: "new", sourceId: "src.live", title: "Song", artist: "Singer")
         lib1.toggleFavorite(oldTrack)
-        let pl = lib1.importPlaylist(name: "Mix", tracks: [oldTrack, newTrack])
+        let pl = try #require(lib1.importPlaylist(name: "Mix", tracks: [oldTrack, newTrack]))
         curation1.addTag("精选", to: oldTrack)
         curation1.setRating(5, for: oldTrack)
         curation1.setArtistSkippedInShuffle(true, artist: "Noise")

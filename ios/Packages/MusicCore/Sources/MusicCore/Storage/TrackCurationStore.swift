@@ -71,8 +71,14 @@ public final class TrackCurationStore {
     public init(directory: URL) {
         self.directory = directory
         self.fileURL = directory.appendingPathComponent("curation.json")
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        loadFromDisk()
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            restore(try JSONDecoder().decode(TrackCurationBackup.self, from: Data(contentsOf: fileURL)))
+            saved = exportBackup()
+        } catch {
+            unreadable = true
+            lastWriteError = "无法读取标签与评分，已保留原文件。请先恢复备份后重新打开。"
+        }
     }
 
     public static func trackKey(_ track: Track) -> String {
@@ -156,8 +162,7 @@ public final class TrackCurationStore {
         guard list.count < Self.maxTagsPerTrack else { return false }
         list.append(clean)
         tagsByTrackKey[key] = list
-        commitMutation()
-        return true
+        return commitMutation()
     }
 
     @discardableResult
@@ -173,8 +178,7 @@ public final class TrackCurationStore {
         } else {
             tagsByTrackKey[key] = list
         }
-        commitMutation()
-        return true
+        return commitMutation()
     }
 
     public func setTags(_ rawTags: [String], for track: Track) {
@@ -209,9 +213,7 @@ public final class TrackCurationStore {
                 updatedCount += 1
             }
         }
-        if updatedCount > 0 {
-            commitMutation()
-        }
+        if updatedCount > 0, !commitMutation() { return 0 }
         return updatedCount
     }
 
@@ -231,9 +233,7 @@ public final class TrackCurationStore {
                 }
             }
         }
-        if removedCount > 0 {
-            commitMutation()
-        }
+        if removedCount > 0, !commitMutation() { return 0 }
         return removedCount
     }
 
@@ -447,8 +447,8 @@ public final class TrackCurationStore {
         if blacklistChanged {
             skippedArtists.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         }
-        if changed {
-            commitMutation(blacklistChanged: blacklistChanged)
+        if changed, !commitMutation(blacklistChanged: blacklistChanged) {
+            return TrackCurationMergeResult(taggedTracksAdded: 0, ratingsAdded: 0, skippedEntriesAdded: 0)
         }
         return TrackCurationMergeResult(
             taggedTracksAdded: taggedAdded,
@@ -472,19 +472,33 @@ public final class TrackCurationStore {
         return result
     }
 
-    private func commitMutation(blacklistChanged: Bool = false) {
-        revision &+= 1
-        persistToDisk()
-        if blacklistChanged {
-            onBlacklistChanged?()
+    public private(set) var lastWriteError: String?
+    private var unreadable = false
+    private var saved = TrackCurationBackup()
+
+    @discardableResult
+    private func commitMutation(blacklistChanged: Bool = false) -> Bool {
+        if !unreadable {
+            do {
+                let next = exportBackup()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try encoder.encode(next).write(to: fileURL, options: .atomic)
+                saved = next
+                lastWriteError = nil
+                revision &+= 1
+                if blacklistChanged { onBlacklistChanged?() }
+                return true
+            } catch {
+                lastWriteError = "标签与评分未保存：\(error.localizedDescription)"
+            }
         }
+        restore(saved)
+        return false
     }
 
-    private func loadFromDisk() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let backup = try? JSONDecoder().decode(TrackCurationBackup.self, from: data) else {
-            return
-        }
+    private func restore(_ backup: TrackCurationBackup) {
         var cleanedTags: [String: [String]] = [:]
         for (key, list) in backup.tagsByTrackKey {
             let sanitized = sanitizeTagList(list)
@@ -513,14 +527,5 @@ public final class TrackCurationStore {
         }
         skippedArtists = artists.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         skippedArtistKeys = artistKeys
-    }
-
-    private func persistToDisk() {
-        let snapshot = exportBackup()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(snapshot) else { return }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: fileURL, options: .atomic)
     }
 }

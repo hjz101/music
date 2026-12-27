@@ -24,6 +24,7 @@ struct TrackCurationSection: View {
             && env.curationStore.isArtistSkippedInShuffle(primaryArtist)
 
         Section("评分与自定义标签") {
+            if let error = env.curationStore.lastWriteError { Text(error).foregroundStyle(.red) }
             HStack(spacing: 8) {
                 Text("星级评分")
                     .font(.subheadline)
@@ -173,7 +174,9 @@ struct TagFilterLibraryView: View {
             PastelMeshBackground(artworkURL: env.playerService.currentTrack?.artworkURL, artworkOpacity: 0.14)
 
             List {
-                if let noticeMessage {
+                if let error = env.curationStore.lastWriteError {
+                    Text(error).foregroundStyle(.red).padding()
+                } else if let noticeMessage {
                     Section {
                         HStack {
                             Text(noticeMessage)
@@ -316,6 +319,7 @@ struct TagFilterLibraryView: View {
             }
             .scrollContentBackground(.hidden)
         }
+        .libraryWriteFeedback(env.libraryStore)
         .navigationTitle("标签与评分")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -345,7 +349,7 @@ struct TagFilterLibraryView: View {
             Button("保存") {
                 let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
                 let finalName = name.isEmpty ? defaultFilteredPlaylistName() : name
-                env.libraryStore.importPlaylist(name: finalName, tracks: filteredTracks)
+                guard env.libraryStore.importPlaylist(name: finalName, tracks: filteredTracks) != nil else { return }
                 noticeMessage = "已创建歌单「\(finalName)」（\(filteredTracks.count) 首）"
             }
         }
@@ -497,6 +501,9 @@ struct ShuffleBlacklistSheet: View {
                     }
                 }
                 .scrollContentBackground(.hidden)
+            }
+            .safeAreaInset(edge: .top) {
+                if let error = env.curationStore.lastWriteError { Text(error).foregroundStyle(.red).padding() }
             }
             .navigationTitle("随机跳过黑名单")
             .navigationBarTitleDisplayMode(.inline)

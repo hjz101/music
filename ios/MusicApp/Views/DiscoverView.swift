@@ -1741,7 +1741,7 @@ struct TopListDetailView: View {
                                     .buttonStyle(.plain)
 
                                     Button {
-                                        env.libraryStore.importPlaylist(name: topList.title, tracks: tracks)
+                                        guard env.libraryStore.importPlaylist(name: topList.title, tracks: tracks) != nil else { return }
                                         savedBanner = true
                                     } label: {
                                         Label(savedBanner ? "已收藏歌单" : "存为歌单", systemImage: savedBanner ? "checkmark" : "square.and.arrow.down")
@@ -1860,6 +1860,7 @@ struct TopListDetailView: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
+        .libraryWriteFeedback(env.libraryStore)
         .navigationTitle(topList.title)
         .navigationBarTitleDisplayMode(.inline)
         .task {

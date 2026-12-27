@@ -155,6 +155,7 @@ struct QueueSheet: View {
                     .environment(\.editMode, isFiltering ? .constant(.inactive) : $editMode)
                 }
             }
+            .libraryWriteFeedback(env.libraryStore)
             .navigationTitle("播放队列（\(player.queue.count)）")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchQuery, prompt: "搜索队列歌名、歌手或专辑")
@@ -228,7 +229,7 @@ struct QueueSheet: View {
                     guard !tracks.isEmpty else { return }
                     let trimmedName = savePlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
                     let finalName = trimmedName.isEmpty ? defaultQueuePlaylistName() : trimmedName
-                    let created = env.libraryStore.importPlaylist(name: finalName, tracks: tracks)
+                    guard let created = env.libraryStore.importPlaylist(name: finalName, tracks: tracks) else { return }
                     noticeMessage = "已保存为歌单「\(created.name)」（\(created.decodedTracks().count) 首）"
                 }
             }

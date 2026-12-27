@@ -870,7 +870,7 @@ struct BatchAddToPlaylistSheet: View {
                     } else {
                         ForEach(env.libraryStore.playlists, id: \.playlistId) { playlist in
                             Button {
-                                env.libraryStore.addTracks(tracks, toPlaylist: playlist.playlistId)
+                                guard env.libraryStore.addTracks(tracks, toPlaylist: playlist.playlistId) else { return }
                                 dismiss()
                             } label: {
                                 HStack {
@@ -888,6 +888,7 @@ struct BatchAddToPlaylistSheet: View {
                 }
                 .scrollContentBackground(.hidden)
             }
+            .libraryWriteFeedback(env.libraryStore)
             .navigationTitle("批量加入歌单（\(tracks.count) 首）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

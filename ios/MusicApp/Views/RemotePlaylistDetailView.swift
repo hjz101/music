@@ -61,7 +61,7 @@ struct RemotePlaylistDetailView: View {
                             .buttonStyle(.plain)
 
                             Button {
-                                env.libraryStore.importPlaylist(name: playlist.title, tracks: tracks)
+                                guard env.libraryStore.importPlaylist(name: playlist.title, tracks: tracks) != nil else { return }
                                 savedBanner = true
                             } label: {
                                 Label(savedBanner ? "已保存" : "存为本地歌单", systemImage: savedBanner ? "checkmark" : "square.and.arrow.down")
@@ -141,6 +141,7 @@ struct RemotePlaylistDetailView: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.bottom, env.playerService.currentTrack == nil ? 24 : 92, for: .scrollContent)
         }
+        .libraryWriteFeedback(env.libraryStore)
         .navigationTitle("歌单详情")
         .navigationBarTitleDisplayMode(.inline)
         .task {

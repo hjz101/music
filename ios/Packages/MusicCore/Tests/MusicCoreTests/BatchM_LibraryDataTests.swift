@@ -694,4 +694,47 @@ struct BatchM_LibraryDataTests {
         #expect(section2003?.albums.first?.albumTitle == "叶惠美")
         #expect(section2003?.albums.first?.tracks.count == 2)
     }
+
+    @Test("Blocked storage rolls back tag, curation and rule edits without publishing a revision")
+    @MainActor func blockedTagStorage() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data([1]).write(to: root)
+        let track = Track(id: "1", sourceId: "local", sourceKind: .local, title: "Track", artist: "Artist")
+        let store = SmartRulePlaylistStore(directory: root)
+        let curation = TrackCurationStore(directory: root)
+        let rules = store.rules
+        #expect(!store.addTag("A", to: track))
+        #expect(!curation.addTag("B", to: track))
+        store.deleteRule(id: try #require(rules.first).id)
+        #expect(store.rules == rules)
+        #expect(store.revision == 0)
+        #expect(curation.revision == 0)
+        #expect(store.tags(for: track).isEmpty)
+        #expect(curation.tags(for: track).isEmpty)
+        try FileManager.default.removeItem(at: root)
+        #expect(store.addTag("A", to: track))
+        #expect(curation.addTag("B", to: track))
+        #expect(SmartRulePlaylistStore(directory: root).tags(for: track) == ["#A"])
+        #expect(TrackCurationStore(directory: root).tags(for: track) == ["B"])
+    }
+
+    @Test("An empty rule list survives restart, and unreadable JSON is preserved")
+    @MainActor func protectRuleFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SmartRulePlaylistStore(directory: root)
+        for rule in store.rules { store.deleteRule(id: rule.id) }
+        #expect(SmartRulePlaylistStore(directory: root).rules.isEmpty)
+        let data = Data("truncated".utf8)
+        let path = root.appendingPathComponent("SmartRulePlaylists/smart_rules_v1.json")
+        let curation = root.appendingPathComponent("curation.json")
+        try data.write(to: path)
+        try data.write(to: curation)
+        let track = Track(id: "1", sourceId: "local", sourceKind: .local, title: "Track", artist: "Artist")
+        #expect(!SmartRulePlaylistStore(directory: root).addTag("tag", to: track))
+        #expect(!TrackCurationStore(directory: root).addTag("tag", to: track))
+        #expect(try Data(contentsOf: path) == data)
+        #expect(try Data(contentsOf: curation) == data)
+    }
 }
