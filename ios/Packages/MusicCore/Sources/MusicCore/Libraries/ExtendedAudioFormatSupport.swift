@@ -143,6 +143,14 @@ public struct OggOpusParsedStream: Sendable {
     }
 }
 
+/// Temporary and final files share a directory. Publish the closed file in one atomic rename.
+func publishDecodedAudio(_ temporary: URL, to destination: URL) throws {
+    try Task.checkCancellation()
+    if rename(temporary.path, destination.path) != 0 {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+}
+
 public enum OggOpusDecoder {
     private static let oggMagic = Data("OggS".utf8)
     private static let opusHeadMagic = Data("OpusHead".utf8)
@@ -173,6 +181,7 @@ public enum OggOpusDecoder {
         var lastValidGranule: UInt64 = 0
 
         while offset + 27 <= data.count {
+            try Task.checkCancellation()
             guard data[offset] == 0x4F,     // 'O'
                   data[offset + 1] == 0x67, // 'g'
                   data[offset + 2] == 0x67, // 'g'
@@ -369,7 +378,9 @@ public enum OggOpusDecoder {
     }
 
     /// Decodes an Ogg/Opus file using Apple's built-in AudioToolbox (`kAudioFormatOpus`) to a cached 48 kHz 16-bit PCM `.caf` file.
-    public static func decodeToCachedCAF(sourceURL: URL, cacheDirectory: URL? = nil) throws -> URL {
+    @concurrent
+    public static func decodeToCachedCAF(sourceURL: URL, cacheDirectory: URL? = nil) async throws -> URL {
+        try Task.checkCancellation()
         let baseCacheDir: URL
         if let cacheDirectory {
             baseCacheDir = cacheDirectory
@@ -442,7 +453,7 @@ public enum OggOpusDecoder {
         guard fileStatus == noErr, let extFile = extFileRef else {
             throw ExtendedAudioFormatError.audioToolboxError(fileStatus, "无法创建缓存 CAF 文件")
         }
-        defer { ExtAudioFileDispose(extFile) }
+        defer { if let extFileRef { ExtAudioFileDispose(extFileRef) } }
 
         let context = OpusPacketFeedContext(packets: stream.audioPackets)
         let framesPerChunk: UInt32 = 5760 // Up to 120ms max Opus packet duration at 48 kHz
@@ -450,11 +461,19 @@ public enum OggOpusDecoder {
         let pcmRawBuffer = UnsafeMutableRawPointer.allocate(byteCount: pcmBufferByteCount, alignment: 4)
         defer { pcmRawBuffer.deallocate() }
 
-        var remainingPreSkip = max(0, stream.head.preSkip)
+        // At 48 kHz AudioToolbox already trims the 2.5 ms Opus decoder delay.
+        // Drop only the remaining Ogg pre-skip and respect the final page's end trim.
+        var remainingPreSkip = max(0, stream.head.preSkip - 120)
+        let originalSkip = UInt64(stream.head.preSkip)
+        var remainingFrames = stream.lastGranulePosition > originalSkip
+            ? Int(clamping: stream.lastGranulePosition - originalSkip) : Int.max
+        var writtenFrames = 0
         let gainScale = stream.head.outputGainLinear
         let shouldApplyGain = abs(gainScale - 1.0) > 0.0005
 
-        while !context.isExhausted {
+        while remainingFrames > 0 {
+            try Task.checkCancellation()
+            let previousPacket = context.nextIndex
             var ioOutputDataPacketSize = framesPerChunk
             var outputBufferList = AudioBufferList(
                 mNumberBuffers: 1,
@@ -474,23 +493,17 @@ public enum OggOpusDecoder {
                 nil
             )
 
-            if convertStatus != noErr && convertStatus != opusEOFStatus {
-                // Skip corrupted packet gracefully if more packets remain; fail if nothing could be decoded.
-                if context.isExhausted && context.decodedFrameCount == 0 {
-                    throw ExtendedAudioFormatError.audioToolboxError(convertStatus, "Opus 音频帧解码失败")
-                }
-                if ioOutputDataPacketSize == 0 {
-                    continue
-                }
+            guard convertStatus == noErr else {
+                throw ExtendedAudioFormatError.audioToolboxError(convertStatus, "Opus 音频帧解码失败")
             }
-
             let producedFrames = Int(ioOutputDataPacketSize)
-            guard producedFrames > 0 else {
-                if convertStatus == opusEOFStatus { break }
+            if producedFrames == 0 {
+                if context.isExhausted { break }
+                guard context.nextIndex > previousPacket else {
+                    throw ExtendedAudioFormatError.invalidOggStream("Opus 解码器未能继续读取数据包")
+                }
                 continue
             }
-
-            context.decodedFrameCount += producedFrames
 
             var frameStartOffset = 0
             if remainingPreSkip > 0 {
@@ -499,7 +512,7 @@ public enum OggOpusDecoder {
                 frameStartOffset = toDrop
             }
 
-            let framesToWrite = producedFrames - frameStartOffset
+            let framesToWrite = min(remainingFrames, producedFrames - frameStartOffset)
             guard framesToWrite > 0 else { continue }
 
             let byteOffset = frameStartOffset * Int(bytesPerFrame)
@@ -528,19 +541,19 @@ public enum OggOpusDecoder {
             guard writeStatus == noErr else {
                 throw ExtendedAudioFormatError.audioToolboxError(writeStatus, "写入解码 PCM 失败")
             }
-
-            if convertStatus == opusEOFStatus {
-                break
-            }
+            remainingFrames -= framesToWrite
+            writtenFrames += framesToWrite
         }
 
-        ExtAudioFileDispose(extFile)
+        let closeStatus = ExtAudioFileDispose(extFile)
         extFileRef = nil
-
-        if FileManager.default.fileExists(atPath: destinationURL.path) {
-            try? FileManager.default.removeItem(at: destinationURL)
+        guard closeStatus == noErr else {
+            throw ExtendedAudioFormatError.audioToolboxError(closeStatus, "无法完成缓存 CAF 文件写入")
         }
-        try FileManager.default.moveItem(at: tempURL, to: destinationURL)
+        guard writtenFrames > 0 else {
+            throw ExtendedAudioFormatError.invalidOggStream("Opus 音频流没有可播放的帧")
+        }
+        try publishDecodedAudio(tempURL, to: destinationURL)
         return destinationURL
     }
 
@@ -548,62 +561,57 @@ public enum OggOpusDecoder {
         let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         let size = vals?.fileSize ?? 0
         let mtime = Int64((vals?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000)
-        let input = "\(url.standardizedFileURL.path)|\(size)|\(mtime)"
+        let input = "opus-caf-v2|\(url.standardizedFileURL.path)|\(size)|\(mtime)"
         let digest = SHA256.hash(data: Data(input.utf8))
         return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 }
 
-private let opusEOFStatus: OSStatus = 0x656F6621 // 'eof!'
-
 private final class OpusPacketFeedContext {
     let packets: [Data]
     var nextIndex: Int = 0
-    var decodedFrameCount: Int = 0
-    var scratchBytes: [UInt8] = []
-    var packetDesc = AudioStreamPacketDescription()
+    // AudioToolbox consumes both pointers after the input callback returns.
+    let scratchBytes: UnsafeMutablePointer<UInt8>
+    let packetDesc = UnsafeMutablePointer<AudioStreamPacketDescription>.allocate(capacity: 1)
 
     var isExhausted: Bool { nextIndex >= packets.count }
 
     init(packets: [Data]) {
         self.packets = packets
+        scratchBytes = .allocate(capacity: max(1, packets.lazy.map(\.count).max() ?? 0))
+        packetDesc.initialize(to: AudioStreamPacketDescription())
+    }
+
+    deinit {
+        packetDesc.deinitialize(count: 1)
+        packetDesc.deallocate()
+        scratchBytes.deallocate()
     }
 }
 
 private let opusAudioConverterInputCallback: AudioConverterComplexInputDataProc = {
     _, ioNumberDataPackets, ioData, outDataPacketDescription, inUserData in
-    guard let inUserData else {
-        ioNumberDataPackets.pointee = 0
-        return opusEOFStatus
-    }
+    guard let inUserData else { return kAudio_ParamError }
     let context = Unmanaged<OpusPacketFeedContext>.fromOpaque(inUserData).takeUnretainedValue()
-    guard context.nextIndex < context.packets.count else {
+    guard !context.isExhausted else {
         ioNumberDataPackets.pointee = 0
-        return opusEOFStatus
+        ioData.pointee.mBuffers.mDataByteSize = 0
+        return noErr // End of file. Let AudioToolbox drain the remaining decoded PCM.
     }
-
     let packet = context.packets[context.nextIndex]
     context.nextIndex += 1
-    context.scratchBytes = [UInt8](packet)
-    let byteCount = UInt32(context.scratchBytes.count)
-
+    packet.copyBytes(to: context.scratchBytes, count: packet.count)
+    let byteCount = UInt32(packet.count)
     ioNumberDataPackets.pointee = 1
-    context.scratchBytes.withUnsafeMutableBytes { rawBuf in
-        ioData.pointee.mNumberBuffers = 1
-        ioData.pointee.mBuffers.mNumberChannels = 0
-        ioData.pointee.mBuffers.mDataByteSize = byteCount
-        ioData.pointee.mBuffers.mData = rawBuf.baseAddress
-    }
-
+    ioData.pointee.mNumberBuffers = 1
+    ioData.pointee.mBuffers.mNumberChannels = 0
+    ioData.pointee.mBuffers.mDataByteSize = byteCount
+    ioData.pointee.mBuffers.mData = UnsafeMutableRawPointer(context.scratchBytes)
     if let outDataPacketDescription {
-        context.packetDesc = AudioStreamPacketDescription(
-            mStartOffset: 0,
-            mVariableFramesInPacket: 0,
-            mDataByteSize: byteCount
+        context.packetDesc.pointee = AudioStreamPacketDescription(
+            mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: byteCount
         )
-        withUnsafeMutablePointer(to: &context.packetDesc) { ptr in
-            outDataPacketDescription.pointee = ptr
-        }
+        outDataPacketDescription.pointee = context.packetDesc
     }
     return noErr
 }

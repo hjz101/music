@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SwiftData
 import Testing
@@ -385,6 +386,32 @@ struct BatchT_RemoteFormatsProxyTests {
         #expect(meta?.sampleRate == 44_100)
     }
 
+    @Test("Ogg Opus silence produces a closed and readable PCM file", arguments: [19_200, 19_000])
+    func decodeOpusSilenceToCAF(granule: Int) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var head = Data("OpusHead".utf8)
+        head.append(contentsOf: [1, 1])
+        appendUInt16LE(&head, 312)
+        appendUInt32LE(&head, 48_000)
+        head.append(contentsOf: [0, 0, 0])
+        var tags = Data("OpusTags".utf8)
+        tags.append(Data(repeating: 0, count: 8))
+        let packets = Array(repeating: Data([0xF8, 0xFF, 0xFE]), count: 20) // 20 ms silence
+        var stream = makeOggPage(headerType: 2, granule: 0, serial: 1, sequence: 0, packets: [head])
+        stream.append(makeOggPage(headerType: 0, granule: 0, serial: 1, sequence: 1, packets: [tags]))
+        stream.append(makeOggPage(headerType: 4, granule: UInt64(granule), serial: 1, sequence: 2, packets: packets))
+        let url = root.appendingPathComponent("silence.opus")
+        try stream.write(to: url)
+        let dest = try await OggOpusDecoder.decodeToCachedCAF(sourceURL: url, cacheDirectory: root)
+        let file = try AVAudioFile(forReading: dest)
+        #expect(file.processingFormat.sampleRate == 48_000)
+        #expect(file.length == granule - 312)
+        let cached = try await OggOpusDecoder.decodeToCachedCAF(sourceURL: url, cacheDirectory: root)
+        #expect(dest == cached)
+    }
+
     // MARK: - 4. WavPack (.wv), Monkey's Audio (.ape) & APEv2 Parsing
 
     @Test("ExtendedFormatHeaderParser parses synthetic WavPack, Monkey's Audio, and APEv2 tags")
@@ -505,8 +532,8 @@ struct BatchT_RemoteFormatsProxyTests {
         #expect(track.album == "魔杰座")
         #expect(abs((track.duration ?? 0) - 60.0) < 0.01)
 
-        #expect(throws: ExtendedAudioFormatError.requiresServerOrDesktopTranscode(formatName: "WavPack (.wv)")) {
-            _ = try manager.resolveLocalMediaSource(for: track)
+        await #expect(throws: ExtendedAudioFormatError.requiresServerOrDesktopTranscode(formatName: "WavPack (.wv)")) {
+            _ = try await manager.resolveLocalMediaSource(for: track)
         }
     }
 

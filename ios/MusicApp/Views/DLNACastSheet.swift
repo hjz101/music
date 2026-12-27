@@ -8,6 +8,8 @@ struct DLNACastSheet: View {
     @State private var manualInput = ""
     @State private var remoteVolume: Double = 50
     @State private var isCasting = false
+    @State private var castTask: Task<Void, Never>?
+    @State private var resolutionError: String?
 
     private var dlna: DLNACastingService { env.dlnaService }
 
@@ -103,7 +105,7 @@ struct DLNACastSheet: View {
                         }
                     }
 
-                    if let error = dlna.lastError {
+                    if let error = resolutionError ?? dlna.lastError {
                         Section {
                             Text(error)
                                 .font(.caption)
@@ -155,6 +157,7 @@ struct DLNACastSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+            .onDisappear { castTask?.cancel() }
             .task {
                 if dlna.devices.isEmpty {
                     await dlna.scanLAN()
@@ -166,18 +169,23 @@ struct DLNACastSheet: View {
     private func castCurrentTrack(to device: DLNADevice) {
         guard let track = env.playerService.currentTrack else { return }
         isCasting = true
-        Task {
+        resolutionError = nil
+        castTask = Task {
             defer { isCasting = false }
             let quality = env.playerService.activeQuality ?? env.playerService.preferredQuality
             do {
                 let source: ResolvedMediaSource
                 if track.sourceKind == .local {
-                    source = try env.localLibraryManager.resolveLocalMediaSource(for: track)
+                    source = try await env.localLibraryManager.resolveLocalMediaSource(for: track)
                 } else if let dl = env.downloadManager.localMediaSource(for: track) {
                     source = dl
                 } else if let cached = env.streamCacheManager.completeCachedSource(for: track, quality: quality) {
                     source = cached
                 } else {
+                    guard !env.playerService.offlineModeEnabled else {
+                        resolutionError = AudioPlayerService.offlineMessage
+                        return
+                    }
                     let origin = env.pluginManager.enabledCatalogProviders().first(where: { $0.sourceId == track.sourceId })
                     let resolvers = env.pluginManager.enabledMediaResolvers()
                     let resolver = PlaybackResolver(preferExternalResolvers: true)
@@ -189,12 +197,14 @@ struct DLNACastSheet: View {
                         preferredResolverId: env.playerService.preferredResolverId
                     )
                 }
-                if env.playerService.status == .playing {
-                    env.playerService.togglePlayPause()
-                }
+                guard !Task.isCancelled, env.playerService.currentTrack == track else { return }
                 await dlna.cast(source: source, track: track, to: device)
+                if dlna.lastError == nil, env.playerService.currentTrack == track, env.playerService.status == .playing {
+                    env.playerService.pause()
+                }
             } catch {
-                // Report failure via dlna status if resolution failed
+                guard !Task.isCancelled else { return }
+                resolutionError = "投屏失败：\(LogRedactor.redact(error.localizedDescription))"
             }
         }
     }

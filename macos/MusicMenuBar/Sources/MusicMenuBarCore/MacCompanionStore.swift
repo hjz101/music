@@ -140,10 +140,13 @@ public final class MacCompanionStore {
             resolversProvider: { plugManager.enabledMediaResolvers() },
             localMediaLookup: { track, quality in
                 if track.sourceKind == .local {
-                    return try localManager.resolveLocalMediaSource(for: track)
+                    return nil
                 }
                 localManager.releaseActiveScopedAccess()
                 return cacheManager.completeCachedSource(for: track, quality: quality)
+            },
+            localTrackLookup: { track in
+                try await localManager.resolveLocalMediaSource(for: track)
             },
             cachedMediaLookup: { track, quality in
                 guard track.sourceKind != .local else { return nil }

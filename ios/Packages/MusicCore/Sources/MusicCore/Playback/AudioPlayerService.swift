@@ -496,6 +496,7 @@ public final class AudioPlayerService {
     private let originProviderLookup: @MainActor (String) -> (any MusicSourceProvider)?
     private let resolversProvider: @MainActor () -> [any MediaURLResolver]
     private let localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)?
+    private let localTrackLookup: (@MainActor (Track) async throws -> ResolvedMediaSource)?
     private let cachedMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)?
     private let localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)?
     private let customLyricsLookup: (@MainActor (Track) -> LyricDocument?)?
@@ -566,7 +567,8 @@ public final class AudioPlayerService {
             guard offlineModeEnabled else { return }
             activeLyricTask?.cancel()
             activeQualityProbeTask?.cancel()
-            if status == .loading || loadedSource?.availableOffline == false {
+            let preparingLocalFile = currentTrack?.sourceKind == .local && localTrackLookup != nil
+            if (status == .loading && !preparingLocalFile) || loadedSource?.availableOffline == false {
                 pause()
                 backend.unload()
                 lastLoadedTrackKey = nil
@@ -604,6 +606,7 @@ public final class AudioPlayerService {
         originProviderLookup: @escaping @MainActor (String) -> (any MusicSourceProvider)?,
         resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
         localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)? = nil,
+        localTrackLookup: (@MainActor (Track) async throws -> ResolvedMediaSource)? = nil,
         cachedMediaLookup: (@MainActor (Track, AudioQuality) -> ResolvedMediaSource?)? = nil,
         localLyricsLookup: (@MainActor (Track, URL?) async -> LyricDocument?)? = nil,
         customLyricsLookup: (@MainActor (Track) -> LyricDocument?)? = nil,
@@ -619,6 +622,7 @@ public final class AudioPlayerService {
         self.originProviderLookup = originProviderLookup
         self.resolversProvider = resolversProvider
         self.localMediaLookup = localMediaLookup
+        self.localTrackLookup = localTrackLookup
         self.cachedMediaLookup = cachedMediaLookup
         self.localLyricsLookup = localLyricsLookup
         self.customLyricsLookup = customLyricsLookup
@@ -1223,7 +1227,6 @@ public final class AudioPlayerService {
         silenceDetectedSince = nil
         lastSilenceCheckTime = nil
         trackLoadGeneration &+= 1
-        let trackGen = trackLoadGeneration
         playbackGeneration &+= 1
         let generation = playbackGeneration
 
@@ -1231,6 +1234,7 @@ public final class AudioPlayerService {
         let showProfile = showProfiles.profile(for: track)
         activeShowProfile = showProfile
         loadedSource = nil
+        lastLoadedTrackKey = nil
         applyShowEqualizer()
         let effectiveStartPosition: TimeInterval
         if autoResumeBookmark, startPosition <= 0, let savedPos = longAudioBookmarkStore?.savedResumePosition(for: track) {
@@ -1299,121 +1303,150 @@ public final class AudioPlayerService {
         let cacheKey = cacheKeyProvider?(track, quality)
 
         let immediate = cachedOrOffline ?? reusablePreload?.source
-        guard !offlineModeEnabled || immediate?.availableOffline == true else {
-            lastLoadedTrackKey = nil
+        if let immediate {
+            let key = (cachedOrOffline != nil) ? cacheKey : (reusablePreload?.cacheKey ?? cacheKey)
+            playPreparedSource(immediate, track: track, cacheKey: key, origin: origin, gapless: canGaplessReuse)
+            return
+        }
+        if track.sourceKind == .local, let localTrackLookup {
+            activeLoadTask = Task { [weak self] in
+                do {
+                    try Task.checkCancellation()
+                    let source = try await localTrackLookup(track)
+                    guard let self, !Task.isCancelled, self.playbackGeneration == generation else { return }
+                    self.playPreparedSource(source, track: track, cacheKey: cacheKey, origin: nil, gapless: false)
+                } catch {
+                    guard let self, !Task.isCancelled, self.playbackGeneration == generation else { return }
+                    self.status = .failed(LogRedactor.redact(error.localizedDescription))
+                    self.syncNowPlaying()
+                }
+            }
+            return
+        }
+        guard !offlineModeEnabled else {
             status = .failed(Self.offlineMessage)
             syncNowPlaying()
             return
         }
-        if let immediateSource = immediate {
-            loadedSource = immediateSource
-            let effectiveCacheKey = (cachedOrOffline != nil) ? cacheKey : (reusablePreload?.cacheKey ?? cacheKey)
-            activeQuality = immediateSource.quality
-            resolvedLocalExtension = immediateSource.url.isFileURL ? immediateSource.url.pathExtension : nil
-            activeResolverId = immediateSource.resolverId
-            lastLoadedTrackKey = targetKey
-            backend.load(source: immediateSource, cacheKey: effectiveCacheKey)
-            if effectiveStartPosition > 0 {
-                backend.seek(to: effectiveStartPosition)
-            }
-            backend.setPlaybackRate(effectivePlaybackRate)
-            if !canGaplessReuse {
-                beginFadeInIfEnabled(startPosition: effectiveStartPosition)
-            }
-            backend.play()
-            status = .playing
-            onTrackStarted?(track)
-            syncNowPlaying()
-            persistSnapshot()
-        } else {
-            let failoverLookup = self.crossSourceTrackLookup
-            let providerLookup = self.originProviderLookup
-            activeLoadTask = Task { [weak self] in
+        let failoverLookup = self.crossSourceTrackLookup
+        let providerLookup = self.originProviderLookup
+        activeLoadTask = Task { [weak self] in
+            do {
+                let resolved: ResolvedMediaSource
+                var failoverTrack: Track?
+                var failoverOrigin: (any MusicSourceProvider)?
                 do {
-                    let resolved: ResolvedMediaSource
-                    var failoverTrack: Track?
-                    var failoverOrigin: (any MusicSourceProvider)?
-                    do {
+                    resolved = try await resolverEngine.resolve(
+                        track: track,
+                        preferredQuality: quality,
+                        resolvers: resolvers,
+                        originProvider: origin,
+                        preferredResolverId: preferredResolver
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let primaryError {
+                    if !Task.isCancelled, self?.offlineModeEnabled == false, track.sourceKind != .local,
+                       let failoverLookup,
+                       let alternate = await failoverLookup(track),
+                       !Task.isCancelled {
+                        let altOrigin = await MainActor.run { providerLookup(alternate.sourceId) }
                         resolved = try await resolverEngine.resolve(
-                            track: track,
+                            track: alternate,
                             preferredQuality: quality,
                             resolvers: resolvers,
-                            originProvider: origin,
+                            originProvider: altOrigin,
                             preferredResolverId: preferredResolver
                         )
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch let primaryError {
-                        if !Task.isCancelled, self?.offlineModeEnabled == false, track.sourceKind != .local,
-                           let failoverLookup,
-                           let alternate = await failoverLookup(track),
-                           !Task.isCancelled {
-                            let altOrigin = await MainActor.run { providerLookup(alternate.sourceId) }
-                            resolved = try await resolverEngine.resolve(
-                                track: alternate,
-                                preferredQuality: quality,
-                                resolvers: resolvers,
-                                originProvider: altOrigin,
-                                preferredResolverId: preferredResolver
-                            )
-                            failoverTrack = alternate
-                            failoverOrigin = altOrigin
-                        } else {
-                            throw primaryError
-                        }
+                        failoverTrack = alternate
+                        failoverOrigin = altOrigin
+                    } else {
+                        throw primaryError
                     }
-                    guard !Task.isCancelled else { return }
-                    let matchedFailoverTrack = failoverTrack
-                    let matchedFailoverOrigin = failoverOrigin
-                    await MainActor.run { [weak self] in
-                        guard let self, self.playbackGeneration == generation else { return }
-                        guard !self.offlineModeEnabled || resolved.availableOffline else { return }
-                        self.loadedSource = resolved
-                        self.activeQuality = resolved.quality
-                        self.resolvedLocalExtension = resolved.url.isFileURL ? resolved.url.pathExtension : nil
-                        self.activeResolverId = resolved.resolverId
-                        self.lastLoadedTrackKey = self.trackKey(track)
-                        self.lastResolvedAt = Date()
-                        let resolvedCacheKey = self.cacheKeyProvider?(track, resolved.quality) ?? cacheKey
-                        self.backend.load(source: resolved, cacheKey: resolvedCacheKey)
-                        let initialPosition = self.pendingInitialSeekTarget ?? effectiveStartPosition
-                        if initialPosition > 0 {
-                            self.pendingInitialSeekSetAt = Date()
-                            self.backend.seek(to: initialPosition)
-                        }
-                        if self.activeShowProfile?.smartSpeedEnabled == true { self.refreshSmartSpeedAnalysis() }
-                        self.backend.setPlaybackRate(self.effectivePlaybackRate)
-                        self.beginFadeInIfEnabled(startPosition: initialPosition)
-                        self.backend.play()
-                        self.status = .playing
-                        self.lastTimeAnchorDate = Date()
-                        self.onTrackStarted?(track)
-                        self.syncNowPlaying()
-                        self.persistSnapshot()
-                        self.startQualityHeaderProbe(for: resolved, generation: generation)
-                        if let matchedFailoverTrack {
-                            self.loadLyrics(
-                                for: matchedFailoverTrack,
-                                origin: matchedFailoverOrigin,
-                                localFileURL: nil,
-                                generation: generation
-                            )
-                        }
+                }
+                guard !Task.isCancelled else { return }
+                let matchedFailoverTrack = failoverTrack
+                let matchedFailoverOrigin = failoverOrigin
+                await MainActor.run { [weak self] in
+                    guard let self, self.playbackGeneration == generation else { return }
+                    guard !self.offlineModeEnabled || resolved.availableOffline else { return }
+                    self.loadedSource = resolved
+                    self.activeQuality = resolved.quality
+                    self.resolvedLocalExtension = resolved.url.isFileURL ? resolved.url.pathExtension : nil
+                    self.activeResolverId = resolved.resolverId
+                    self.lastLoadedTrackKey = self.trackKey(track)
+                    self.lastResolvedAt = Date()
+                    let resolvedCacheKey = self.cacheKeyProvider?(track, resolved.quality) ?? cacheKey
+                    self.backend.load(source: resolved, cacheKey: resolvedCacheKey)
+                    let initialPosition = self.pendingInitialSeekTarget ?? effectiveStartPosition
+                    if initialPosition > 0 {
+                        self.pendingInitialSeekSetAt = Date()
+                        self.backend.seek(to: initialPosition)
                     }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    await MainActor.run { [weak self] in
-                        guard let self, self.playbackGeneration == generation else { return }
-                        self.status = .failed(LogRedactor.redact(error.localizedDescription))
-                        self.onNowPlayingPresentationChanged?()
+                    if self.activeShowProfile?.smartSpeedEnabled == true { self.refreshSmartSpeedAnalysis() }
+                    self.backend.setPlaybackRate(self.effectivePlaybackRate)
+                    self.beginFadeInIfEnabled(startPosition: initialPosition)
+                    self.backend.play()
+                    self.status = .playing
+                    self.lastTimeAnchorDate = Date()
+                    self.onTrackStarted?(track)
+                    self.syncNowPlaying()
+                    self.persistSnapshot()
+                    self.startQualityHeaderProbe(for: resolved, generation: generation)
+                    if let matchedFailoverTrack {
+                        self.loadLyrics(
+                            for: matchedFailoverTrack,
+                            origin: matchedFailoverOrigin,
+                            localFileURL: nil,
+                            generation: generation
+                        )
                     }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.playbackGeneration == generation else { return }
+                    self.status = .failed(LogRedactor.redact(error.localizedDescription))
+                    self.onNowPlayingPresentationChanged?()
                 }
             }
         }
+        loadLyrics(for: track, origin: origin, localFileURL: nil, generation: generation)
+    }
 
-        let localFileURL = cachedOrOffline?.isLocalFile == true ? cachedOrOffline?.url : nil
-        loadLyrics(for: track, origin: origin, localFileURL: localFileURL, generation: generation)
+    private func playPreparedSource(
+        _ source: ResolvedMediaSource, track: Track, cacheKey: String?, origin: (any MusicSourceProvider)?, gapless: Bool
+    ) {
+        guard !offlineModeEnabled || source.availableOffline else {
+            status = .failed(Self.offlineMessage)
+            syncNowPlaying()
+            return
+        }
+        guard let index = currentIndex else { return }
+        let trackGen = trackLoadGeneration
+        let targetKey = trackKey(track)
+        let effectiveStartPosition = pendingInitialSeekTarget ?? 0
+        loadedSource = source
+        activeQuality = source.quality
+        resolvedLocalExtension = source.url.isFileURL ? source.url.pathExtension : nil
+        activeResolverId = source.resolverId
+        lastLoadedTrackKey = targetKey
+        backend.load(source: source, cacheKey: cacheKey)
+        if effectiveStartPosition > 0 {
+            pendingInitialSeekSetAt = Date()
+            backend.seek(to: effectiveStartPosition)
+        }
+        backend.setPlaybackRate(effectivePlaybackRate)
+        if !gapless { beginFadeInIfEnabled(startPosition: effectiveStartPosition) }
+        backend.play()
+        status = .playing
+        lastTimeAnchorDate = Date()
+        onTrackStarted?(track)
+        syncNowPlaying()
+        persistSnapshot()
+        let localFileURL = source.isLocalFile ? source.url : nil
+        loadLyrics(for: track, origin: origin, localFileURL: localFileURL, generation: playbackGeneration)
         if let localFileURL, equalizerSettings.isEnabled && equalizerSettings.replayGainEnabled && equalizerSettings.replayGainMode != .off {
             let rgMode = equalizerSettings.replayGainMode
             let targetLUFS = equalizerSettings.targetLUFS
@@ -1471,7 +1504,7 @@ public final class AudioPlayerService {
                 }
             }
         }
-        if immediate != nil, showProfile.smartSpeedEnabled { refreshSmartSpeedAnalysis() }
+        if activeShowProfile?.smartSpeedEnabled == true { refreshSmartSpeedAnalysis() }
         if let localFileURL, equalizerSettings.silenceSkipEnabled {
             let trimCacheKey = targetKey
             let shouldSeekLeadIn = (effectiveStartPosition <= 0)

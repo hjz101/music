@@ -463,11 +463,14 @@ final class AppEnvironment {
                         localManager.releaseActiveScopedAccess()
                         return mpMediaSource
                     }
-                    return try localManager.resolveLocalMediaSource(for: track)
+                    return nil
                 }
                 localManager.releaseActiveScopedAccess()
                 return dlManager.localMediaSource(for: track)
                     ?? cacheManager.completeCachedSource(for: track, quality: quality)
+            },
+            localTrackLookup: { track in
+                try await localManager.resolveLocalMediaSource(for: track)
             },
             cachedMediaLookup: { track, quality in
                 guard track.sourceKind != .local else { return nil }

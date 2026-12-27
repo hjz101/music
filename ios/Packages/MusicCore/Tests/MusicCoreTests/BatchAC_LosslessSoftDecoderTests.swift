@@ -316,6 +316,21 @@ private func dftMagnitude(samples: UnsafePointer<Float>, count: Int, sampleRate:
 @Suite("Batch AC: Native Lossless Soft-Decoder (DSD64/128 & Ogg-Vorbis)")
 struct BatchAC_LosslessSoftDecoderTests {
 
+    @Test("Cancelled DSD work must never publish or leave partially decoded files")
+    func cancellationDoesNotPublishDecodedAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("fixture.dsf")
+        try makeSyntheticDSF(durationSeconds: 0.04).write(to: source)
+        let job = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await NativeDSDDecoder.decodeToCachedCAF(sourceURL: source, cacheDirectory: root)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await job.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["fixture.dsf"])
+    }
+
     @Test("DSD64 .dsf 1-bit Sigma-Delta 1 kHz sine wave decodes via 64-tap FIR to 88.2 kHz CAF with dominant 1 kHz spectral peak")
     func dsfEndToEndRealPCMDecodingAndSpectralCheck() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("batchac-dsf-\(UUID().uuidString)")
@@ -592,7 +607,7 @@ struct BatchAC_LosslessSoftDecoderTests {
         #expect(track.album == "母带典藏")
         #expect((track.duration ?? 0) > 0.03)
 
-        let resolved = try manager.resolveLocalMediaSource(for: track)
+        let resolved = try await manager.resolveLocalMediaSource(for: track)
         #expect(resolved.isLocalFile == true)
         #expect(resolved.url.pathExtension == "caf")
         #expect(resolved.quality == .hires)

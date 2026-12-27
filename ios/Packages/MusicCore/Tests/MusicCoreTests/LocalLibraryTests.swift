@@ -59,7 +59,7 @@ struct LocalLibraryTests {
         #expect(track.artworkURL != nil)
         #expect(FileManager.default.fileExists(atPath: track.artworkURL!.path))
 
-        let resolved = try manager.resolveLocalMediaSource(for: track)
+        let resolved = try await manager.resolveLocalMediaSource(for: track)
         #expect(resolved.isLocalFile == true)
         #expect(resolved.url.lastPathComponent == "晴天.flac")
 
@@ -135,8 +135,8 @@ struct LocalLibraryTests {
         )
         let track = try await manager.importFile(url: cloudFile)
 
-        #expect(throws: LocalLibraryError.downloadingFromICloud) {
-            _ = try manager.resolveLocalMediaSource(for: track)
+        await #expect(throws: LocalLibraryError.downloadingFromICloud) {
+            _ = try await manager.resolveLocalMediaSource(for: track)
         }
         await #expect(throws: LocalLibraryError.downloadingFromICloud) {
             _ = try await manager.withTransientLocalURL(for: track, downloadIfNeeded: true) { $0 }

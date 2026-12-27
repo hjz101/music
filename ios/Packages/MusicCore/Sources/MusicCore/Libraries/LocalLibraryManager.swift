@@ -456,126 +456,14 @@ public final class LocalLibraryManager {
         return directories + tracks
     }
 
-    public func resolveLocalMediaSource(for track: Track) throws -> ResolvedMediaSource {
-        guard track.sourceKind == .local else {
-            throw LocalLibraryError.fileUnavailable
+    public func resolveLocalMediaSource(for track: Track) async throws -> ResolvedMediaSource {
+        try await withLocalURL(for: track, downloadIfNeeded: true, retainForPlayback: true) { url in
+            let playableURL = try await Self.preparePlayableLocalURL(
+                for: url, dsdOptions: LosslessDecoderConfigStore.shared.currentDecodeOptions
+            )
+            return ResolvedMediaSource(url: playableURL, quality: Self.inferredQuality(for: url),
+                                       isLocalFile: true, resolverId: "local")
         }
-
-        if let record = trackRecordsById[track.id] {
-            let resolved: (url: URL, isStale: Bool)
-            do {
-                resolved = try Self.resolveBookmark(record.bookmarkData)
-            } catch {
-                scopeHolder.replace(with: nil)
-                throw LocalLibraryError.bookmarkStale
-            }
-
-            let didStart = resolved.url.startAccessingSecurityScopedResource()
-            do {
-                if resolved.isStale, let refreshed = try? Self.makeBookmark(for: resolved.url) {
-                    record.bookmarkData = refreshed
-                    try? modelContext.save()
-                }
-                let isLocal = try ubiquitousChecker.ensureLocalOrTriggerDownload(url: resolved.url)
-                guard isLocal else {
-                    if didStart { resolved.url.stopAccessingSecurityScopedResource() }
-                    scopeHolder.replace(with: nil)
-                    throw LocalLibraryError.downloadingFromICloud
-                }
-                guard FileManager.default.fileExists(atPath: resolved.url.path) else {
-                    if didStart { resolved.url.stopAccessingSecurityScopedResource() }
-                    scopeHolder.replace(with: nil)
-                    throw LocalLibraryError.fileUnavailable
-                }
-                let playableURL = try Self.preparePlayableLocalURL(
-                    for: resolved.url,
-                    dsdOptions: LosslessDecoderConfigStore.shared.currentDecodeOptions
-                )
-                scopeHolder.replace(with: didStart ? resolved.url : nil)
-                return ResolvedMediaSource(
-                    url: playableURL,
-                    headers: [:],
-                    quality: Self.inferredQuality(for: resolved.url),
-                    isLocalFile: true,
-                    resolverId: "local"
-                )
-            } catch let error as LocalLibraryError {
-                throw error
-            } catch let error as ExtendedAudioFormatError {
-                if didStart { resolved.url.stopAccessingSecurityScopedResource() }
-                scopeHolder.replace(with: nil)
-                throw error
-            } catch let error as NativeLosslessDecoderError {
-                if didStart { resolved.url.stopAccessingSecurityScopedResource() }
-                scopeHolder.replace(with: nil)
-                throw error
-            } catch {
-                if didStart { resolved.url.stopAccessingSecurityScopedResource() }
-                scopeHolder.replace(with: nil)
-                throw LocalLibraryError.fileUnavailable
-            }
-        }
-
-        if let folderId = track.rawPayload?["folderId"]?.stringValue,
-           let relPath = track.rawPayload?["relativePath"]?.stringValue,
-           let folder = folders.first(where: { $0.folderId == folderId }) {
-            let resolvedFolder: (url: URL, isStale: Bool)
-            do {
-                resolvedFolder = try Self.resolveBookmark(folder.bookmarkData)
-            } catch {
-                scopeHolder.replace(with: nil)
-                throw LocalLibraryError.bookmarkStale
-            }
-
-            let didStart = resolvedFolder.url.startAccessingSecurityScopedResource()
-            do {
-                if resolvedFolder.isStale, let refreshed = try? Self.makeBookmark(for: resolvedFolder.url) {
-                    folder.bookmarkData = refreshed
-                    try? modelContext.save()
-                }
-                let fileURL = try Self.safeDescendantURL(root: resolvedFolder.url, relativePath: relPath)
-                let isLocal = try ubiquitousChecker.ensureLocalOrTriggerDownload(url: fileURL)
-                guard isLocal else {
-                    if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
-                    scopeHolder.replace(with: nil)
-                    throw LocalLibraryError.downloadingFromICloud
-                }
-                guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                    if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
-                    scopeHolder.replace(with: nil)
-                    throw LocalLibraryError.fileUnavailable
-                }
-                let playableURL = try Self.preparePlayableLocalURL(
-                    for: fileURL,
-                    dsdOptions: LosslessDecoderConfigStore.shared.currentDecodeOptions
-                )
-                scopeHolder.replace(with: didStart ? resolvedFolder.url : nil)
-                return ResolvedMediaSource(
-                    url: playableURL,
-                    headers: [:],
-                    quality: Self.inferredQuality(for: fileURL),
-                    isLocalFile: true,
-                    resolverId: "local"
-                )
-            } catch let error as LocalLibraryError {
-                throw error
-            } catch let error as ExtendedAudioFormatError {
-                if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
-                scopeHolder.replace(with: nil)
-                throw error
-            } catch let error as NativeLosslessDecoderError {
-                if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
-                scopeHolder.replace(with: nil)
-                throw error
-            } catch {
-                if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() }
-                scopeHolder.replace(with: nil)
-                throw LocalLibraryError.fileUnavailable
-            }
-        }
-
-        scopeHolder.replace(with: nil)
-        throw LocalLibraryError.fileUnavailable
     }
 
     /// Resolves a local track strictly if its underlying file lives inside the app sandbox
@@ -912,46 +800,52 @@ public final class LocalLibraryManager {
     public func withTransientLocalURL<T>(
         for track: Track, downloadIfNeeded: Bool = false, _ body: (URL) async throws -> T
     ) async throws -> T {
-        func checkAvailability(_ url: URL) throws {
-            if AppExperienceModesStore.isOffline && ubiquitousChecker.isEvictedICloudItem(url: url) { throw LocalLibraryError.fileUnavailable }
-            if downloadIfNeeded, try !ubiquitousChecker.ensureLocalOrTriggerDownload(url: url) {
-                throw LocalLibraryError.downloadingFromICloud
-            }
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                throw LocalLibraryError.fileUnavailable
-            }
-        }
+        try await withLocalURL(for: track, downloadIfNeeded: downloadIfNeeded, retainForPlayback: false, body)
+    }
 
+    private func withLocalURL<T>(
+        for track: Track, downloadIfNeeded: Bool, retainForPlayback: Bool, _ body: (URL) async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        guard track.sourceKind == .local else { throw LocalLibraryError.fileUnavailable }
+        let bookmark: Data
+        let relativePath: String?
+        let updateBookmark: (Data) -> Void
         if let record = trackRecordsById[track.id] {
-            let resolved: (url: URL, isStale: Bool)
-            do {
-                resolved = try Self.resolveBookmark(record.bookmarkData)
-            } catch {
-                throw LocalLibraryError.bookmarkStale
-            }
-            let didStart = resolved.url.startAccessingSecurityScopedResource()
-            defer { if didStart { resolved.url.stopAccessingSecurityScopedResource() } }
-            try checkAvailability(resolved.url)
-            return try await body(resolved.url)
+            bookmark = record.bookmarkData
+            relativePath = nil
+            updateBookmark = { record.bookmarkData = $0 }
+        } else if let folderId = track.rawPayload?["folderId"]?.stringValue,
+                  let path = track.rawPayload?["relativePath"]?.stringValue,
+                  let folder = folders.first(where: { $0.folderId == folderId }) {
+            bookmark = folder.bookmarkData
+            relativePath = path
+            updateBookmark = { folder.bookmarkData = $0 }
+        } else {
+            throw LocalLibraryError.fileUnavailable
         }
-
-        if let folderId = track.rawPayload?["folderId"]?.stringValue,
-           let relPath = track.rawPayload?["relativePath"]?.stringValue,
-           let folder = folders.first(where: { $0.folderId == folderId }) {
-            let resolvedFolder: (url: URL, isStale: Bool)
-            do {
-                resolvedFolder = try Self.resolveBookmark(folder.bookmarkData)
-            } catch {
-                throw LocalLibraryError.bookmarkStale
-            }
-            let didStart = resolvedFolder.url.startAccessingSecurityScopedResource()
-            defer { if didStart { resolvedFolder.url.stopAccessingSecurityScopedResource() } }
-            let fileURL = try Self.safeDescendantURL(root: resolvedFolder.url, relativePath: relPath)
-            try checkAvailability(fileURL)
-            return try await body(fileURL)
+        guard let resolved = try? Self.resolveBookmark(bookmark) else { throw LocalLibraryError.bookmarkStale }
+        var scopedURL = resolved.url.startAccessingSecurityScopedResource() ? resolved.url : nil
+        defer { scopedURL?.stopAccessingSecurityScopedResource() }
+        if retainForPlayback, resolved.isStale, let refreshed = try? Self.makeBookmark(for: resolved.url) {
+            updateBookmark(refreshed)
+            try? modelContext.save()
         }
-
-        throw LocalLibraryError.fileUnavailable
+        let url = try relativePath.map { try Self.safeDescendantURL(root: resolved.url, relativePath: $0) } ?? resolved.url
+        if AppExperienceModesStore.isOffline && ubiquitousChecker.isEvictedICloudItem(url: url) {
+            throw LocalLibraryError.fileUnavailable
+        }
+        if downloadIfNeeded, try !ubiquitousChecker.ensureLocalOrTriggerDownload(url: url) {
+            throw LocalLibraryError.downloadingFromICloud
+        }
+        guard FileManager.default.fileExists(atPath: url.path) else { throw LocalLibraryError.fileUnavailable }
+        let result = try await body(url)
+        try Task.checkCancellation()
+        if retainForPlayback {
+            scopeHolder.replace(with: scopedURL)
+            scopedURL = nil
+        }
+        return result
     }
 
     public func inspectAudioInfo(for track: Track) async -> AudioTechnicalInfo? {
@@ -1240,14 +1134,14 @@ public final class LocalLibraryManager {
     private static func preparePlayableLocalURL(
         for fileURL: URL,
         dsdOptions: NativeDSDDecodeOptions
-    ) throws -> URL {
+    ) async throws -> URL {
         let ext = fileURL.pathExtension.lowercased()
         switch ext {
         case "dsf", "dff":
-            return try NativeDSDDecoder.decodeToCachedCAFSync(sourceURL: fileURL, options: dsdOptions)
+            return try await NativeDSDDecoder.decodeToCachedCAF(sourceURL: fileURL, options: dsdOptions)
         case "opus", "ogg":
             if OggOpusDecoder.isOggOpusFile(fileURL) {
-                return try OggOpusDecoder.decodeToCachedCAF(sourceURL: fileURL)
+                return try await OggOpusDecoder.decodeToCachedCAF(sourceURL: fileURL)
             }
             if OggVorbisMetadataParser.isOggVorbisFile(fileURL) {
                 throw ExtendedAudioFormatError.requiresServerOrDesktopTranscode(formatName: "Ogg Vorbis (.ogg)")

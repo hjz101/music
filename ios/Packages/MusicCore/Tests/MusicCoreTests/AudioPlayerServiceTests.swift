@@ -53,6 +53,41 @@ private func makeTrack(_ id: String) -> Track {
 
 @Suite("AudioPlayerService")
 struct AudioPlayerServiceTests {
+    @Test @MainActor func localPreparationSurvivesOfflineAndCannotOverrideNewPlayback() async throws {
+        let backend = MockAudioPlayerBackend()
+        func local(_ id: String) -> Track {
+            Track(id: id, sourceId: "local.single", sourceKind: .local, title: id, artist: "", duration: 180)
+        }
+        var pending: CheckedContinuation<Void, Never>?
+        var cancelled = false
+        let service = AudioPlayerService(
+            backend: backend, originProviderLookup: { _ in nil }, resolversProvider: { [] },
+            localTrackLookup: { track in
+                if track.id == "old" {
+                    await withCheckedContinuation { pending = $0 }
+                    cancelled = Task.isCancelled
+                }
+                return ResolvedMediaSource(url: URL(fileURLWithPath: "/tmp/\(track.id).caf"),
+                                           quality: .hires, isLocalFile: true, resolverId: "local")
+            }
+        )
+        service.play(tracks: [local("old"), local("new")])
+        let deadline = ContinuousClock.now + .seconds(5)
+        while pending == nil && .now < deadline { await Task.yield() }
+        let result = try #require(pending)
+        service.offlineModeEnabled = true
+        #expect(service.status == .loading)
+        service.next()
+        service.seek(to: 55)
+        result.resume()
+        await service.waitUntilLoadSettles()
+        #expect(cancelled)
+        #expect(service.status == .playing)
+        #expect(backend.loadedSources.map { $0.url.lastPathComponent } == ["new.caf"])
+        #expect(backend.seekedTimes == [55])
+        #expect(service.activeQuality == .hires)
+    }
+
     @Test @MainActor func localFileFormatDoesNotChangeOnlineQualityOrRestartPlayback() {
         let backend = MockAudioPlayerBackend()
         let service = AudioPlayerService(

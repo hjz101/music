@@ -219,25 +219,16 @@ public enum NativeDSDDecoder {
         return nil
     }
 
-    // MARK: - Async & Sync Decoding to Cached CAF
+    // MARK: - Decoding to Cached CAF
 
     /// Decodes a `.dsf` or `.dff` 1-bit PDM stream into a playable 32-bit float Linear PCM `.caf` file cached under `Caches/DSDDecodedCAF/`.
+    @concurrent
     public static func decodeToCachedCAF(
         sourceURL: URL,
         options: NativeDSDDecodeOptions = .init(),
         cacheDirectory: URL? = nil
     ) async throws -> URL {
-        try await Task.detached(priority: .userInitiated) {
-            try decodeToCachedCAFSync(sourceURL: sourceURL, options: options, cacheDirectory: cacheDirectory)
-        }.value
-    }
-
-    /// Synchronous variant used by synchronous local media source resolution paths.
-    public static func decodeToCachedCAFSync(
-        sourceURL: URL,
-        options: NativeDSDDecodeOptions = .init(),
-        cacheDirectory: URL? = nil
-    ) throws -> URL {
+        try Task.checkCancellation()
         let baseCacheDir = cacheDirectory ?? defaultCacheDirectory()
         try FileManager.default.createDirectory(at: baseCacheDir, withIntermediateDirectories: true)
 
@@ -302,10 +293,7 @@ public enum NativeDSDDecoder {
             outputURL: tempURL
         )
 
-        if FileManager.default.fileExists(atPath: destinationURL.path) {
-            try? FileManager.default.removeItem(at: destinationURL)
-        }
-        try FileManager.default.moveItem(at: tempURL, to: destinationURL)
+        try publishDecodedAudio(tempURL, to: destinationURL)
         return destinationURL
     }
 
@@ -512,6 +500,7 @@ public enum NativeDSDDecoder {
                 let superBlockSize = blockSize * channels
 
                 while remainingBytes > 0 && totalFramesWritten + framesInBuffer < expectedOutputFrames {
+                    try Task.checkCancellation()
                     let toRead = Int(min(UInt64(superBlockSize), remainingBytes))
                     guard let chunk = try handle.read(upToCount: toRead), !chunk.isEmpty else {
                         break
@@ -578,6 +567,7 @@ public enum NativeDSDDecoder {
                 // DSDIFF stores audio bytes interleaved by channel: [ch0][ch1]...[ch0][ch1]...
                 let readBytesTarget = channels * 8192
                 while remainingBytes > 0 && totalFramesWritten + framesInBuffer < expectedOutputFrames {
+                    try Task.checkCancellation()
                     let toRead = Int(min(UInt64(readBytesTarget), remainingBytes))
                     let alignedRead = (toRead / channels) * channels
                     guard alignedRead > 0 else { break }
