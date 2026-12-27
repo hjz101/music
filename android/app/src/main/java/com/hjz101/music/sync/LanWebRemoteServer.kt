@@ -169,8 +169,9 @@ class LanWebRemoteServer(
             }
 
             // DNS-rebinding defense: validate Host header is a private LAN / loopback host
-            val hostHeader = headers["host"]?.substringBefore(':').orEmpty()
-            if (hostHeader.isNotEmpty() && !LanDeviceHandoffProtocol.isPrivateLanHost(hostHeader)) {
+            val rawHost = headers["host"]?.trim().orEmpty()
+            val hostOnly = LanDeviceHandoffProtocol.extractHostFromHeader(rawHost)
+            if (hostOnly.isNotEmpty() && !LanDeviceHandoffProtocol.isPrivateLanHost(hostOnly)) {
                 writeResponse(output, 403, "Forbidden", "text/plain; charset=utf-8", "Forbidden Host".toByteArray())
                 return
             }
@@ -401,15 +402,38 @@ class LanWebRemoteServer(
         <header><div id="meta">Xinran Live Lyrics</div><a href="/">← 返回遥控器</a></header>
         <main id="lyrics"></main>
         <script>
-        let lastCount=-1;
+        let lastSig='';
         async function tick(){
           try{
             const [st,ly]=await Promise.all([fetch('/api/status').then(r=>r.json()),fetch('/api/lyrics').then(r=>r.json())]);
             document.getElementById('meta').textContent=(st.title||'未在播放')+(st.artist?' — '+st.artist:'');
             const box=document.getElementById('lyrics');
-            if(ly.lines.length!==lastCount){
-              lastCount=ly.lines.length;
-              box.innerHTML=ly.lines.length?ly.lines.map((l,i)=>'<div class="line" id="l'+i+'">'+l.text+(l.translation?'<div class="trans">'+l.translation+'</div>':'')+'</div>').join(''):'<div class="line active">暂无同步歌词</div>';
+            const lines=Array.isArray(ly.lines)?ly.lines:[];
+            const sig=JSON.stringify([st.title||'',st.artist||'',lines]);
+            if(sig!==lastSig){
+              lastSig=sig;
+              const frag=document.createDocumentFragment();
+              if(lines.length){
+                lines.forEach((l,i)=>{
+                  const row=document.createElement('div');
+                  row.className='line';
+                  row.id='l'+i;
+                  row.textContent=l.text||'';
+                  if(l.translation){
+                    const tr=document.createElement('div');
+                    tr.className='trans';
+                    tr.textContent=l.translation;
+                    row.appendChild(tr);
+                  }
+                  frag.appendChild(row);
+                });
+              }else{
+                const empty=document.createElement('div');
+                empty.className='line active';
+                empty.textContent='暂无同步歌词';
+                frag.appendChild(empty);
+              }
+              box.replaceChildren(frag);
             }
             document.querySelectorAll('.line').forEach((el,i)=>el.classList.toggle('active',i===ly.activeIndex));
             if(ly.activeIndex!=null){const cur=document.getElementById('l'+ly.activeIndex);if(cur)cur.scrollIntoView({behavior:'smooth',block:'center'});}

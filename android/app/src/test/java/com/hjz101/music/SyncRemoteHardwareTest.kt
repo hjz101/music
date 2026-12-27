@@ -559,6 +559,11 @@ class SyncRemoteHardwareTest {
         assertEquals("192.168.0.15" to 8197, LanDeviceHandoffProtocol.parseManualEndpoint("192.168.0.15"))
         assertEquals("10.0.0.8" to 9000, LanDeviceHandoffProtocol.parseManualEndpoint("http://10.0.0.8:9000/"))
         assertNull(LanDeviceHandoffProtocol.parseManualEndpoint("example.com:8197"))
+
+        // Host header extraction & DNS-rebinding check
+        assertEquals("::1", LanDeviceHandoffProtocol.extractHostFromHeader("[::1]:8197"))
+        assertTrue(LanDeviceHandoffProtocol.isPrivateLanHost(LanDeviceHandoffProtocol.extractHostFromHeader("[::1]:8197")))
+        assertFalse(LanDeviceHandoffProtocol.isPrivateLanHost(LanDeviceHandoffProtocol.extractHostFromHeader("evil.example.com:8197")))
     }
 
     // ==================== 8. PluginStudio Validator, QuickJS Runner & Log Redaction ====================

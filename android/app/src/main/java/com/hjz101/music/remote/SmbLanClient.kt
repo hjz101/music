@@ -1156,7 +1156,9 @@ class SmbLocalStreamProxy {
             }
 
             val query = parseQueryParams(rawTarget.substringAfter('?', ""))
-            if (query["token"] != sessionToken) {
+            val candidateToken = query["token"].orEmpty().toByteArray(Charsets.UTF_8)
+            val expectedToken = sessionToken.toByteArray(Charsets.UTF_8)
+            if (!java.security.MessageDigest.isEqual(candidateToken, expectedToken)) {
                 writeSimpleResponse(output, 403, "Forbidden", "Invalid token")
                 return
             }

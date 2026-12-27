@@ -243,6 +243,16 @@ object LanDeviceHandoffProtocol {
         return buffer.copyOfRange(4, 4 + len) to (4 + len)
     }
 
+    fun extractHostFromHeader(rawHost: String): String {
+        val trimmed = rawHost.trim()
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.startsWith("[")) {
+            trimmed.substringAfter('[').substringBefore(']')
+        } else {
+            trimmed.substringBefore(':')
+        }
+    }
+
     fun isPrivateLanHost(host: String): Boolean {
         val clean = host.trim().lowercase().removePrefix("[").removeSuffix("]")
         if (clean == "localhost" || clean == "127.0.0.1" || clean == "::1") return true
@@ -473,6 +483,13 @@ class LanDeviceHandoffService(
             for (line in lines.drop(1)) {
                 val idx = line.indexOf(':')
                 if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+            }
+
+            // DNS-rebinding defense: reject non-private Host headers
+            val hostOnly = LanDeviceHandoffProtocol.extractHostFromHeader(headers["host"].orEmpty())
+            if (hostOnly.isNotEmpty() && !LanDeviceHandoffProtocol.isPrivateLanHost(hostOnly)) {
+                writeJsonResponse(output, 403, "Forbidden", HandoffStatusResponse(false, "Forbidden Host"))
+                return
             }
 
             if (method == "GET" && path == "/api/status") {
