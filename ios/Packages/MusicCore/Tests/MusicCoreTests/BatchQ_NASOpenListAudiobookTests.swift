@@ -66,7 +66,7 @@ private func buildFileIdBothDirectoryInfoBuffer(
     return buffer
 }
 
-private func writeSyntheticSpeechAndSilenceWAV(to url: URL) throws {
+func writeSyntheticSpeechAndSilenceWAV(to url: URL) throws {
     let sampleRate = 16_000.0
     guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
         throw NSError(domain: "TestAudio", code: 1)

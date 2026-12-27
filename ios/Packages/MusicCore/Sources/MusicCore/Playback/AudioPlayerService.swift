@@ -124,7 +124,7 @@ public final class AudioPlayerService {
                 activeSilenceTrimTask = nil
                 activeSilenceTrimResult = nil
             }
-            backend.applyEqualizer(equalizerSettings)
+            applyShowEqualizer()
             backend.setPitchShift(equalizerSettings.pitchShift)
         }
     }
@@ -139,7 +139,6 @@ public final class AudioPlayerService {
             let clamped = min(2.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
             if playbackRate != clamped {
                 playbackRate = clamped
-                return
             }
             applyEffectivePlaybackRate()
         }
@@ -150,7 +149,6 @@ public final class AudioPlayerService {
                 let clamped = min(2.0, max(0.5, v.isFinite ? v : 1.0))
                 if temporaryPlaybackRateOverride != clamped {
                     temporaryPlaybackRateOverride = clamped
-                    return
                 }
             }
             applyEffectivePlaybackRate()
@@ -163,8 +161,12 @@ public final class AudioPlayerService {
         if let smartRate = activeSmartSpeedRateOverride {
             return smartRate
         }
-        if let profile = activeShowProfile, abs(profile.playbackRate - 1.0) >= 0.01 {
-            return Float(min(3.0, max(0.5, profile.playbackRate)))
+        return basePlaybackRate
+    }
+
+    private var basePlaybackRate: Float {
+        if let profile = activeShowProfile, profile.hasExplicitPlaybackRate == true || abs(profile.playbackRate - 1.0) >= 0.01 {
+            return Float(ShowPlaybackProfile.clampRate(profile.playbackRate))
         }
         if let track = currentTrack, let custom = longAudioBookmarkStore?.customPlaybackRate(for: track) {
             return custom
@@ -258,7 +260,56 @@ public final class AudioPlayerService {
     public var onAutoQueueNeeded: (@MainActor (Track) -> [Track])?
 
     public func refreshCurrentTrackPlaybackRate() {
+        let previous = activeShowProfile
+        activeShowProfile = currentTrack.map { showProfiles.profile(for: $0) }
+        activeSmartSpeedRateOverride = nil
+        if previous?.vocalBoostEnabled != activeShowProfile?.vocalBoostEnabled { applyShowEqualizer() }
+        if previous?.smartSpeedEnabled != activeShowProfile?.smartSpeedEnabled || previous?.showKey != activeShowProfile?.showKey {
+            refreshSmartSpeedAnalysis()
+        } else if let analysis = activeSmartSpeedAnalysis {
+            activeSmartSpeedRateOverride = Float(analysis.effectiveRate(at: currentTime, baseRate: Double(basePlaybackRate)))
+        }
         applyEffectivePlaybackRate()
+    }
+
+    private func applyShowEqualizer() {
+        var settings = equalizerSettings
+        if activeShowProfile?.vocalBoostEnabled == true {
+            settings.isEnabled = true
+            settings.vocalBoostEnabled = true
+        }
+        backend.applyEqualizer(settings)
+    }
+
+    public func refreshSmartSpeedAnalysis() {
+        activeSmartSpeedTask?.cancel()
+        activeSmartSpeedTask = nil
+        activeSmartSpeedAnalysis = nil
+        smartSpeedError = nil
+        if activeSmartSpeedRateOverride != nil {
+            activeSmartSpeedRateOverride = nil
+            applyEffectivePlaybackRate()
+        }
+        guard activeShowProfile?.smartSpeedEnabled == true else { return }
+        guard let url = loadedSource?.url, url.isFileURL else {
+            smartSpeedError = "智能加速需要本地、已下载或完整缓存的单集。"
+            return
+        }
+        let generation = trackLoadGeneration
+        activeSmartSpeedTask = Task { [weak self] in
+            do {
+                let result = try await SmartSpeedAnalyzer.analyzeAsync(fileURL: url)
+                guard let self, !Task.isCancelled, self.trackLoadGeneration == generation else { return }
+                self.activeSmartSpeedTask = nil
+                self.activeSmartSpeedAnalysis = result
+                self.activeSmartSpeedRateOverride = Float(result.effectiveRate(at: self.currentTime, baseRate: Double(self.basePlaybackRate)))
+                self.applyEffectivePlaybackRate()
+            } catch {
+                guard let self, !Task.isCancelled, self.trackLoadGeneration == generation else { return }
+                self.activeSmartSpeedTask = nil
+                self.smartSpeedError = "静音分析失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     private func applyEffectivePlaybackRate() {
@@ -477,7 +528,10 @@ public final class AudioPlayerService {
     private var activeBPMTask: Task<Void, Never>?
     private var activeSmartDJPlan: SmartDJCrossfadePlan?
     private var activeSmartSpeedTask: Task<Void, Never>?
-    private var activeSmartSpeedAnalysis: SmartSpeedAnalysis?
+    private let showProfiles: ShowPlaybackProfileStore
+    public private(set) var activeSmartSpeedAnalysis: SmartSpeedAnalysis?
+    public private(set) var smartSpeedError: String?
+    public var isAnalyzingSmartSpeed: Bool { activeSmartSpeedTask != nil }
     private var activeShowProfile: ShowPlaybackProfile?
     private var activeSmartSpeedRateOverride: Float?
     private var didTriggerShowOutroAdvance: Bool = false
@@ -546,6 +600,7 @@ public final class AudioPlayerService {
     public init(
         backend: any AudioPlayerBackend,
         playbackResolver: PlaybackResolver = PlaybackResolver(),
+        showProfiles: ShowPlaybackProfileStore = .shared,
         originProviderLookup: @escaping @MainActor (String) -> (any MusicSourceProvider)?,
         resolversProvider: @escaping @MainActor () -> [any MediaURLResolver],
         localMediaLookup: (@MainActor (Track, AudioQuality) throws -> ResolvedMediaSource?)? = nil,
@@ -559,6 +614,7 @@ public final class AudioPlayerService {
         onListenSecondsAccumulated: (@MainActor (Track, TimeInterval) -> Void)? = nil
     ) {
         self.backend = backend
+        self.showProfiles = showProfiles
         self.playbackResolver = playbackResolver
         self.originProviderLookup = originProviderLookup
         self.resolversProvider = resolversProvider
@@ -761,6 +817,8 @@ public final class AudioPlayerService {
         activeBPMTask?.cancel()
         activeSmartDJPlan = nil
         activeSmartSpeedTask?.cancel()
+        activeSmartSpeedTask = nil
+        smartSpeedError = nil
         activeSmartSpeedAnalysis = nil
         activeShowProfile = nil
         activeSmartSpeedRateOverride = nil
@@ -785,6 +843,8 @@ public final class AudioPlayerService {
         status = .idle
         backend.unload()
         loadedSource = nil
+        pendingInitialSeekTarget = nil
+        applyShowEqualizer()
         lyrics = nil
         lastLoadedTrackKey = nil
         refreshFavoriteCommandState()
@@ -897,7 +957,13 @@ public final class AudioPlayerService {
         lastObservedTime = clamped
         lastPersistedProgressTime = clamped
         lastPresentationNotifyTime = clamped
-        backend.seek(to: clamped)
+        if status == .loading {
+            // The previous item can still be attached. Apply only the last request after load.
+            pendingInitialSeekTarget = clamped
+            pendingInitialSeekSetAt = Date()
+        } else {
+            backend.seek(to: clamped)
+        }
         if !isLoopJump {
             checkpointLongAudioProgress(forceFlush: true)
         }
@@ -1084,6 +1150,7 @@ public final class AudioPlayerService {
             suppressSnapshotPersistence = false
             persistSnapshot()
         }
+        clearQueue()
         queue = snapshot.queue
         queueEntryIds = snapshot.queue.map { _ in UUID() }
         if let idx = snapshot.currentIndex, queue.indices.contains(idx) {
@@ -1095,6 +1162,8 @@ public final class AudioPlayerService {
         preferredQuality = snapshot.preferredQuality
         currentTime = max(0, snapshot.positionSeconds)
         duration = currentTrack?.duration ?? 0
+        activeShowProfile = currentTrack.map { showProfiles.profile(for: $0) }
+        applyShowEqualizer()
         status = currentTrack == nil ? .idle : .paused
         pausedByHeadphoneDisconnect = false
         lastLoadedTrackKey = nil
@@ -1141,6 +1210,8 @@ public final class AudioPlayerService {
         activeBPMTask?.cancel()
         activeSmartDJPlan = nil
         activeSmartSpeedTask?.cancel()
+        activeSmartSpeedTask = nil
+        smartSpeedError = nil
         activeSmartSpeedAnalysis = nil
         activeShowProfile = nil
         activeSmartSpeedRateOverride = nil
@@ -1157,8 +1228,10 @@ public final class AudioPlayerService {
         let generation = playbackGeneration
 
         let track = queue[index]
-        let showProfile = ShowPlaybackProfileStore.shared.profile(for: track)
+        let showProfile = showProfiles.profile(for: track)
         activeShowProfile = showProfile
+        loadedSource = nil
+        applyShowEqualizer()
         let effectiveStartPosition: TimeInterval
         if autoResumeBookmark, startPosition <= 0, let savedPos = longAudioBookmarkStore?.savedResumePosition(for: track) {
             effectiveStartPosition = savedPos
@@ -1303,11 +1376,14 @@ public final class AudioPlayerService {
                         self.lastResolvedAt = Date()
                         let resolvedCacheKey = self.cacheKeyProvider?(track, resolved.quality) ?? cacheKey
                         self.backend.load(source: resolved, cacheKey: resolvedCacheKey)
-                        if effectiveStartPosition > 0 {
-                            self.backend.seek(to: effectiveStartPosition)
+                        let initialPosition = self.pendingInitialSeekTarget ?? effectiveStartPosition
+                        if initialPosition > 0 {
+                            self.pendingInitialSeekSetAt = Date()
+                            self.backend.seek(to: initialPosition)
                         }
+                        if self.activeShowProfile?.smartSpeedEnabled == true { self.refreshSmartSpeedAnalysis() }
                         self.backend.setPlaybackRate(self.effectivePlaybackRate)
-                        self.beginFadeInIfEnabled(startPosition: effectiveStartPosition)
+                        self.beginFadeInIfEnabled(startPosition: initialPosition)
                         self.backend.play()
                         self.status = .playing
                         self.lastTimeAnchorDate = Date()
@@ -1395,16 +1471,7 @@ public final class AudioPlayerService {
                 }
             }
         }
-        if let localFileURL, showProfile.smartSpeedEnabled {
-            activeSmartSpeedTask = Task { [weak self] in
-                guard let analysis = try? await SmartSpeedAnalyzer.analyze(fileURL: localFileURL),
-                      !Task.isCancelled else { return }
-                await MainActor.run { [weak self] in
-                    guard let self, self.trackLoadGeneration == trackGen else { return }
-                    self.activeSmartSpeedAnalysis = analysis
-                }
-            }
-        }
+        if immediate != nil, showProfile.smartSpeedEnabled { refreshSmartSpeedAnalysis() }
         if let localFileURL, equalizerSettings.silenceSkipEnabled {
             let trimCacheKey = targetKey
             let shouldSeekLeadIn = (effectiveStartPosition <= 0)
@@ -1853,7 +1920,7 @@ public final class AudioPlayerService {
             if self.status == .playing,
                let showProfile = self.activeShowProfile {
                 if showProfile.smartSpeedEnabled, let analysis = self.activeSmartSpeedAnalysis {
-                    let baseRate = abs(showProfile.playbackRate - 1.0) >= 0.01 ? showProfile.playbackRate : Double(self.playbackRate)
+                    let baseRate = Double(self.basePlaybackRate)
                     let desired = Float(min(3.0, max(0.5, analysis.effectiveRate(at: seconds, baseRate: baseRate))))
                     if self.activeSmartSpeedRateOverride == nil || abs((self.activeSmartSpeedRateOverride ?? desired) - desired) >= 0.05 {
                         self.activeSmartSpeedRateOverride = desired

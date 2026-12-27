@@ -11,6 +11,10 @@ private final class MockAudioPlayerBackend: AudioPlayerBackend {
     var onRemoteCommand: (@MainActor (RemotePlaybackCommand) -> Void)?
 
     var loadedSources: [ResolvedMediaSource] = []
+    var rates: [Float] = []
+    var eqHistory: [EqualizerSettings] = []
+    func setPlaybackRate(_ rate: Float) { rates.append(rate) }
+    func applyEqualizer(_ settings: EqualizerSettings) { eqHistory.append(settings) }
     var isPlaying = false
     var preloaded: [ResolvedMediaSource] = []
     var released = 0
@@ -387,5 +391,92 @@ struct AudioPlayerServiceTests {
         service.togglePlayPause()
         #expect(!backend.isPlaying)
         #expect(backend.loadedSources.count == 1)
+    }
+
+    @Test @MainActor func chapterSeekWaitsForLoadAndLastTapWins() async throws {
+        let backend = MockAudioPlayerBackend()
+        let resolver = DelayedResolver(resolverId: "chapter") { _, q in
+            .init(url: URL(fileURLWithPath: "/tmp/episode.wav"), quality: q, isLocalFile: true, resolverId: "chapter")
+        }
+        let service = AudioPlayerService(backend: backend, originProviderLookup: { _ in nil }, resolversProvider: { [resolver] })
+        service.play(tracks: [makeTrack("chapter")])
+        service.seek(to: 10)
+        service.seek(to: 30)
+        #expect(backend.seekedTimes.isEmpty)
+        await service.waitUntilLoadSettles(timeoutSeconds: 12)
+        try #require(backend.loadedSources.count == 1)
+        #expect(backend.seekedTimes == [30])
+        backend.onTimeUpdate?(0)
+        #expect(service.currentTime == 30)
+        service.play(tracks: [makeTrack("old")])
+        service.seek(to: 90)
+        service.play(tracks: [makeTrack("new")])
+        await service.waitUntilLoadSettles(timeoutSeconds: 12)
+        #expect(backend.seekedTimes == [30])
+        #expect(service.currentTime == 0)
+    }
+
+    @Test @MainActor func threeTimesShowSpeedSurvivesBookmarkAndBackend() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let profiles = ShowPlaybackProfileStore(directory: dir)
+        let bookmarks = LongAudioBookmarkStore(directory: dir)
+        let track = makeTrack("episode")
+        profiles.update(showKey: ShowPlaybackProfile.showKey(for: track)) { $0.playbackRate = 3 }
+        profiles.syncToBookmarkStore(bookmarks, for: track)
+        #expect(bookmarks.customPlaybackRate(for: track) == 3)
+        let av = AVAudioPlayerBackend()
+        av.setPlaybackRate(3)
+        #expect(av.timePitchUnit.rate == 3)
+    }
+
+    @Test @MainActor func showSettingsApplyLiveWithoutLeakingToOtherShows() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let profiles = ShowPlaybackProfileStore(directory: dir)
+        let audio = dir.appendingPathComponent("test.wav")
+        try writeSyntheticSpeechAndSilenceWAV(to: audio)
+        let backend = MockAudioPlayerBackend()
+        let service = AudioPlayerService(backend: backend, showProfiles: profiles,
+            originProviderLookup: { _ in nil }, resolversProvider: { [] }, localMediaLookup: { _, q in
+                .init(url: audio, quality: q, isLocalFile: true, resolverId: "local")
+            })
+        let first = makeTrack("episode")
+        let other = Track(id: "other", sourceId: "local", sourceKind: .local, title: "Other", artist: "Other")
+        let key = ShowPlaybackProfile.showKey(for: first)
+        profiles.update(showKey: key) { $0.playbackRate = 1.5 }
+        service.playbackRate = 1.25
+        service.play(tracks: [first, other])
+        #expect(service.effectivePlaybackRate == 1.5)
+        let original = service.equalizerSettings
+        profiles.update(showKey: key) { $0.playbackRate = 3; $0.vocalBoostEnabled = true }
+        service.refreshCurrentTrackPlaybackRate()
+        #expect(backend.rates.last == 3)
+        #expect(backend.eqHistory.last?.vocalBoostEnabled == true)
+        #expect(service.equalizerSettings == original)
+        #expect(service.playbackRate == 1.25)
+        profiles.update(showKey: key) { $0.playbackRate = 1; $0.smartSpeedEnabled = true }
+        service.refreshCurrentTrackPlaybackRate()
+        let deadline = ContinuousClock.now + .seconds(12)
+        while service.isAnalyzingSmartSpeed && .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(service.activeSmartSpeedAnalysis != nil)
+        backend.onTimeUpdate?(1.5)
+        #expect(service.effectivePlaybackRate > 1.6)
+        profiles.update(showKey: key) { $0.smartSpeedEnabled = false }
+        service.refreshCurrentTrackPlaybackRate()
+        #expect(backend.rates.last == 1)
+        #expect(service.activeSmartSpeedAnalysis == nil)
+        service.next()
+        #expect(backend.rates.last == 1.25)
+        #expect(backend.eqHistory.last == original)
+        #expect(ShowPlaybackProfileStore(directory: dir).profile(for: first).playbackRate == 1)
+        let snapshot = PlaybackSnapshot(queue: [first], currentIndex: 0, playMode: .sequential,
+                                        positionSeconds: 2, preferredQuality: .flac)
+        service.restore(snapshot: snapshot)
+        #expect(!backend.isPlaying)
+        #expect(service.effectivePlaybackRate == 1)
+        service.togglePlayPause()
+        #expect(backend.rates.last == 1)
+        #expect(backend.seekedTimes.last == 2)
     }
 }

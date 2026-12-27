@@ -487,7 +487,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     }
 
     public func setPlaybackRate(_ rate: Float) {
-        let clamped = min(2.0, max(0.5, rate.isFinite ? rate : 1.0))
+        let clamped = min(3.0, max(0.5, rate.isFinite ? rate : 1.0))
         desiredPlaybackRate = clamped
         desiredPitchShift.apply(to: timePitchUnit, playbackRate: clamped)
         player.defaultRate = clamped

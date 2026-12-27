@@ -15,8 +15,16 @@ struct AudiobookChaptersAndShowSheet: View {
 
     @State private var chapters: [AudioChapter] = []
     @State private var isLoadingChapters = false
-    @State private var smartSpeedAnalysis: SmartSpeedAnalysis?
-    @State private var isAnalyzingSmartSpeed = false
+    @State private var previewAnalysis: SmartSpeedAnalysis?
+    @State private var previewInProgress = false
+    @State private var previewTask: Task<Void, Never>?
+    private var usesLiveAnalysis: Bool { isCurrentTrackPlaying && profile.smartSpeedEnabled }
+    private var smartSpeedAnalysis: SmartSpeedAnalysis? {
+        usesLiveAnalysis ? env.playerService.activeSmartSpeedAnalysis : previewAnalysis
+    }
+    private var isAnalyzingSmartSpeed: Bool {
+        usesLiveAnalysis ? env.playerService.isAnalyzingSmartSpeed : previewInProgress
+    }
     @State private var statusBanner: String?
 
     private let speedPresets: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
@@ -86,6 +94,7 @@ struct AudiobookChaptersAndShowSheet: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
                         headerCard
+                        if let error = profileStore.lastWriteError { Text(error).foregroundStyle(.red) }
                         showSettingsCard
                         chaptersCard
 
@@ -110,6 +119,12 @@ struct AudiobookChaptersAndShowSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                }
+            }
+            .onDisappear { previewTask?.cancel() }
+            .onChange(of: profileStore.revision) { _, _ in
+                if let current = env.playerService.currentTrack, ShowPlaybackProfile.showKey(for: current) == showKey {
+                    env.playerService.refreshCurrentTrackPlaybackRate()
                 }
             }
             .task {
@@ -217,8 +232,9 @@ struct AudiobookChaptersAndShowSheet: View {
                     get: { currentProfile.smartSpeedEnabled },
                     set: { enabled in
                         profileStore.update(showKey: showKey) { $0.smartSpeedEnabled = enabled }
-                        if enabled && smartSpeedAnalysis == nil {
-                            Task { await runSmartSpeedScan() }
+                        previewTask?.cancel()
+                        if enabled && !isCurrentTrackPlaying && previewAnalysis == nil {
+                            previewTask = Task { await runSmartSpeedScan() }
                         }
                     }
                 )) {
@@ -235,7 +251,8 @@ struct AudiobookChaptersAndShowSheet: View {
 
                 HStack(spacing: 10) {
                     Button {
-                        Task { await runSmartSpeedScan() }
+                        if usesLiveAnalysis { env.playerService.refreshSmartSpeedAnalysis() }
+                        else { previewTask = Task { await runSmartSpeedScan() } }
                     } label: {
                         HStack(spacing: 6) {
                             if isAnalyzingSmartSpeed {
@@ -254,7 +271,9 @@ struct AudiobookChaptersAndShowSheet: View {
                     .buttonStyle(.plain)
                     .disabled(isAnalyzingSmartSpeed)
 
-                    if let analysis = smartSpeedAnalysis {
+                    if usesLiveAnalysis, let issue = env.playerService.smartSpeedError {
+                        Text(issue).font(.caption2).foregroundStyle(.secondary)
+                    } else if let analysis = smartSpeedAnalysis {
                         Text("发现 \(analysis.silenceSpans.count) 处停顿 · 省 \(AudioChapter.formatTimestamp(analysis.estimatedTimeSavedSeconds))")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(AppTheme.accentMint)
@@ -270,12 +289,6 @@ struct AudiobookChaptersAndShowSheet: View {
                 get: { currentProfile.vocalBoostEnabled },
                 set: { enabled in
                     profileStore.update(showKey: showKey) { $0.vocalBoostEnabled = enabled }
-                    var eq = env.equalizerSettings
-                    eq.vocalBoostEnabled = enabled
-                    if enabled {
-                        eq.isEnabled = true
-                    }
-                    env.equalizerSettings = eq
                 }
             )) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -427,9 +440,12 @@ struct AudiobookChaptersAndShowSheet: View {
 
     private func updatePlaybackRate(_ rate: Double) {
         let clamped = ShowPlaybackProfile.clampRate(rate)
-        profileStore.update(showKey: showKey) { $0.playbackRate = clamped }
+        profileStore.update(showKey: showKey) {
+            $0.playbackRate = clamped
+            $0.hasExplicitPlaybackRate = true
+        }
+        guard profileStore.lastWriteError == nil else { return }
         profileStore.syncToBookmarkStore(env.longAudioBookmarkStore, for: track)
-        env.playerService.playbackRate = Float(min(2.0, max(0.5, clamped)))
     }
 
     private func seekToChapter(_ chapter: AudioChapter, index: Int) {
@@ -493,30 +509,30 @@ struct AudiobookChaptersAndShowSheet: View {
     }
 
     private func runSmartSpeedScan() async {
-        isAnalyzingSmartSpeed = true
+        previewInProgress = true
         statusBanner = nil
-        defer { isAnalyzingSmartSpeed = false }
+        defer { previewInProgress = false }
 
         let quality = env.playerService.activeQuality ?? env.playerService.preferredQuality
         func scan(_ url: URL) async throws -> SmartSpeedAnalysis {
-            try await Task.detached(priority: .userInitiated) {
-                try SmartSpeedAnalyzer.analyze(fileURL: url)
-            }.value
+            try await SmartSpeedAnalyzer.analyzeAsync(fileURL: url)
         }
 
         do {
             if track.sourceKind == .local {
-                smartSpeedAnalysis = try await env.localLibraryManager.withTransientLocalURL(
+                previewAnalysis = try await env.localLibraryManager.withTransientLocalURL(
                     for: track,
                     downloadIfNeeded: true,
                     scan
                 )
             } else if let source = env.downloadManager.localMediaSource(for: track)
                 ?? env.streamCacheManager.completeCachedSource(for: track, quality: quality) {
-                smartSpeedAnalysis = try await scan(source.url)
+                previewAnalysis = try await scan(source.url)
             } else {
                 statusBanner = "Smart Speed 静音分析需要本地文件；请先下载本单集或等待边听边存完成后再扫描。"
             }
+        } catch is CancellationError {
+            return
         } catch {
             statusBanner = "静音分析失败：\(error.localizedDescription)"
         }

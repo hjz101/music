@@ -236,6 +236,7 @@ public struct ShowPlaybackProfile: Codable, Equatable, Identifiable, Sendable {
     public var id: String { showKey }
     public let showKey: String
     public var playbackRate: Double
+    public var hasExplicitPlaybackRate: Bool?
     public var smartSpeedEnabled: Bool
     public var vocalBoostEnabled: Bool
     public var skipIntroSeconds: Double
@@ -333,13 +334,16 @@ public final class ShowPlaybackProfileStore {
     public func save(_ profile: ShowPlaybackProfile) {
         var normalized = profile
         normalized.playbackRate = ShowPlaybackProfile.clampRate(profile.playbackRate)
+        if normalized.playbackRate != (profilesByKey[profile.showKey]?.playbackRate ?? 1) {
+            normalized.hasExplicitPlaybackRate = true
+        }
         normalized.skipIntroSeconds = ShowPlaybackProfile.clampSkip(profile.skipIntroSeconds)
         normalized.skipOutroSeconds = ShowPlaybackProfile.clampSkip(profile.skipOutroSeconds)
         normalized.lastPositionSeconds = max(0, profile.lastPositionSeconds.isFinite ? profile.lastPositionSeconds : 0)
         normalized.updatedAt = Date()
-        profilesByKey[normalized.showKey] = normalized
-        revision &+= 1
-        persistToDisk()
+        var next = profilesByKey
+        next[normalized.showKey] = normalized
+        persist(next)
     }
 
     @discardableResult
@@ -347,7 +351,7 @@ public final class ShowPlaybackProfileStore {
         var current = profile(for: showKey)
         mutate(&current)
         save(current)
-        return profilesByKey[showKey] ?? current
+        return profile(for: showKey)
     }
 
     public func recordProgress(
@@ -367,28 +371,39 @@ public final class ShowPlaybackProfileStore {
     public func syncToBookmarkStore(_ bookmarkStore: LongAudioBookmarkStore, for track: Track) {
         let p = profile(for: track)
         bookmarkStore.setManualLongAudio(true, for: track)
-        bookmarkStore.setCustomPlaybackRate(Float(min(2.0, max(0.5, p.playbackRate))), for: track)
+        bookmarkStore.setCustomPlaybackRate(Float(ShowPlaybackProfile.clampRate(p.playbackRate)), for: track)
     }
 
     public func removeProfile(for showKey: String) {
-        guard profilesByKey.removeValue(forKey: showKey) != nil else { return }
-        revision &+= 1
-        persistToDisk()
+        var next = profilesByKey
+        guard next.removeValue(forKey: showKey) != nil else { return }
+        persist(next)
     }
+
+    public private(set) var lastWriteError: String?
+    private var unreadable = false
 
     private func loadFromDisk() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([String: ShowPlaybackProfile].self, from: data) else {
-            return
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            profilesByKey = try JSONDecoder().decode([String: ShowPlaybackProfile].self, from: Data(contentsOf: fileURL))
+        } catch {
+            unreadable = true
+            lastWriteError = "节目设置无法读取，已保留原文件。"
         }
-        profilesByKey = decoded
     }
 
-    private func persistToDisk() {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(profilesByKey) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+    private func persist(_ next: [String: ShowPlaybackProfile]) {
+        guard !unreadable else { return }
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(next).write(to: fileURL, options: .atomic)
+            profilesByKey = next
+            revision &+= 1
+            lastWriteError = nil
+        } catch {
+            lastWriteError = "节目设置未保存：\(error.localizedDescription)"
+        }
     }
 }
 
@@ -474,6 +489,11 @@ public enum SmartSpeedAnalyzer {
     public static let defaultThresholdDB: Double = -38.0
     public static let defaultMinSilenceDuration: TimeInterval = 0.6
 
+    public static func analyzeAsync(fileURL: URL) async throws -> SmartSpeedAnalysis {
+        let task = Task.detached(priority: .utility) { try analyze(fileURL: fileURL) }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
     public static func analyze(
         fileURL: URL,
         thresholdDB: Double = SmartSpeedAnalyzer.defaultThresholdDB,
@@ -517,6 +537,7 @@ public enum SmartSpeedAnalyzer {
         var processedFrames = 0
 
         while audioFile.framePosition < audioFile.length {
+            try Task.checkCancellation()
             buffer.frameLength = 0
             try audioFile.read(into: buffer, frameCount: readChunkFrames)
             let count = Int(buffer.frameLength)

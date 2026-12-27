@@ -15,7 +15,7 @@ public struct LongAudioTrackRecord: Codable, Equatable, Sendable {
     ) {
         self.positionSeconds = max(0, positionSeconds.isFinite ? positionSeconds : 0)
         if let r = customPlaybackRate, r.isFinite {
-            self.customPlaybackRate = min(2.0, max(0.5, r))
+            self.customPlaybackRate = min(3.0, max(0.5, r))
         } else {
             self.customPlaybackRate = nil
         }
@@ -142,7 +142,7 @@ public final class LongAudioBookmarkStore {
         var rec = recordsByKey[key] ?? LongAudioTrackRecord()
         let clamped: Float?
         if let rate, rate.isFinite {
-            clamped = min(2.0, max(0.5, rate))
+            clamped = min(3.0, max(0.5, rate))
         } else {
             clamped = nil
         }

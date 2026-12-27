@@ -442,7 +442,7 @@ public struct PitchShiftSettings: Codable, Equatable, Sendable {
 
     /// Configures an `AVAudioUnitTimePitch` with independent pitch (cents) and decoupled playback rate.
     public func apply(to timePitch: AVAudioUnitTimePitch, playbackRate: Float = 1.0) {
-        let clampedRate = min(2.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
+        let clampedRate = min(3.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
         timePitch.pitch = totalCents
         timePitch.rate = clampedRate
         timePitch.overlap = overlap
@@ -479,7 +479,7 @@ public final class TimePitchProcessor: @unchecked Sendable {
         self.lockPtr = .allocate(capacity: 1)
         self.lockPtr.initialize(to: os_unfair_lock_s())
         self.settings = settings
-        self.playbackRate = min(2.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
+        self.playbackRate = min(3.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
         settings.apply(to: timePitch, playbackRate: self.playbackRate)
     }
 
@@ -498,7 +498,7 @@ public final class TimePitchProcessor: @unchecked Sendable {
     }
 
     public func update(settings: PitchShiftSettings, playbackRate: Float = 1.0) {
-        let clampedRate = min(2.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
+        let clampedRate = min(3.0, max(0.5, playbackRate.isFinite ? playbackRate : 1.0))
         os_unfair_lock_lock(lockPtr)
         self.settings = settings
         self.playbackRate = clampedRate
@@ -614,7 +614,7 @@ public final class TimePitchProcessor: @unchecked Sendable {
         try engine.start()
         defer { engine.stop() }
 
-        let safeRate = max(0.5, min(2.0, playbackRate.isFinite ? playbackRate : 1.0))
+        let safeRate = max(0.5, min(3.0, playbackRate.isFinite ? playbackRate : 1.0))
         let expectedFrames = max(1, AVAudioFrameCount((Double(buffer.frameLength) / Double(safeRate)).rounded()))
         guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: expectedFrames),
               let renderChunk = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: maxBlockFrames) else {
