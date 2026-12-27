@@ -3,6 +3,7 @@ package com.hjz101.music.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,18 +20,29 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FilterNone
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,19 +64,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.hjz101.music.account.PlatformAccountSession
 import com.hjz101.music.model.CachedTrackEntry
 import com.hjz101.music.model.PlayHistoryEntry
 import com.hjz101.music.model.Track
 import com.hjz101.music.model.UserPlaylist
 import com.hjz101.music.storage.LibraryStore
+import com.hjz101.music.ui.components.ArtworkBox
 import com.hjz101.music.ui.components.EmptyStateCard
 import com.hjz101.music.ui.components.TrackRowCard
 import com.hjz101.music.ui.creative.VinylCrateItem
-import com.hjz101.music.ui.creative.VinylCrateStackView
+import com.hjz101.music.ui.library.ListeningHeatmapCard
 import com.hjz101.music.ui.theme.LocalXinranColors
 import com.hjz101.music.ui.theme.PastelMeshBackground
 
@@ -76,169 +91,194 @@ fun LibraryScreen(
     history: List<PlayHistoryEntry>,
     cachedTracks: List<CachedTrackEntry>,
     localTracks: List<Track>,
+    accountSessions: Map<String, PlatformAccountSession>,
     favoriteKeys: Set<String>,
     currentTrackKey: String?,
     bottomPadding: Dp,
     onPlayTracks: (List<Track>, Int) -> Unit,
     onToggleFavorite: (Track) -> Unit,
     onCreatePlaylist: (String) -> Unit,
-    onScanLocalMusic: () -> Unit
+    onScanLocalMusic: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenCommandPalette: () -> Unit,
+    onOpenPlatformAccounts: () -> Unit,
+    onOpenRecapPoster: () -> Unit,
+    onOpenPlaylistFolders: () -> Unit,
+    onOpenSmartPlaylists: () -> Unit,
+    onOpenPlaylistImport: () -> Unit,
+    onOpenDeduplicator: () -> Unit,
+    onOpenStorageHealth: () -> Unit,
+    onOpenAutoPipeline: () -> Unit,
+    onOpenCarDapExport: () -> Unit,
+    onOpenMaintenance: () -> Unit,
+    onOpenArtist: (String) -> Unit
 ) {
     val colors = LocalXinranColors.current
-    var useCrateMode by remember { mutableStateOf(true) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var openedCollection by remember { mutableStateOf<VinylCrateItem?>(null) }
     var showListeningDiary by remember { mutableStateOf(false) }
 
-    val crateItems = remember(favorites, cachedTracks, localTracks, history, playlists) {
-        buildList {
-            add(
-                VinylCrateItem(
-                    id = "favorites",
-                    title = "我喜欢",
-                    subtitle = "${favorites.size} 首收藏曲目",
-                    badge = "FAVORITES",
-                    artworkUrl = favorites.firstOrNull()?.artworkUrl,
-                    tracks = favorites,
-                    gradientStart = Color(0xFFF472B6),
-                    gradientEnd = Color(0xFFDB2777)
-                )
-            )
-            add(
-                VinylCrateItem(
-                    id = "diary",
-                    title = "听歌日记",
-                    subtitle = "${history.size} 首声音胶片记录",
-                    badge = "FILMSTRIP",
-                    artworkUrl = history.firstOrNull()?.track?.artworkUrl,
-                    tracks = history.map { it.track },
-                    gradientStart = Color(0xFF818CF8),
-                    gradientEnd = Color(0xFF4F46E5)
-                )
-            )
-            add(
-                VinylCrateItem(
-                    id = "offline",
-                    title = "离线歌曲",
-                    subtitle = "${cachedTracks.size} 首已缓存至本机",
-                    badge = "OFFLINE",
-                    artworkUrl = cachedTracks.firstOrNull()?.track?.artworkUrl,
-                    tracks = cachedTracks.map { it.track },
-                    gradientStart = Color(0xFF34D399),
-                    gradientEnd = Color(0xFF059669)
-                )
-            )
-            add(
-                VinylCrateItem(
-                    id = "local",
-                    title = "本地音乐",
-                    subtitle = "${localTracks.size} 首本机扫描音频",
-                    badge = "LOCAL",
-                    artworkUrl = localTracks.firstOrNull()?.artworkUrl,
-                    tracks = localTracks,
-                    gradientStart = Color(0xFF60A5FA),
-                    gradientEnd = Color(0xFF2563EB)
-                )
-            )
-            playlists.forEachIndexed { idx, pl ->
-                val palettes = listOf(
-                    Color(0xFFA78BFA) to Color(0xFF7C3AED),
-                    Color(0xFFFBBF24) to Color(0xFFD97706),
-                    Color(0xFF2DD4BF) to Color(0xFF0D9488)
-                )
-                val (s, e) = palettes[idx % palettes.size]
-                add(
-                    VinylCrateItem(
-                        id = "pl:${pl.id}",
-                        title = pl.name,
-                        subtitle = "${pl.tracks.size} 首自建歌单",
-                        badge = "PLAYLIST",
-                        artworkUrl = pl.tracks.firstOrNull()?.artworkUrl,
-                        tracks = pl.tracks,
-                        gradientStart = s,
-                        gradientEnd = e
-                    )
-                )
-            }
-        }
+    val primaryAccount = remember(accountSessions) { accountSessions.values.firstOrNull() }
+
+    val favoritesItem = remember(favorites) {
+        VinylCrateItem(
+            id = "favorites",
+            title = "我喜欢",
+            subtitle = "${favorites.size} 首红心收藏",
+            badge = "FAVORITES",
+            artworkUrl = favorites.firstOrNull()?.artworkUrl,
+            tracks = favorites,
+            gradientStart = Color(0xFFF472B6),
+            gradientEnd = Color(0xFFDB2777)
+        )
+    }
+    val offlineItem = remember(cachedTracks) {
+        VinylCrateItem(
+            id = "offline",
+            title = "离线下载",
+            subtitle = "${cachedTracks.size} 首已缓存至本机",
+            badge = "OFFLINE",
+            artworkUrl = cachedTracks.firstOrNull()?.track?.artworkUrl,
+            tracks = cachedTracks.map { it.track },
+            gradientStart = Color(0xFF34D399),
+            gradientEnd = Color(0xFF059669)
+        )
+    }
+    val localItem = remember(localTracks) {
+        VinylCrateItem(
+            id = "local",
+            title = "本地音乐",
+            subtitle = "${localTracks.size} 首本机扫描音频",
+            badge = "LOCAL",
+            artworkUrl = localTracks.firstOrNull()?.artworkUrl,
+            tracks = localTracks,
+            gradientStart = Color(0xFF60A5FA),
+            gradientEnd = Color(0xFF2563EB)
+        )
     }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = bottomPadding),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1. Top Profile Header (Account Avatar + Nickname + Command Palette + Settings Plan D Gear)
         item {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "欣然",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.accentPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (useCrateMode) "黑胶唱片箱" else "曲库",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                }
-                IconButton(
-                    onClick = { useCrateMode = !useCrateMode },
+                Row(
                     modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(onClick = onOpenPlatformAccounts)
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(listOf(colors.accentPrimary, colors.accentSecondary))
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (primaryAccount?.avatarUrl != null) {
+                            ArtworkBox(url = primaryAccount.avatarUrl, sizeDp = 48, cornerRadiusDp = 24)
+                        } else if (primaryAccount != null) {
+                            Text(
+                                text = primaryAccount.nickname.take(1).uppercase(),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = primaryAccount?.nickname ?: "欣然听客",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (accountSessions.isNotEmpty()) {
+                                "已连接 ${accountSessions.size} 个官方音乐账号 · 轻点管理"
+                            } else {
+                                "本地曲库 · 轻点登录 6 大官方音乐账号"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onOpenCommandPalette,
+                    modifier = Modifier
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(colors.surfacePill)
                         .border(0.75.dp, colors.borderHairline, CircleShape)
                 ) {
                     Icon(
-                        imageVector = if (useCrateMode) Icons.Default.GridView else Icons.Default.Album,
-                        contentDescription = "切换黑胶箱/经典曲库",
-                        tint = colors.accentPrimary
+                        imageVector = Icons.Default.Terminal,
+                        contentDescription = "快捷指令面板",
+                        tint = colors.accentPrimary,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+
                 IconButton(
-                    onClick = { showCreatePlaylistDialog = true },
+                    onClick = onOpenSettings,
                     modifier = Modifier
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(colors.accentInk)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "新建歌单", tint = colors.accentInkForeground)
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "打开设置中心",
+                        tint = colors.accentInkForeground,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }
 
-        if (useCrateMode) {
-            item {
-                VinylCrateStackView(
-                    items = crateItems,
-                    onPlayItem = { item ->
-                        if (item.tracks.isNotEmpty()) onPlayTracks(item.tracks, 0)
-                    },
-                    onOpenItem = { item ->
-                        if (item.id == "diary") {
-                            showListeningDiary = true
-                        } else {
-                            openedCollection = item
-                        }
-                    }
-                )
-            }
-        } else {
-            item {
+        // 2. 365-Day Listening Heatmap Card + Recap Poster Entry
+        item {
+            ListeningHeatmapCard(
+                history = history,
+                accentColor = colors.accentSecondary,
+                onOpenRecapPoster = onOpenRecapPoster
+            )
+        }
+
+        // 3. Quick Power Grid (6 core library tiles: 我喜欢 / 最近播放 / 本地音乐 / 离线下载 / 歌单文件夹 / 智能规则歌单)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     LibraryQuickTile(
@@ -246,11 +286,11 @@ fun LibraryScreen(
                         subtitle = "${favorites.size} 首",
                         icon = Icons.Default.Favorite,
                         gradient = listOf(Color(0xFFF472B6), Color(0xFFEC4899)),
-                        onClick = { openedCollection = crateItems.firstOrNull { it.id == "favorites" } },
+                        onClick = { openedCollection = favoritesItem },
                         modifier = Modifier.weight(1f)
                     )
                     LibraryQuickTile(
-                        title = "听歌日记",
+                        title = "最近播放",
                         subtitle = "${history.size} 条",
                         icon = Icons.Default.History,
                         gradient = listOf(Color(0xFF818CF8), Color(0xFF6366F1)),
@@ -258,37 +298,211 @@ fun LibraryScreen(
                         modifier = Modifier.weight(1f)
                     )
                     LibraryQuickTile(
-                        title = "离线歌曲",
+                        title = "本地音乐",
+                        subtitle = "${localTracks.size} 首",
+                        icon = Icons.Default.FolderOpen,
+                        gradient = listOf(Color(0xFF60A5FA), Color(0xFF2563EB)),
+                        onClick = { openedCollection = localItem },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LibraryQuickTile(
+                        title = "离线下载",
                         subtitle = "${cachedTracks.size} 首",
                         icon = Icons.Default.CloudDone,
                         gradient = listOf(Color(0xFF34D399), Color(0xFF0D9488)),
-                        onClick = { openedCollection = crateItems.firstOrNull { it.id == "offline" } },
+                        onClick = { openedCollection = offlineItem },
+                        modifier = Modifier.weight(1f)
+                    )
+                    LibraryQuickTile(
+                        title = "歌单文件夹",
+                        subtitle = "整夹随机",
+                        icon = Icons.Default.Folder,
+                        gradient = listOf(Color(0xFFFBBF24), Color(0xFFD97706)),
+                        onClick = onOpenPlaylistFolders,
+                        modifier = Modifier.weight(1f)
+                    )
+                    LibraryQuickTile(
+                        title = "智能规则歌单",
+                        subtitle = "动态筛选",
+                        icon = Icons.Default.AutoAwesome,
+                        gradient = listOf(Color(0xFFA78BFA), Color(0xFF7C3AED)),
+                        onClick = onOpenSmartPlaylists,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
         }
 
-        // Local audio scan quick strip
+        // 4. Library Power Tools Quick Pills Strip
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(colors.surfacePill)
-                    .border(0.75.dp, colors.borderHairline, RoundedCornerShape(18.dp))
-                    .clickable(onClick = onScanLocalMusic)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = colors.accentPrimary)
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("扫描本机音频", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                    Text("已发现 ${localTracks.size} 首本地歌曲 · 点击刷新", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                LibraryToolPill("扫描本机音频", Icons.Default.FolderOpen, Color(0xFF2563EB), onScanLocalMusic)
+                LibraryToolPill("曲库去重", Icons.Default.FilterNone, Color(0xFFEC4899), onOpenDeduplicator)
+                LibraryToolPill("存储体检", Icons.Default.CleaningServices, Color(0xFFF59E0B), onOpenStorageHealth)
+                LibraryToolPill("自动整理流水线", Icons.Default.AutoFixHigh, Color(0xFF6366F1), onOpenAutoPipeline)
+                LibraryToolPill("车载/DAP 离线包", Icons.Default.DirectionsCar, Color(0xFF10B981), onOpenCarDapExport)
+                LibraryToolPill("曲库维护", Icons.Default.Build, Color(0xFF8B5CF6), onOpenMaintenance)
+            }
+        }
+
+        // 5. User Playlists + Import Multi-Platform Playlist + Create Playlist
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "我的歌单（${playlists.size}）",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.surfacePill)
+                        .border(0.75.dp, colors.borderHairline, CircleShape)
+                        .clickable(onClick = onOpenPlaylistImport)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = null,
+                        tint = colors.accentPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "多平台导入",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accentPrimary
+                    )
                 }
-                Text("扫描", style = MaterialTheme.typography.labelLarge, color = colors.accentPrimary, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.accentInk)
+                        .clickable { showCreatePlaylistDialog = true }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        tint = colors.accentInkForeground,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "新建",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accentInkForeground
+                    )
+                }
+            }
+        }
+
+        if (playlists.isEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.surfacePill)
+                        .border(0.75.dp, colors.borderHairline, RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenPlaylistImport)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = colors.accentPrimary)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "还没有自建歌单",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "支持一键导入网易云 / QQ / 酷狗 / 酷我 / 咪咕 / 汽水歌单",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            }
+        } else {
+            itemsIndexed(playlists, key = { _, pl -> "upl:${pl.id}" }) { idx, pl ->
+                val palettes = listOf(
+                    Color(0xFFA78BFA) to Color(0xFF7C3AED),
+                    Color(0xFFFBBF24) to Color(0xFFD97706),
+                    Color(0xFF2DD4BF) to Color(0xFF0D9488)
+                )
+                val (s, e) = palettes[idx % palettes.size]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.surfacePill)
+                        .border(0.75.dp, colors.borderHairline, RoundedCornerShape(18.dp))
+                        .clickable {
+                            openedCollection = VinylCrateItem(
+                                id = "pl:${pl.id}",
+                                title = pl.name,
+                                subtitle = "${pl.tracks.size} 首自建歌单",
+                                badge = "PLAYLIST",
+                                artworkUrl = pl.tracks.firstOrNull()?.artworkUrl,
+                                tracks = pl.tracks,
+                                gradientStart = s,
+                                gradientEnd = e
+                            )
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ArtworkBox(url = pl.tracks.firstOrNull()?.artworkUrl, sizeDp = 46, cornerRadiusDp = 12)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = pl.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${pl.tracks.size} 首曲目",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                    if (pl.tracks.isNotEmpty()) {
+                        IconButton(onClick = { onPlayTracks(pl.tracks, 0) }) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "播放歌单",
+                                tint = colors.accentPrimary
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -298,8 +512,7 @@ fun LibraryScreen(
                     text = "最近收藏（${favorites.size}）",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(horizontal = 20.dp)
+                    color = colors.textSecondary
                 )
             }
             itemsIndexed(favorites.take(10), key = { idx, t -> "fav:${t.stableKey}:$idx" }) { idx, track ->
@@ -308,8 +521,7 @@ fun LibraryScreen(
                     isFavorite = true,
                     isPlaying = currentTrackKey == track.stableKey,
                     onPlay = { onPlayTracks(favorites, idx) },
-                    onToggleFav = { onToggleFavorite(track) },
-                    modifier = Modifier.padding(horizontal = 16.dp)
+                    onToggleFav = { onToggleFavorite(track) }
                 )
             }
         }
@@ -361,7 +573,39 @@ fun LibraryScreen(
             currentTrackKey = currentTrackKey,
             onPlayTracks = onPlayTracks,
             onToggleFavorite = onToggleFavorite,
+            onOpenArtist = { artist ->
+                openedCollection = null
+                onOpenArtist(artist)
+            },
             onDismiss = { openedCollection = null }
+        )
+    }
+}
+
+@Composable
+private fun LibraryToolPill(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    val colors = LocalXinranColors.current
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(colors.surfacePill)
+            .border(0.75.dp, tint.copy(alpha = 0.28f), CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.textPrimary
         )
     }
 }
@@ -373,6 +617,7 @@ private fun CollectionDetailDialog(
     currentTrackKey: String?,
     onPlayTracks: (List<Track>, Int) -> Unit,
     onToggleFavorite: (Track) -> Unit,
+    onOpenArtist: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LocalXinranColors.current
@@ -419,13 +664,25 @@ private fun CollectionDetailDialog(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         itemsIndexed(item.tracks, key = { idx, t -> "col:${t.stableKey}:$idx" }) { idx, track ->
-                            TrackRowCard(
-                                track = track,
-                                isFavorite = track.stableKey in favoriteKeys,
-                                isPlaying = currentTrackKey == track.stableKey,
-                                onPlay = { onPlayTracks(item.tracks, idx) },
-                                onToggleFav = { onToggleFavorite(track) }
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TrackRowCard(
+                                    track = track,
+                                    isFavorite = track.stableKey in favoriteKeys,
+                                    isPlaying = currentTrackKey == track.stableKey,
+                                    onPlay = { onPlayTracks(item.tracks, idx) },
+                                    onToggleFav = { onToggleFavorite(track) }
+                                )
+                                if (track.artist.isNotBlank()) {
+                                    Text(
+                                        text = "查看歌手「${track.artist}」全部曲目 →",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.accentPrimary,
+                                        modifier = Modifier
+                                            .padding(start = 12.dp)
+                                            .clickable { onOpenArtist(track.artist.trim()) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -468,12 +725,16 @@ private fun LibraryQuickTile(
             text = title,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = colors.textPrimary
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = subtitle,
             style = MaterialTheme.typography.labelSmall,
-            color = colors.textSecondary
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
