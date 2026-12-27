@@ -23,6 +23,10 @@ struct StemsMixerSheet: View {
     @State private var isSeparating = false
     @State private var separationProgress: Double = 0
     @State private var separationTask: Task<Void, Never>?
+    @State private var separationID = UUID()
+    @State private var modelTask: Task<Void, Never>?
+    @State private var modelCheck: String?
+    @State private var healthTask: Task<Void, Never>?
     @State private var errorMessage: String?
     @State private var statusMessage: String?
 
@@ -58,10 +62,20 @@ struct StemsMixerSheet: View {
 
     private var activeTrackKey: String? {
         if let pickedLocalURL {
-            return "local-file::\(pickedLocalURL.lastPathComponent)::\(pickedLocalURL.path)"
+            return "local-file::\(StemsCachePaths.trackHash(for: pickedLocalURL.standardizedFileURL.path))"
         }
         guard let track = activeTrack else { return nil }
         return "\(track.sourceId)::\(track.id)"
+    }
+
+    private struct SourceSelection: Equatable {
+        let key: String?
+        let mode: StemsBackendMode
+        let server: String
+    }
+
+    private var selection: SourceSelection {
+        SourceSelection(key: activeTrackKey, mode: configStore.backendMode, server: configStore.demucsServerURL)
     }
 
     var body: some View {
@@ -120,10 +134,13 @@ struct StemsMixerSheet: View {
                 bearerTokenInput = configStore.loadDemucsBearerToken()
                 configStore.refreshCacheStats()
                 configStore.refreshInstalledCoreMLModels()
-                preloadCachedBundleIfAvailable()
+                reloadSelectedSource()
             }
+            .onChange(of: selection) { _, _ in reloadSelectedSource() }
             .onDisappear {
-                separationTask?.cancel()
+                cancelSeparation()
+                modelTask?.cancel()
+                healthTask?.cancel()
                 stemsPlayer.stop()
             }
             .fileImporter(
@@ -170,12 +187,10 @@ struct StemsMixerSheet: View {
             Button {
                 DocumentPickerPresenter.shared.present(mode: .audioFiles) { urls in
                     guard let first = urls.first else { return }
-                    stemsPlayer.stop()
+                    let sameFile = first == pickedLocalURL
                     pickedLocalURL = first
                     pickedLocalDisplayName = first.deletingPathExtension().lastPathComponent
-                    errorMessage = nil
-                    statusMessage = nil
-                    preloadCachedBundleIfAvailable()
+                    if sameFile { reloadSelectedSource() }
                 }
             } label: {
                 Label("选音频", systemImage: "folder.badge.plus")
@@ -226,7 +241,9 @@ struct StemsMixerSheet: View {
                             .foregroundStyle(AppTheme.textSecondary)
                         Spacer()
                         Button("取消", role: .destructive) {
-                            separationTask?.cancel()
+                            cancelSeparation()
+                            statusMessage = nil
+                            errorMessage = StemsSeparationError.cancelled.localizedDescription
                         }
                         .font(.caption.weight(.semibold))
                     }
@@ -251,10 +268,8 @@ struct StemsMixerSheet: View {
 
                     if pickedLocalURL != nil && activeTrack != nil {
                         Button {
-                            stemsPlayer.stop()
                             pickedLocalURL = nil
                             pickedLocalDisplayName = nil
-                            preloadCachedBundleIfAvailable()
                         } label: {
                             Text("回当前曲")
                                 .font(.caption.weight(.semibold))
@@ -536,11 +551,7 @@ struct StemsMixerSheet: View {
 
             Picker("分轨后端", selection: Binding(
                 get: { configStore.backendMode },
-                set: {
-                    configStore.backendMode = $0
-                    errorMessage = nil
-                    preloadCachedBundleIfAvailable()
-                }
+                set: { configStore.backendMode = $0 }
             )) {
                 ForEach(StemsBackendMode.allCases) { mode in
                     Text(mode.shortLabel).tag(mode)
@@ -554,9 +565,16 @@ struct StemsMixerSheet: View {
 
             if configStore.backendMode == .selfHostedDemucs {
                 demucsServerConfigFields
-            } else if configStore.backendMode == .coreMLCustomModel {
-                coreMLSlotConfigFields
             }
+
+            DisclosureGroup("CoreML 模型兼容性检查") {
+                Text("可读取模型的输入和输出。这里不执行分轨，已导入的模型不会改变上方分轨方式。")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary)
+                coreMLSlotConfigFields
+                if let modelCheck { Text(modelCheck).font(.caption) }
+            }
+            .font(.subheadline)
 
             Divider()
 
@@ -571,12 +589,19 @@ struct StemsMixerSheet: View {
                 }
                 Spacer()
                 Button("清空缓存", role: .destructive) {
+                    cancelSeparation()
                     stemsPlayer.stop()
-                    try? configStore.clearCache()
-                    statusMessage = "已清空本地分轨缓存"
+                    do {
+                        try configStore.clearCache()
+                        errorMessage = nil
+                        statusMessage = "已清空本地分轨缓存"
+                    } catch {
+                        statusMessage = nil
+                        errorMessage = "分轨缓存清理失败：\(error.localizedDescription)"
+                    }
                 }
                 .font(.caption.weight(.semibold))
-                .disabled(configStore.cachedStemsBytes == 0)
+                .disabled(configStore.cachedStemsBytes == 0 || isSeparating)
             }
         }
         .padding(16)
@@ -634,7 +659,7 @@ struct StemsMixerSheet: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                .disabled(isTestingDemucsHealth)
+                .disabled(isTestingDemucsHealth || isSeparating)
 
                 Spacer()
 
@@ -668,7 +693,11 @@ struct StemsMixerSheet: View {
                         }
                         Spacer()
                         Button(role: .destructive) {
-                            try? configStore.removeCoreMLModel(named: model.name)
+                            modelTask?.cancel()
+                            do {
+                                try configStore.removeCoreMLModel(named: model.name)
+                                modelCheck = nil
+                            } catch { modelCheck = error.localizedDescription }
                         } label: {
                             Image(systemName: "trash")
                                 .font(.caption)
@@ -676,16 +705,14 @@ struct StemsMixerSheet: View {
                     }
                     .padding(10)
                     .background(AppTheme.surfaceRow, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .onTapGesture {
-                        configStore.importedCoreMLModelName = model.name
-                    }
+                    .onTapGesture { inspectModel(name: model.name) }
                 }
             }
 
             Button {
                 showCoreMLImporter = true
             } label: {
-                Label("导入 .mlmodelc / .mlpackage 模型", systemImage: "square.and.arrow.down")
+                Label("导入并检查 .mlmodelc / .mlpackage", systemImage: "square.and.arrow.down")
                     .font(.caption.weight(.semibold))
             }
             .buttonStyle(.bordered)
@@ -704,89 +731,79 @@ struct StemsMixerSheet: View {
         return types
     }
 
-    private func preloadCachedBundleIfAvailable() {
-        guard let key = activeTrackKey,
-              let cached = configStore.cachedBundle(for: key, mode: configStore.backendMode) else {
-            return
-        }
-        try? stemsPlayer.load(bundle: cached)
+    private func cancelSeparation() {
+        separationID = UUID()
+        separationTask?.cancel()
+        separationTask = nil
+        isSeparating = false
     }
 
-    private func startSeparation(forceRecompute: Bool) {
-        guard let trackKey = activeTrackKey else {
-            errorMessage = StemsSeparationError.sourceFileUnavailable.localizedDescription
-            return
-        }
+    private func reloadSelectedSource() {
+        healthTask?.cancel()
+        isTestingDemucsHealth = false
+        demucsHealthStatus = nil
+        startSeparation(forceRecompute: false, cacheOnly: true)
+    }
 
-        separationTask?.cancel()
+    private func startSeparation(forceRecompute: Bool, cacheOnly: Bool = false) {
+        cancelSeparation()
         stemsPlayer.stop()
         errorMessage = nil
         statusMessage = nil
-        isSeparating = true
+        let requested = selection
+        guard let trackKey = requested.key else {
+            if !cacheOnly { errorMessage = StemsSeparationError.sourceFileUnavailable.localizedDescription }
+            return
+        }
+        let id = separationID
+        isSeparating = !cacheOnly
         separationProgress = 0.02
-
         let pickedURL = pickedLocalURL
         let track = activeTrack
         let quality = env.playerService.activeQuality ?? env.playerService.preferredQuality
 
         separationTask = Task { @MainActor in
-            defer { isSeparating = false }
-
-            let progressHandler: @Sendable (Double) -> Void = { fraction in
-                Task { @MainActor in
-                    separationProgress = max(0.02, min(1.0, fraction))
+            defer {
+                if separationID == id {
+                    isSeparating = false
+                    separationTask = nil
                 }
             }
-
+            let progress: @Sendable (Double) -> Void = { fraction in
+                Task { @MainActor in
+                    guard separationID == id, isSeparating else { return }
+                    separationProgress = max(separationProgress, min(1, fraction))
+                }
+            }
+            @MainActor func resolve(_ url: URL) async throws -> SeparatedStemsBundle? {
+                try Task.checkCancellation()
+                guard selection == requested else { throw CancellationError() }
+                if cacheOnly { return configStore.cachedBundle(for: trackKey, sourceURL: url) }
+                return try await configStore.separate(sourceURL: url, trackKey: trackKey,
+                                                      forceRecompute: forceRecompute, progress: progress)
+            }
             do {
-                let bundle: SeparatedStemsBundle
+                let bundle: SeparatedStemsBundle?
                 if let pickedURL {
                     let accessed = pickedURL.startAccessingSecurityScopedResource()
-                    defer {
-                        if accessed { pickedURL.stopAccessingSecurityScopedResource() }
-                    }
-                    bundle = try await configStore.separate(
-                        sourceURL: pickedURL,
-                        trackKey: trackKey,
-                        forceRecompute: forceRecompute,
-                        progress: progressHandler
+                    defer { if accessed { pickedURL.stopAccessingSecurityScopedResource() } }
+                    bundle = try await resolve(pickedURL)
+                } else if let track, track.sourceKind == .local {
+                    bundle = try await env.localLibraryManager.withTransientLocalURL(
+                        for: track, downloadIfNeeded: !cacheOnly, resolve
                     )
-                } else if let track {
-                    if track.sourceKind == .local {
-                        bundle = try await env.localLibraryManager.withTransientLocalURL(
-                            for: track,
-                            downloadIfNeeded: true
-                        ) { localURL in
-                            try await configStore.separate(
-                                sourceURL: localURL,
-                                trackKey: trackKey,
-                                forceRecompute: forceRecompute,
-                                progress: progressHandler
-                            )
-                        }
-                    } else if let source = env.downloadManager.localMediaSource(for: track)
-                        ?? env.streamCacheManager.completeCachedSource(for: track, quality: quality) {
-                        bundle = try await configStore.separate(
-                            sourceURL: source.url,
-                            trackKey: trackKey,
-                            forceRecompute: forceRecompute,
-                            progress: progressHandler
-                        )
-                    } else {
-                        throw StemsSeparationError.sourceFileUnavailable
-                    }
+                } else if let track, let source = env.downloadManager.localMediaSource(for: track)
+                    ?? env.streamCacheManager.completeCachedSource(for: track, quality: quality) {
+                    bundle = try await resolve(source.url)
                 } else {
                     throw StemsSeparationError.sourceFileUnavailable
                 }
-
+                guard !Task.isCancelled, separationID == id, selection == requested, let bundle else { return }
                 try stemsPlayer.load(bundle: bundle)
-                statusMessage = "分轨完成，已载入 4 轨同步调音台"
-            } catch is CancellationError {
-                errorMessage = StemsSeparationError.cancelled.localizedDescription
-            } catch let stemError as StemsSeparationError {
-                errorMessage = stemError.localizedDescription
+                if !cacheOnly { statusMessage = "分轨完成，已载入 4 轨同步调音台" }
             } catch {
-                errorMessage = "分轨失败：\(error.localizedDescription)"
+                guard !Task.isCancelled, separationID == id, selection == requested else { return }
+                if !cacheOnly { errorMessage = "分轨失败：\(LogRedactor.redact(error.localizedDescription))" }
             }
         }
     }
@@ -797,16 +814,23 @@ struct StemsMixerSheet: View {
         let rawURL = configStore.demucsServerURL
         let token = bearerTokenInput
 
-        Task { @MainActor in
-            defer { isTestingDemucsHealth = false }
+        healthTask?.cancel()
+        healthTask = Task { @MainActor in
+            defer { if !Task.isCancelled { isTestingDemucsHealth = false } }
             do {
                 let url = try SelfHostedDemucsClient.normalizedBaseURL(from: rawURL)
                 let client = SelfHostedDemucsClient()
                 let health = try await client.checkHealth(serverURL: url, bearerToken: token.isEmpty ? nil : token)
+                guard !Task.isCancelled, configStore.demucsServerURL == rawURL else { return }
+                if configStore.demucsModel != health.model {
+                    configStore.demucsModel = health.model
+                    startSeparation(forceRecompute: false, cacheOnly: true)
+                }
                 let modelName = health.model ?? "demucs"
                 demucsHealthStatus = "连接成功 · \(modelName)"
             } catch {
-                demucsHealthStatus = "连接失败：\(error.localizedDescription)"
+                guard !Task.isCancelled else { return }
+                demucsHealthStatus = "连接失败：\(LogRedactor.redact(error.localizedDescription))"
             }
         }
     }
@@ -814,16 +838,31 @@ struct StemsMixerSheet: View {
     private func handleCoreMLImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard let first = urls.first else { return }
-            do {
-                let installed = try configStore.importCoreMLModel(from: first)
-                statusMessage = "已导入 CoreML 模型：\(installed.name)"
-                errorMessage = nil
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            if let first = urls.first { inspectModel(name: first.lastPathComponent, importURL: first) }
         case .failure(let error):
-            errorMessage = "导入模型失败：\(error.localizedDescription)"
+            modelCheck = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func inspectModel(name: String, importURL: URL? = nil) {
+        modelTask?.cancel()
+        modelCheck = "正在检查模型…"
+        modelTask = Task { @MainActor in
+            do {
+                let summary: String
+                if let importURL {
+                    summary = try await configStore.coreMLStore.importAndInspect(from: importURL)
+                    configStore.refreshInstalledCoreMLModels()
+                } else {
+                    summary = try await configStore.coreMLStore.inspectModelSummary(named: name)
+                }
+                guard !Task.isCancelled else { return }
+                configStore.importedCoreMLModelName = name
+                modelCheck = "\(name) 可加载。\(summary)"
+            } catch {
+                guard !Task.isCancelled else { return }
+                modelCheck = "模型检查失败：\(error.localizedDescription)"
+            }
         }
     }
 

@@ -4,6 +4,7 @@ import AVFoundation
 import CoreML
 #endif
 import CryptoKit
+import Darwin
 import Foundation
 import Observation
 
@@ -48,7 +49,6 @@ public enum StemTrackKind: String, Codable, CaseIterable, Identifiable, Sendable
 public enum StemsBackendMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case instantOnDeviceDSP
     case selfHostedDemucs
-    case coreMLCustomModel
 
     public var id: String { rawValue }
 
@@ -56,7 +56,6 @@ public enum StemsBackendMode: String, Codable, CaseIterable, Identifiable, Senda
         switch self {
         case .instantOnDeviceDSP: return "端侧即时 4 轨分轨（零下载）"
         case .selfHostedDemucs: return "自托管 Demucs 高精度服务"
-        case .coreMLCustomModel: return "本地导入 CoreML 分轨模型"
         }
     }
 
@@ -64,7 +63,6 @@ public enum StemsBackendMode: String, Codable, CaseIterable, Identifiable, Senda
         switch self {
         case .instantOnDeviceDSP: return "端侧即时 DSP"
         case .selfHostedDemucs: return "自托管 Demucs"
-        case .coreMLCustomModel: return "本地 CoreML"
         }
     }
 
@@ -74,8 +72,6 @@ public enum StemsBackendMode: String, Codable, CaseIterable, Identifiable, Senda
             return "基于 Accelerate 4 频段 / Mid-Side 与瞬态包络分离，零模型体积即点即分"
         case .selfHostedDemucs:
             return "连接局域网或自建 Python Demucs (htdemucs) 服务端获取录音室级 AI 分轨"
-        case .coreMLCustomModel:
-            return "零主包增量，支持自行导入 .mlmodelc / .mlpackage 分轨模型插槽"
         }
     }
 }
@@ -235,6 +231,9 @@ public struct SeparatedStemsBundle: Codable, Equatable, Sendable {
     public let backendMode: StemsBackendMode
     public let durationSeconds: TimeInterval
     public let stemFileURLs: [StemTrackKind: URL]
+    public let sourceRevision: String
+    public let configurationRevision: String
+    public let serverModel: String?
     public let createdAt: Date
 
     public init(
@@ -242,12 +241,18 @@ public struct SeparatedStemsBundle: Codable, Equatable, Sendable {
         backendMode: StemsBackendMode,
         durationSeconds: TimeInterval,
         stemFileURLs: [StemTrackKind: URL],
+        sourceRevision: String,
+        configurationRevision: String,
+        serverModel: String? = nil,
         createdAt: Date = Date()
     ) {
         self.trackKey = trackKey
         self.backendMode = backendMode
         self.durationSeconds = durationSeconds
         self.stemFileURLs = stemFileURLs
+        self.sourceRevision = sourceRevision
+        self.configurationRevision = configurationRevision
+        self.serverModel = serverModel
         // Truncate sub-second precision so ISO-8601 manifest round-trips preserve exact equality.
         self.createdAt = Date(timeIntervalSince1970: floor(createdAt.timeIntervalSince1970))
     }
@@ -256,7 +261,10 @@ public struct SeparatedStemsBundle: Codable, Equatable, Sendable {
         let fm = FileManager.default
         return StemTrackKind.allCases.allSatisfy { kind in
             guard let url = stemFileURLs[kind] else { return false }
-            return fm.fileExists(atPath: url.path)
+            guard let attributes = try? fm.attributesOfItem(atPath: url.path),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  let size = attributes[.size] as? NSNumber else { return false }
+            return size.int64Value > 0
         }
     }
 }
@@ -295,7 +303,7 @@ public enum StemsSeparationError: Error, LocalizedError, Equatable, Sendable {
         case .coreMLModelNotInstalled:
             return "尚未导入本地 CoreML 分轨模型（.mlmodelc / .mlpackage）。"
         case .coreMLModelUnsupported(let detail):
-            return "当前 CoreML 模型暂不兼容 4 轨波形分轨接口：\(detail)"
+            return "CoreML 模型检查失败：\(detail)"
         case .fileOperationFailed(let detail):
             return "分轨文件读写失败：\(detail)"
         }
@@ -323,6 +331,53 @@ public enum StemsCachePaths {
         backendMode: StemsBackendMode
     ) -> URL {
         cacheRoot.appendingPathComponent(trackHash(for: trackKey, backendMode: backendMode), isDirectory: true)
+    }
+
+    static func configuration(server: URL? = nil, model: String? = nil) -> String {
+        guard let server else { return "dsp-stft-v1" }
+        let endpoint = server.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return trackHash(for: "demucs-v1|\(endpoint)|\(model ?? "")")
+    }
+
+    static func cachedBundle(in directory: URL, key: String, mode: StemsBackendMode,
+                             sourceURL: URL, configuration: String) -> SeparatedStemsBundle? {
+        guard let bundle = loadManifest(in: directory), bundle.trackKey == key, bundle.backendMode == mode,
+              bundle.configurationRevision == configuration,
+              bundle.sourceRevision == audioFileRevision(sourceURL) else { return nil }
+        return bundle
+    }
+
+    // Both engines write an entire bundle beside the destination. Never delete a working mix
+    // until all four writers have closed, the manifest is saved and the input still matches.
+    static func publish(temporary: URL, output: URL, files: [StemTrackKind: URL],
+                        sourceURL: URL, sourceRevision: String, key: String, mode: StemsBackendMode,
+                        duration: TimeInterval, server: URL? = nil, model: String? = nil) throws -> SeparatedStemsBundle {
+        try Task.checkCancellation()
+        guard files.count == StemTrackKind.allCases.count, duration.isFinite, duration > 0 else {
+            throw StemsSeparationError.emptyAudioSource
+        }
+        let bundle = SeparatedStemsBundle(
+            trackKey: key, backendMode: mode, durationSeconds: duration,
+            stemFileURLs: files.mapValues { output.appendingPathComponent($0.lastPathComponent) },
+            sourceRevision: sourceRevision, configurationRevision: configuration(server: server, model: model),
+            serverModel: model
+        )
+        try saveManifest(bundle, in: temporary)
+        guard audioFileRevision(sourceURL) == sourceRevision else {
+            throw StemsSeparationError.fileOperationFailed("分轨过程中源文件发生变化，请重新分轨。")
+        }
+        try Task.checkCancellation()
+        try replaceDirectory(temporary, at: output)
+        return bundle
+    }
+
+    static func replaceDirectory(_ temporary: URL, at output: URL) throws {
+        // On a successful swap the caller's deferred temp cleanup removes the old bundle.
+        if renamex_np(temporary.path, output.path, UInt32(RENAME_SWAP)) != 0 {
+            guard errno == ENOENT, rename(temporary.path, output.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
     }
 
     public static func saveManifest(_ bundle: SeparatedStemsBundle, in directory: URL) throws {
@@ -619,17 +674,19 @@ public struct InstantDSPStemsSeparator: Sendable {
         self.chunkSize = max(2048, chunkSize)
     }
 
-    public func cachedBundle(for trackKey: String) -> SeparatedStemsBundle? {
+    public func cachedBundle(for trackKey: String, sourceURL: URL) -> SeparatedStemsBundle? {
         let dir = StemsCachePaths.bundleDirectory(
             cacheRoot: cacheRoot,
             trackKey: trackKey,
             backendMode: .instantOnDeviceDSP
         )
-        return StemsCachePaths.loadManifest(in: dir)
+        return StemsCachePaths.cachedBundle(in: dir, key: trackKey, mode: .instantOnDeviceDSP,
+                                            sourceURL: sourceURL, configuration: StemsCachePaths.configuration())
     }
 
     /// Generates 4 real playable `.caf` stem files (`vocals.caf`, `drums.caf`, `bass.caf`, `other.caf`)
     /// using zero-phase Accelerate STFT 4-band Butterworth + center-correlated Mid-Side + transient percussion separation.
+    @concurrent
     public func separate(
         sourceURL: URL,
         trackKey: String,
@@ -643,232 +700,207 @@ public struct InstantDSPStemsSeparator: Sendable {
             backendMode: .instantOnDeviceDSP
         )
 
-        if !forceRecompute, let cached = StemsCachePaths.loadManifest(in: outputDir) {
+        try Task.checkCancellation()
+        guard let revision = audioFileRevision(sourceURL) else { throw StemsSeparationError.sourceFileUnavailable }
+        if !forceRecompute, let cached = cachedBundle(for: trackKey, sourceURL: sourceURL) {
             progress?(1.0)
+            try Task.checkCancellation()
             return cached
         }
 
-        guard fm.fileExists(atPath: sourceURL.path) else {
-            throw StemsSeparationError.sourceFileUnavailable
+        let inputFile: AVAudioFile
+        do {
+            inputFile = try AVAudioFile(forReading: sourceURL)
+        } catch {
+            throw StemsSeparationError.invalidAudioFormat(error.localizedDescription)
         }
 
-        return try await Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
+        let sourceFormat = inputFile.processingFormat
+        let sampleRate = sourceFormat.sampleRate
+        let totalFrames = inputFile.length
+        guard sampleRate > 0, totalFrames > 0 else {
+            throw StemsSeparationError.emptyAudioSource
+        }
 
-            let inputFile: AVAudioFile
+        guard let stereoFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: 2,
+            interleaved: false
+        ) else {
+            throw StemsSeparationError.invalidAudioFormat("无法创建立体声 Float32 处理格式")
+        }
+
+        let tempDir = cacheRoot.appendingPathComponent(".tmp-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        } catch {
+            throw StemsSeparationError.fileOperationFailed(error.localizedDescription)
+        }
+        defer {
+            try? fm.removeItem(at: tempDir)
+        }
+
+        let cafSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+
+        let orderedKinds = StemTrackKind.allCases // [vocals, drums, bass, other]
+        var tempFiles: [AVAudioFile] = []
+        var tempURLs: [StemTrackKind: URL] = [:]
+        for kind in orderedKinds {
+            let fileURL = tempDir.appendingPathComponent("\(kind.rawValue).caf")
             do {
-                inputFile = try AVAudioFile(forReading: sourceURL)
-            } catch {
-                throw StemsSeparationError.invalidAudioFormat(error.localizedDescription)
-            }
-
-            let sourceFormat = inputFile.processingFormat
-            let sampleRate = sourceFormat.sampleRate
-            let totalFrames = inputFile.length
-            guard sampleRate > 0, totalFrames > 0 else {
-                throw StemsSeparationError.emptyAudioSource
-            }
-
-            guard let stereoFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: sampleRate,
-                channels: 2,
-                interleaved: false
-            ) else {
-                throw StemsSeparationError.invalidAudioFormat("无法创建立体声 Float32 处理格式")
-            }
-
-            let tempDir = cacheRoot.appendingPathComponent(".tmp-\(UUID().uuidString)", isDirectory: true)
-            do {
-                try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                tempFiles.append(try AVAudioFile(
+                    forWriting: fileURL,
+                    settings: cafSettings,
+                    commonFormat: .pcmFormatFloat32,
+                    interleaved: false
+                ))
+                tempURLs[kind] = fileURL
             } catch {
                 throw StemsSeparationError.fileOperationFailed(error.localizedDescription)
             }
-            defer {
-                try? fm.removeItem(at: tempDir)
+        }
+
+        let processor = AccelerateSTFTStemsProcessor(sampleRate: sampleRate, fftSize: 2048)
+        let fftSize = processor.fftSize
+        let hopSize = processor.hopSize
+
+        let readCap = AVAudioFrameCount(chunkSize)
+        guard let readBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: readCap) else {
+            throw StemsSeparationError.invalidAudioFormat("无法分配音频读取缓冲区")
+        }
+
+        var stemBuffers: [AVAudioPCMBuffer] = []
+        for _ in 0..<4 {
+            guard let buf = AVAudioPCMBuffer(pcmFormat: stereoFormat, frameCapacity: AVAudioFrameCount(hopSize)) else {
+                throw StemsSeparationError.invalidAudioFormat("无法分配分轨输出缓冲区")
+            }
+            stemBuffers.append(buf)
+        }
+
+        // Sliding input FIFO pre-padded with `hopSize` leading zeros so sample 0 has full 1.0 OLA gain.
+        var fifoL = [Float](repeating: 0, count: hopSize)
+        var fifoR = [Float](repeating: 0, count: hopSize)
+        var fifoReadPos = 0
+
+        var framesRead: AVAudioFramePosition = 0
+        var framesWritten: AVAudioFramePosition = 0
+        var leadingSamplesToDiscard = hopSize
+        var clipLow: Float = -1.0
+        var clipHigh: Float = 1.0
+
+        func emitFrame() throws {
+            try Task.checkCancellation()
+            let outLPtrs = stemBuffers.map { $0.floatChannelData![0] }
+            let outRPtrs = stemBuffers.map { $0.floatChannelData![1] }
+
+            fifoL.withUnsafeBufferPointer { srcL in
+                fifoR.withUnsafeBufferPointer { srcR in
+                    processor.processFrame(
+                        frameL: srcL.baseAddress! + fifoReadPos,
+                        frameR: srcR.baseAddress! + fifoReadPos,
+                        outL: outLPtrs,
+                        outR: outRPtrs
+                    )
+                }
+            }
+            fifoReadPos += hopSize
+
+            if leadingSamplesToDiscard > 0 {
+                let drop = min(leadingSamplesToDiscard, hopSize)
+                leadingSamplesToDiscard -= drop
+                if drop == hopSize {
+                    return
+                }
             }
 
-            let cafSettings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: sampleRate,
-                AVNumberOfChannelsKey: 2,
-                AVLinearPCMBitDepthKey: 32,
-                AVLinearPCMIsFloatKey: true,
-                AVLinearPCMIsBigEndianKey: false,
-                AVLinearPCMIsNonInterleaved: false
-            ]
+            let remainingToWrite = totalFrames - framesWritten
+            guard remainingToWrite > 0 else { return }
+            let emitCount = Int(min(AVAudioFramePosition(hopSize), remainingToWrite))
 
-            let orderedKinds = StemTrackKind.allCases // [vocals, drums, bass, other]
-            var tempFiles: [AVAudioFile] = []
-            var tempURLs: [StemTrackKind: URL] = [:]
-            for kind in orderedKinds {
-                let fileURL = tempDir.appendingPathComponent("\(kind.rawValue).caf")
+            for s in 0..<4 {
+                vDSP_vclip(outLPtrs[s], 1, &clipLow, &clipHigh, outLPtrs[s], 1, vDSP_Length(emitCount))
+                vDSP_vclip(outRPtrs[s], 1, &clipLow, &clipHigh, outRPtrs[s], 1, vDSP_Length(emitCount))
+                stemBuffers[s].frameLength = AVAudioFrameCount(emitCount)
                 do {
-                    tempFiles.append(try AVAudioFile(
-                        forWriting: fileURL,
-                        settings: cafSettings,
-                        commonFormat: .pcmFormatFloat32,
-                        interleaved: false
-                    ))
-                    tempURLs[kind] = fileURL
+                    try tempFiles[s].write(from: stemBuffers[s])
                 } catch {
                     throw StemsSeparationError.fileOperationFailed(error.localizedDescription)
                 }
             }
+            framesWritten += AVAudioFramePosition(emitCount)
+        }
 
-            let processor = AccelerateSTFTStemsProcessor(sampleRate: sampleRate, fftSize: 2048)
-            let fftSize = processor.fftSize
-            let hopSize = processor.hopSize
+        progress?(0.02)
 
-            let readCap = AVAudioFrameCount(chunkSize)
-            guard let readBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: readCap) else {
-                throw StemsSeparationError.invalidAudioFormat("无法分配音频读取缓冲区")
+        while framesRead < totalFrames {
+            try Task.checkCancellation()
+
+            let remaining = totalFrames - framesRead
+            let toRead = AVAudioFrameCount(min(AVAudioFramePosition(chunkSize), remaining))
+            readBuffer.frameLength = 0
+            do {
+                try inputFile.read(into: readBuffer, frameCount: toRead)
+            } catch {
+                throw StemsSeparationError.invalidAudioFormat(error.localizedDescription)
             }
 
-            var stemBuffers: [AVAudioPCMBuffer] = []
-            for _ in 0..<4 {
-                guard let buf = AVAudioPCMBuffer(pcmFormat: stereoFormat, frameCapacity: AVAudioFrameCount(hopSize)) else {
-                    throw StemsSeparationError.invalidAudioFormat("无法分配分轨输出缓冲区")
-                }
-                stemBuffers.append(buf)
+            let n = Int(readBuffer.frameLength)
+            guard n > 0 else { break }
+            guard let srcCh = readBuffer.floatChannelData else {
+                throw StemsSeparationError.invalidAudioFormat("PCM 通道指针不可用")
             }
 
-            // Sliding input FIFO pre-padded with `hopSize` leading zeros so sample 0 has full 1.0 OLA gain.
-            var fifoL = [Float](repeating: 0, count: hopSize)
-            var fifoR = [Float](repeating: 0, count: hopSize)
-            var fifoReadPos = 0
+            let chCount = Int(sourceFormat.channelCount)
+            let srcLBuf = UnsafeBufferPointer(start: srcCh[0], count: n)
+            let srcRBuf = UnsafeBufferPointer(start: chCount >= 2 ? srcCh[1] : srcCh[0], count: n)
+            fifoL.append(contentsOf: srcLBuf)
+            fifoR.append(contentsOf: srcRBuf)
+            framesRead += AVAudioFramePosition(n)
 
-            var framesRead: AVAudioFramePosition = 0
-            var framesWritten: AVAudioFramePosition = 0
-            var leadingSamplesToDiscard = hopSize
-            var clipLow: Float = -1.0
-            var clipHigh: Float = 1.0
-
-            func emitFrame() throws {
-                let outLPtrs = stemBuffers.map { $0.floatChannelData![0] }
-                let outRPtrs = stemBuffers.map { $0.floatChannelData![1] }
-
-                fifoL.withUnsafeBufferPointer { srcL in
-                    fifoR.withUnsafeBufferPointer { srcR in
-                        processor.processFrame(
-                            frameL: srcL.baseAddress! + fifoReadPos,
-                            frameR: srcR.baseAddress! + fifoReadPos,
-                            outL: outLPtrs,
-                            outR: outRPtrs
-                        )
-                    }
-                }
-                fifoReadPos += hopSize
-
-                if leadingSamplesToDiscard > 0 {
-                    let drop = min(leadingSamplesToDiscard, hopSize)
-                    leadingSamplesToDiscard -= drop
-                    if drop == hopSize {
-                        return
-                    }
-                }
-
-                let remainingToWrite = totalFrames - framesWritten
-                guard remainingToWrite > 0 else { return }
-                let emitCount = Int(min(AVAudioFramePosition(hopSize), remainingToWrite))
-
-                for s in 0..<4 {
-                    vDSP_vclip(outLPtrs[s], 1, &clipLow, &clipHigh, outLPtrs[s], 1, vDSP_Length(emitCount))
-                    vDSP_vclip(outRPtrs[s], 1, &clipLow, &clipHigh, outRPtrs[s], 1, vDSP_Length(emitCount))
-                    stemBuffers[s].frameLength = AVAudioFrameCount(emitCount)
-                    do {
-                        try tempFiles[s].write(from: stemBuffers[s])
-                    } catch {
-                        throw StemsSeparationError.fileOperationFailed(error.localizedDescription)
-                    }
-                }
-                framesWritten += AVAudioFramePosition(emitCount)
-            }
-
-            progress?(0.02)
-
-            while framesRead < totalFrames {
-                if Task.isCancelled {
-                    throw StemsSeparationError.cancelled
-                }
-
-                let remaining = totalFrames - framesRead
-                let toRead = AVAudioFrameCount(min(AVAudioFramePosition(chunkSize), remaining))
-                readBuffer.frameLength = 0
-                do {
-                    try inputFile.read(into: readBuffer, frameCount: toRead)
-                } catch {
-                    throw StemsSeparationError.invalidAudioFormat(error.localizedDescription)
-                }
-
-                let n = Int(readBuffer.frameLength)
-                guard n > 0 else { break }
-                guard let srcCh = readBuffer.floatChannelData else {
-                    throw StemsSeparationError.invalidAudioFormat("PCM 通道指针不可用")
-                }
-
-                let chCount = Int(sourceFormat.channelCount)
-                let srcLBuf = UnsafeBufferPointer(start: srcCh[0], count: n)
-                let srcRBuf = UnsafeBufferPointer(start: chCount >= 2 ? srcCh[1] : srcCh[0], count: n)
-                fifoL.append(contentsOf: srcLBuf)
-                fifoR.append(contentsOf: srcRBuf)
-                framesRead += AVAudioFramePosition(n)
-
-                while fifoL.count - fifoReadPos >= fftSize {
-                    try emitFrame()
-                }
-
-                // Compact consumed prefix periodically so memory stays bounded
-                if fifoReadPos >= chunkSize {
-                    fifoL.removeFirst(fifoReadPos)
-                    fifoR.removeFirst(fifoReadPos)
-                    fifoReadPos = 0
-                }
-
-                let fraction = min(0.95, Double(framesWritten) / Double(totalFrames))
-                progress?(fraction)
-            }
-
-            // Flush trailing OLA frames with zero padding so output length equals `totalFrames` exactly
-            let padNeeded = fftSize + hopSize
-            fifoL.append(contentsOf: repeatElement(0, count: padNeeded))
-            fifoR.append(contentsOf: repeatElement(0, count: padNeeded))
-            while framesWritten < totalFrames && (fifoL.count - fifoReadPos >= fftSize) {
+            while fifoL.count - fifoReadPos >= fftSize {
                 try emitFrame()
             }
 
-            // Close writers before moving files
-            tempFiles.removeAll()
-
-            do {
-                try fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
-                if fm.fileExists(atPath: outputDir.path) {
-                    try fm.removeItem(at: outputDir)
-                }
-                try fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
-
-                var finalURLs: [StemTrackKind: URL] = [:]
-                for kind in orderedKinds {
-                    guard let src = tempURLs[kind] else { continue }
-                    let dst = outputDir.appendingPathComponent("\(kind.rawValue).caf")
-                    try fm.moveItem(at: src, to: dst)
-                    finalURLs[kind] = dst
-                }
-
-                let bundle = SeparatedStemsBundle(
-                    trackKey: trackKey,
-                    backendMode: .instantOnDeviceDSP,
-                    durationSeconds: Double(framesWritten) / sampleRate,
-                    stemFileURLs: finalURLs,
-                    createdAt: Date()
-                )
-                try StemsCachePaths.saveManifest(bundle, in: outputDir)
-                progress?(1.0)
-                return bundle
-            } catch {
-                throw StemsSeparationError.fileOperationFailed(error.localizedDescription)
+            // Compact consumed prefix periodically so memory stays bounded
+            if fifoReadPos >= chunkSize {
+                fifoL.removeFirst(fifoReadPos)
+                fifoR.removeFirst(fifoReadPos)
+                fifoReadPos = 0
             }
-        }.value
+
+            let fraction = min(0.95, Double(framesWritten) / Double(totalFrames))
+            progress?(fraction)
+        }
+
+        // Flush trailing OLA frames with zero padding so output length equals `totalFrames` exactly
+        let padNeeded = fftSize + hopSize
+        fifoL.append(contentsOf: repeatElement(0, count: padNeeded))
+        fifoR.append(contentsOf: repeatElement(0, count: padNeeded))
+        while framesWritten < totalFrames && (fifoL.count - fifoReadPos >= fftSize) {
+            try emitFrame()
+        }
+
+        // Close writers before moving files
+        tempFiles.removeAll()
+        guard framesRead == totalFrames, framesWritten == totalFrames else {
+            throw StemsSeparationError.invalidAudioFormat("源文件提前结束，未保存不完整的分轨。")
+        }
+        let bundle = try StemsCachePaths.publish(
+            temporary: tempDir, output: outputDir, files: tempURLs,
+            sourceURL: sourceURL, sourceRevision: revision, key: trackKey, mode: .instantOnDeviceDSP,
+            duration: Double(framesWritten) / sampleRate
+        )
+        progress?(1)
+        return bundle
     }
 }
 
@@ -917,6 +949,10 @@ public struct SelfHostedDemucsClient: Sendable {
     }
 
     public func checkHealth(serverURL: URL, bearerToken: String? = nil) async throws -> DemucsServerHealth {
+        try Task.checkCancellation()
+        guard !AppExperienceModesStore.isOffline else {
+            throw StemsSeparationError.invalidServerResponse("纯离线模式下无法连接 Demucs 服务。")
+        }
         let healthURL = endpointURL(base: serverURL, path: "/v1/health")
         var headers: [String: String] = ["Accept": "application/json"]
         if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
@@ -938,6 +974,7 @@ public struct SelfHostedDemucsClient: Sendable {
         }
     }
 
+    @concurrent
     public func separate(
         sourceURL: URL,
         trackKey: String,
@@ -953,21 +990,31 @@ public struct SelfHostedDemucsClient: Sendable {
             backendMode: .selfHostedDemucs
         )
 
-        if !forceRecompute, let cached = StemsCachePaths.loadManifest(in: outputDir) {
-            progress?(1.0)
-            return cached
-        }
-
-        guard fm.fileExists(atPath: sourceURL.path) else {
-            throw StemsSeparationError.sourceFileUnavailable
-        }
-
         try Task.checkCancellation()
+        guard let revision = audioFileRevision(sourceURL) else { throw StemsSeparationError.sourceFileUnavailable }
+        if !forceRecompute, let cached = StemsCachePaths.loadManifest(in: outputDir),
+           cached.trackKey == trackKey, cached.backendMode == .selfHostedDemucs,
+           cached.sourceRevision == revision,
+           cached.configurationRevision == StemsCachePaths.configuration(server: serverURL, model: cached.serverModel) {
+            // Recheck a server-provided model on an explicit online request. Passive UI preloads never contact it.
+            let currentModel = cached.serverModel == nil || AppExperienceModesStore.isOffline
+                ? cached.serverModel : try await checkHealth(serverURL: serverURL, bearerToken: bearerToken).model
+            try Task.checkCancellation()
+            if currentModel == cached.serverModel && revision == audioFileRevision(sourceURL) {
+                progress?(1.0)
+                try Task.checkCancellation()
+                return cached
+            }
+        }
+        guard !AppExperienceModesStore.isOffline else {
+            throw StemsSeparationError.invalidServerResponse("纯离线模式下无法连接 Demucs 服务。")
+        }
         progress?(0.08)
+        try Task.checkCancellation()
 
         let audioData: Data
         do {
-            audioData = try Data(contentsOf: sourceURL)
+            audioData = try Data(contentsOf: sourceURL, options: .mappedIfSafe)
         } catch {
             throw StemsSeparationError.fileOperationFailed(error.localizedDescription)
         }
@@ -994,6 +1041,7 @@ public struct SelfHostedDemucsClient: Sendable {
         }
 
         progress?(0.20)
+        try Task.checkCancellation()
         let separateURL = endpointURL(base: serverURL, path: "/v1/separate")
         let response = try await httpClient.send(
             HTTPBridgeRequest(
@@ -1014,16 +1062,17 @@ public struct SelfHostedDemucsClient: Sendable {
 
         struct SeparatePayload: Decodable {
             let jobId: String?
-            let duration: Double?
+            let model: String?
             let stems: [String: String]
 
             enum CodingKeys: String, CodingKey {
                 case jobId = "job_id"
-                case duration
+                case model
                 case stems
             }
         }
 
+        try Task.checkCancellation()
         let payload: SeparatePayload
         do {
             payload = try JSONDecoder().decode(SeparatePayload.self, from: response.bodyData)
@@ -1059,6 +1108,7 @@ public struct SelfHostedDemucsClient: Sendable {
             let dlResponse = try await httpClient.send(
                 HTTPBridgeRequest(url: stemURL, method: "GET", headers: dlHeaders, timeoutSeconds: 60)
             )
+            try Task.checkCancellation()
             guard (200..<300).contains(dlResponse.statusCode), !dlResponse.bodyData.isEmpty else {
                 throw StemsSeparationError.serverError(
                     statusCode: dlResponse.statusCode,
@@ -1077,49 +1127,27 @@ public struct SelfHostedDemucsClient: Sendable {
             progress?(0.40 + 0.55 * Double(idx + 1) / Double(orderedKinds.count))
         }
 
-        // Move atomically into final cache directory
-        do {
-            try fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
-            if fm.fileExists(atPath: outputDir.path) {
-                try fm.removeItem(at: outputDir)
+        try Task.checkCancellation()
+        var duration: TimeInterval = 0
+        for kind in orderedKinds {
+            try Task.checkCancellation()
+            guard let url = downloadedTempURLs[kind], let file = try? AVAudioFile(forReading: url),
+                  file.length > 0, file.processingFormat.sampleRate > 0 else {
+                throw StemsSeparationError.invalidServerResponse("无法读取\(kind.displayName)分轨。")
             }
-            try fm.createDirectory(at: outputDir, withIntermediateDirectories: true)
-
-            var finalURLs: [StemTrackKind: URL] = [:]
-            for kind in orderedKinds {
-                guard let src = downloadedTempURLs[kind] else { continue }
-                let dst = outputDir.appendingPathComponent(src.lastPathComponent)
-                try fm.moveItem(at: src, to: dst)
-                finalURLs[kind] = dst
+            let seconds = Double(file.length) / file.processingFormat.sampleRate
+            if duration > 0, abs(duration - seconds) > 0.1 {
+                throw StemsSeparationError.invalidServerResponse("各分轨时长不一致，请重新分轨。")
             }
-
-            let durationSeconds: TimeInterval
-            if let provided = payload.duration, provided > 0 {
-                durationSeconds = provided
-            } else if let firstURL = finalURLs[.vocals],
-                      let af = try? AVAudioFile(forReading: firstURL),
-                      af.processingFormat.sampleRate > 0 {
-                durationSeconds = Double(af.length) / af.processingFormat.sampleRate
-            } else if let srcFile = try? AVAudioFile(forReading: sourceURL),
-                      srcFile.processingFormat.sampleRate > 0 {
-                durationSeconds = Double(srcFile.length) / srcFile.processingFormat.sampleRate
-            } else {
-                durationSeconds = 0
-            }
-
-            let bundle = SeparatedStemsBundle(
-                trackKey: trackKey,
-                backendMode: .selfHostedDemucs,
-                durationSeconds: durationSeconds,
-                stemFileURLs: finalURLs,
-                createdAt: Date()
-            )
-            try StemsCachePaths.saveManifest(bundle, in: outputDir)
-            progress?(1.0)
-            return bundle
-        } catch {
-            throw StemsSeparationError.fileOperationFailed(error.localizedDescription)
+            duration = max(duration, seconds)
         }
+        let bundle = try StemsCachePaths.publish(
+            temporary: tempDir, output: outputDir, files: downloadedTempURLs,
+            sourceURL: sourceURL, sourceRevision: revision, key: trackKey, mode: .selfHostedDemucs,
+            duration: duration, server: serverURL, model: payload.model
+        )
+        progress?(1)
+        return bundle
     }
 
     private func endpointURL(base: URL, path: String) -> URL {
@@ -1244,10 +1272,11 @@ public struct StemsCoreMLModelStore: Sendable {
         do {
             try fm.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
             let destination = modelsDirectory.appendingPathComponent(sourceURL.lastPathComponent, isDirectory: true)
-            if fm.fileExists(atPath: destination.path) {
-                try fm.removeItem(at: destination)
-            }
-            try fm.copyItem(at: sourceURL, to: destination)
+            let temp = modelsDirectory.appendingPathComponent(".tmp-\(UUID().uuidString)", isDirectory: true)
+            defer { try? fm.removeItem(at: temp) }
+            try fm.copyItem(at: sourceURL, to: temp)
+            try Task.checkCancellation()
+            try StemsCachePaths.replaceDirectory(temp, at: destination)
 
             return InstalledCoreMLStemModel(
                 name: destination.lastPathComponent,
@@ -1277,24 +1306,53 @@ public struct StemsCoreMLModelStore: Sendable {
         return FileManager.default.fileExists(atPath: target.path) ? target : nil
     }
 
-    /// Validates an installed CoreML model bundle's metadata before inference.
-    public func inspectModelSummary(named name: String) throws -> String {
+    @concurrent
+    public func importAndInspect(from sourceURL: URL) async throws -> String {
+        guard Self.supportedExtensions.contains(sourceURL.pathExtension.lowercased()) else {
+            throw StemsSeparationError.coreMLModelUnsupported("仅支持 .mlmodelc 或 .mlpackage 模型包")
+        }
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+        let summary = try await inspect(url: sourceURL)
+        try Task.checkCancellation()
+        _ = try importModel(from: sourceURL)
+        return summary
+    }
+
+    /// Inspects model I/O without treating an arbitrary tensor layout as a separation engine.
+    @concurrent
+    public func inspectModelSummary(named name: String) async throws -> String {
+        try Task.checkCancellation()
         guard let url = resolveModelURL(named: name) else {
             throw StemsSeparationError.coreMLModelNotInstalled
         }
+        return try await inspect(url: url)
+    }
+
+    @concurrent
+    private func inspect(url: URL) async throws -> String {
+        try Task.checkCancellation()
         #if canImport(CoreML)
         let compiledURL: URL
         if url.pathExtension.lowercased() == "mlpackage" {
-            compiledURL = try MLModel.compileModel(at: url)
+            compiledURL = try await MLModel.compileModel(at: url)
         } else {
             compiledURL = url
         }
+        defer { if compiledURL != url { try? FileManager.default.removeItem(at: compiledURL) } }
+        try Task.checkCancellation()
         let model = try MLModel(contentsOf: compiledURL)
-        let inputs = model.modelDescription.inputDescriptionsByName.keys.sorted().joined(separator: ", ")
-        let outputs = model.modelDescription.outputDescriptionsByName.keys.sorted().joined(separator: ", ")
-        return "输入: [\(inputs)] · 输出: [\(outputs)]"
+        func describe(_ features: [String: MLFeatureDescription]) -> String {
+            features.keys.sorted().map { name in
+                guard let shape = features[name]?.multiArrayConstraint?.shape else { return name }
+                return "\(name) \(shape.map(\.stringValue).joined(separator: "×"))"
+            }.joined(separator: ", ")
+        }
+        let inputs = describe(model.modelDescription.inputDescriptionsByName)
+        let outputs = describe(model.modelDescription.outputDescriptionsByName)
+        return "输入 [\(inputs)] · 输出 [\(outputs)]"
         #else
-        return url.lastPathComponent
+        throw StemsSeparationError.coreMLModelUnsupported("当前设备无法检查 CoreML 模型。")
         #endif
     }
 
@@ -1334,6 +1392,7 @@ public final class StemsConfigurationStore {
     private enum Keys {
         static let backendMode = "stems.config.backendMode"
         static let demucsServerURL = "stems.config.demucsServerURL"
+        static let demucsModel = "stems.config.demucsModel"
         static let importedCoreMLModelName = "stems.config.importedCoreMLModelName"
         static let demucsBearerTokenSecret = "stems.demucs.bearerToken"
     }
@@ -1348,7 +1407,14 @@ public final class StemsConfigurationStore {
     }
 
     public var demucsServerURL: String {
-        didSet { defaults.set(demucsServerURL, forKey: Keys.demucsServerURL) }
+        didSet {
+            defaults.set(demucsServerURL, forKey: Keys.demucsServerURL)
+            if oldValue != demucsServerURL { demucsModel = nil }
+        }
+    }
+
+    public var demucsModel: String? {
+        didSet { defaults.set(demucsModel, forKey: Keys.demucsModel) }
     }
 
     public var importedCoreMLModelName: String? {
@@ -1381,7 +1447,11 @@ public final class StemsConfigurationStore {
             self.backendMode = parsed
         } else {
             self.backendMode = .instantOnDeviceDSP
+            if defaults.string(forKey: Keys.backendMode) != nil {
+                defaults.set(StemsBackendMode.instantOnDeviceDSP.rawValue, forKey: Keys.backendMode)
+            }
         }
+        self.demucsModel = defaults.string(forKey: Keys.demucsModel)
         self.demucsServerURL = defaults.string(forKey: Keys.demucsServerURL) ?? ""
         self.importedCoreMLModelName = defaults.string(forKey: Keys.importedCoreMLModelName)
 
@@ -1425,14 +1495,18 @@ public final class StemsConfigurationStore {
         cachedBundleCount = count
     }
 
-    public func cachedBundle(for trackKey: String, mode: StemsBackendMode? = nil) -> SeparatedStemsBundle? {
-        let targetMode = mode ?? backendMode
-        let dir = StemsCachePaths.bundleDirectory(
-            cacheRoot: cacheDirectory,
-            trackKey: trackKey,
-            backendMode: targetMode
-        )
-        return StemsCachePaths.loadManifest(in: dir)
+    public func cachedBundle(for trackKey: String, sourceURL: URL) -> SeparatedStemsBundle? {
+        let configuration: String
+        switch backendMode {
+        case .instantOnDeviceDSP:
+            configuration = StemsCachePaths.configuration()
+        case .selfHostedDemucs:
+            guard let server = try? SelfHostedDemucsClient.normalizedBaseURL(from: demucsServerURL) else { return nil }
+            configuration = StemsCachePaths.configuration(server: server, model: demucsModel)
+        }
+        let dir = StemsCachePaths.bundleDirectory(cacheRoot: cacheDirectory, trackKey: trackKey, backendMode: backendMode)
+        return StemsCachePaths.cachedBundle(in: dir, key: trackKey, mode: backendMode,
+                                            sourceURL: sourceURL, configuration: configuration)
     }
 
     public func clearCache() throws {
@@ -1498,20 +1572,14 @@ public final class StemsConfigurationStore {
                 forceRecompute: forceRecompute,
                 progress: progress
             )
-
-        case .coreMLCustomModel:
-            guard let modelName = importedCoreMLModelName,
-                  coreMLStore.resolveModelURL(named: modelName) != nil else {
-                throw StemsSeparationError.coreMLModelNotInstalled
+            guard backendMode == .selfHostedDemucs,
+                  serverURL == (try? SelfHostedDemucsClient.normalizedBaseURL(from: demucsServerURL)) else {
+                throw CancellationError()
             }
-            // Validate model bundle can be compiled/loaded; arbitrary third-party Demucs/Spleeter
-            // CoreML exports vary widely in tensor layout, so inspect and surface a clear contract error.
-            // shortcut: direct CoreML tensor inference requires model-specific STFT/window IO specs; upgrade when a standardized Demucs CoreML schema is published.
-            let summary = try coreMLStore.inspectModelSummary(named: modelName)
-            throw StemsSeparationError.coreMLModelUnsupported(
-                "已检测到模型 \(modelName)（\(summary)），当前版本仅预留模型插槽验证，请先切换至「端侧即时 DSP」或「自托管 Demucs」执行 4 轨分轨。"
-            )
+            demucsModel = bundle.serverModel
         }
+        try Task.checkCancellation()
+        guard backendMode == bundle.backendMode else { throw CancellationError() }
         refreshCacheStats()
         return bundle
     }

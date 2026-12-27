@@ -170,8 +170,50 @@ struct BatchAD_StemsMixerTests {
         #expect(rmsErr < 1e-4)
 
         // 5. Subsequent lookup hits on-disk cache
-        let cached = separator.cachedBundle(for: "synthetic-track-1")
+        let cached = separator.cachedBundle(for: "synthetic-track-1", sourceURL: sourceURL)
         #expect(cached == bundle)
+    }
+
+    @Test("Replacing audio in place invalidates the four-track mix")
+    func cacheTracksSourceRevision() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("fixture.wav")
+        let separator = InstantDSPStemsSeparator(cacheRoot: root.appendingPathComponent("cache"))
+        for frames in [4_410, 8_820] {
+            let samples = [Float](repeating: 0, count: frames)
+            try writeStereoWAV(url: source, sampleRate: 44_100, left: samples, right: samples)
+            let bundle = try await separator.separate(sourceURL: source, trackKey: "same")
+            #expect(abs(bundle.durationSeconds - Double(frames) / 44_100) < 0.001)
+        }
+    }
+
+    @Test("Cancelling while separating preserves the old result and never publishes the new job")
+    func cancelledDSPDoesNotPublish() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("fixture.wav")
+        let cache = root.appendingPathComponent("cache")
+        let separator = InstantDSPStemsSeparator(cacheRoot: cache)
+        let samples = [Float](repeating: 0, count: 44_100)
+        try writeStereoWAV(url: source, sampleRate: 44_100, left: samples, right: samples)
+        let old = try await separator.separate(sourceURL: source, trackKey: "existing")
+        let oldFile = try #require(old.stemFileURLs[.vocals])
+        let revision = audioFileRevision(oldFile)
+        for key in ["existing", "new"] {
+            let (stream, signal) = AsyncStream<Void>.makeStream()
+            let job = Task {
+                try await separator.separate(sourceURL: source, trackKey: key, forceRecompute: true) { _ in
+                    signal.yield(())
+                }
+            }
+            for await _ in stream { job.cancel(); signal.finish(); break }
+            await #expect(throws: CancellationError.self) { _ = try await job.value }
+            #expect(audioFileRevision(oldFile) == revision)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 1)
     }
 
     // MARK: - SelfHostedDemucsClient Mock HTTP Flow
@@ -187,13 +229,15 @@ struct BatchAD_StemsMixerTests {
         private let lock = NSLock()
         private var _requests: [RecordedRequest] = []
         let requiredToken: String?
+        let model: String
         let stemPayloadBytes: [String: Data]
 
         var requests: [RecordedRequest] {
             lock.withLock { _requests }
         }
 
-        init(requiredToken: String?, stemPayloadBytes: [String: Data]) {
+        init(requiredToken: String?, stemPayloadBytes: [String: Data], model: String = "htdemucs") {
+            self.model = model
             self.requiredToken = requiredToken
             self.stemPayloadBytes = stemPayloadBytes
         }
@@ -219,7 +263,7 @@ struct BatchAD_StemsMixerTests {
                 return HTTPBridgeResponse(
                     statusCode: 200,
                     headers: ["Content-Type": "application/json"],
-                    body: #"{"status":"ok","model":"htdemucs","auth_required":true}"#
+                    body: #"{"status":"ok","model":"\#(model)","auth_required":true}"#
                 )
             }
 
@@ -227,6 +271,7 @@ struct BatchAD_StemsMixerTests {
                 let json = """
                 {
                   "job_id": "abc123",
+                  "model": "\(model)",
                   "duration": 3.5,
                   "stems": {
                     "vocals": "/v1/stems/abc123/vocals.wav",
@@ -269,12 +314,11 @@ struct BatchAD_StemsMixerTests {
         let sourceURL = tempRoot.appendingPathComponent("song.wav")
         try Data("FAKE_WAV_SOURCE_AUDIO".utf8).write(to: sourceURL)
 
-        let mockPayloads: [String: Data] = [
-            "vocals": Data("STEM_VOCALS_WAV".utf8),
-            "drums": Data("STEM_DRUMS_WAV".utf8),
-            "bass": Data("STEM_BASS_WAV".utf8),
-            "other": Data("STEM_OTHER_WAV".utf8)
-        ]
+        let sample = tempRoot.appendingPathComponent("output.wav")
+        let silence = [Float](repeating: 0, count: 28_000)
+        try writeStereoWAV(url: sample, sampleRate: 8_000, left: silence, right: silence)
+        let bytes = try Data(contentsOf: sample)
+        let mockPayloads = Dictionary(uniqueKeysWithValues: StemTrackKind.allCases.map { ($0.rawValue, bytes) })
 
         let http = MockDemucsHTTPClient(requiredToken: "secret-demucs-42", stemPayloadBytes: mockPayloads)
         let client = SelfHostedDemucsClient(httpClient: http, cacheRoot: tempRoot.appendingPathComponent("cache"))
@@ -313,6 +357,15 @@ struct BatchAD_StemsMixerTests {
             #expect(diskData == mockPayloads[kind.rawValue])
         }
 
+        let previousCount = http.requests.count
+        _ = try await client.separate(sourceURL: sourceURL, trackKey: "demucs-track-1",
+                                      serverURL: serverURL, bearerToken: "secret-demucs-42")
+        #expect(http.requests.count == previousCount + 1)
+        #expect(http.requests.last?.url.path == "/v1/health")
+        _ = try await client.separate(sourceURL: sourceURL, trackKey: "demucs-track-1",
+                                      serverURL: URL(string: "http://another.local")!, bearerToken: "secret-demucs-42")
+        #expect(http.requests.count == previousCount + 6)
+
         // Verify multipart upload request contained boundary + filename + Bearer auth
         let uploadReq = try #require(http.requests.last(where: { $0.method == "POST" && $0.url.path == "/v1/separate" }))
         #expect(uploadReq.headers["Authorization"] == "Bearer secret-demucs-42")
@@ -320,6 +373,53 @@ struct BatchAD_StemsMixerTests {
         let bodyString = String(data: try #require(uploadReq.body), encoding: .utf8) ?? ""
         #expect(bodyString.contains("filename=\"song.wav\""))
         #expect(bodyString.contains("FAKE_WAV_SOURCE_AUDIO"))
+    }
+
+    @Test("Demucs validates the model, playable downloads and cancellation before replacing a mix")
+    @MainActor func demucsDoesNotPublishIncompleteOrObsoleteStems() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("fixture.wav")
+        let samples = [Float](repeating: 0, count: 28_000)
+        try writeStereoWAV(url: file, sampleRate: 8_000, left: samples, right: samples)
+        let bytes = try Data(contentsOf: file)
+        let stems = Dictionary(uniqueKeysWithValues: StemTrackKind.allCases.map { ($0.rawValue, bytes) })
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = StemsConfigurationStore(defaults: defaults, secretStore: InMemorySecretStore(),
+                                            cacheDirectory: root.appendingPathComponent("cache"))
+        store.backendMode = .selfHostedDemucs
+        store.demucsServerURL = "http://localhost:8765"
+        let original = MockDemucsHTTPClient(requiredToken: nil, stemPayloadBytes: stems)
+        let bundle = try await store.separate(sourceURL: file, trackKey: "test", httpClient: original)
+        #expect(store.cachedBundle(for: "test", sourceURL: file) == bundle)
+        store.demucsModel = "updated"
+        #expect(store.cachedBundle(for: "test", sourceURL: file) == nil)
+        let updated = MockDemucsHTTPClient(requiredToken: nil, stemPayloadBytes: stems, model: "updated")
+        let replacement = try await store.separate(sourceURL: file, trackKey: "test", httpClient: updated)
+        #expect(replacement.serverModel == "updated")
+        #expect(updated.requests.contains { $0.method == "POST" })
+        let oldFile = try #require(replacement.stemFileURLs[.vocals])
+        let revision = audioFileRevision(oldFile)
+        let cancelled = Task {
+            try await store.separate(sourceURL: file, trackKey: "test", forceRecompute: true, httpClient: updated) { progress in
+                if progress >= 0.94 && progress < 1 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+        #expect(revision == audioFileRevision(oldFile))
+        var broken = stems
+        broken["bass"] = Data("damaged".utf8)
+        let invalid = MockDemucsHTTPClient(requiredToken: nil, stemPayloadBytes: broken)
+        await #expect(throws: StemsSeparationError.self) {
+            _ = try await store.separate(sourceURL: file, trackKey: "test", forceRecompute: true, httpClient: invalid)
+        }
+        #expect(revision == audioFileRevision(oldFile))
+        #expect(store.cachedBundle(for: "test", sourceURL: file) == replacement)
+        try Data("changed".utf8).write(to: file)
+        #expect(store.cachedBundle(for: "test", sourceURL: file) == nil)
     }
 
     // MARK: - CoreML Slot Store & Configuration Store Persistence
@@ -346,6 +446,7 @@ struct BatchAD_StemsMixerTests {
         try FileManager.default.createDirectory(at: sampleModelDir, withIntermediateDirectories: true)
         try Data(repeating: 0xAB, count: 2048).write(to: sampleModelDir.appendingPathComponent("weights.bin"))
 
+        defaults.set("coreMLCustomModel", forKey: "stems.config.backendMode")
         let store = StemsConfigurationStore(
             defaults: defaults,
             secretStore: secretStore,
@@ -353,6 +454,9 @@ struct BatchAD_StemsMixerTests {
             coreMLStore: coreMLStore
         )
 
+        #expect(store.backendMode == .instantOnDeviceDSP)
+        #expect(defaults.string(forKey: "stems.config.backendMode") == StemsBackendMode.instantOnDeviceDSP.rawValue)
+        #expect(StemsBackendMode.allCases.count == 2)
         store.backendMode = .selfHostedDemucs
         store.demucsServerURL = "http://10.0.0.5:8765"
         store.saveDemucsBearerToken("my-token-999")

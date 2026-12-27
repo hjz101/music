@@ -408,7 +408,7 @@ struct SettingsAcousticLabView: View {
                     labTile(
                         icon: "slider.horizontal.below.square.and.square.filled",
                         tint: AppTheme.accentRose,
-                        title: "4 轨 AI 分轨",
+                        title: "4 轨分轨混音",
                         pillText: StemsConfigurationStore.shared.backendMode.shortLabel,
                         sheet: .stemsMixer
                     )

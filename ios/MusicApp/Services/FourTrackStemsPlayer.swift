@@ -200,6 +200,8 @@ final class FourTrackStemsPlayer {
         engine = nil
         playerNodes.removeAll()
         audioFiles.removeAll()
+        loadedBundle = nil
+        duration = 0
         isPlaying = false
         currentTime = 0
         seekBaseTime = 0
