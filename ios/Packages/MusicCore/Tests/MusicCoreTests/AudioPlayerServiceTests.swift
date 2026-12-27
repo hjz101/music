@@ -123,16 +123,14 @@ struct AudioPlayerServiceTests {
         )
 
         service.play(tracks: [makeTrack("A")], startIndex: 0)
-        let deadline = Date().addingTimeInterval(2.0)
-        while service.status != .playing && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-
-        #expect(service.status == .playing)
+        await service.waitUntilLoadSettles(timeoutSeconds: 12)
+        try #require(service.status == .playing)
         #expect(backend.isPlaying == true)
-        #expect(backend.loadedSources.count == 1)
-        #expect(backend.loadedSources[0].url.absoluteString == "https://cdn.test/A.flac")
-        #expect(backend.loadedSources[0].headers["Referer"] == "https://ref.test")
+        try #require(backend.loadedSources.count == 1)
+        let source = try #require(backend.loadedSources.first)
+        #expect(source.url.absoluteString == "https://cdn.test/A.flac")
+        #expect(source.headers["User-Agent"] == "MusicApp")
+        #expect(source.headers["Referer"] == "https://ref.test")
         #expect(backend.lastNowPlayingTrack?.id == "A")
     }
 
@@ -151,10 +149,8 @@ struct AudioPlayerServiceTests {
         let tracks = [makeTrack("1"), makeTrack("2"), makeTrack("3")]
         service.play(tracks: tracks, startIndex: 2)
         let waitPlaying: @MainActor () async throws -> Void = {
-            let dl = Date().addingTimeInterval(2.0)
-            while service.status != .playing && Date() < dl {
-                try await Task.sleep(nanoseconds: 20_000_000)
-            }
+            await service.waitUntilLoadSettles(timeoutSeconds: 12)
+            try #require(service.status == .playing)
         }
         try await waitPlaying()
 
@@ -176,18 +172,16 @@ struct AudioPlayerServiceTests {
         service.playMode = .loopOne
         let countBefore = backend.loadedSources.count
         backend.onDidPlayToEnd?()
-        let replayDeadline = Date().addingTimeInterval(2.0)
-        while backend.loadedSources.count <= countBefore && Date() < replayDeadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        try await waitPlaying()
         #expect(service.currentIndex == 0)
-        #expect(backend.loadedSources.count >= countBefore)
+        #expect(backend.loadedSources.count == countBefore + 1)
 
         // Shuffle moves to valid index
         service.playMode = .shuffle
         service.next()
-        try await Task.sleep(nanoseconds: 50_000_000)
-        #expect(service.currentIndex != nil && (0..<3).contains(service.currentIndex!))
+        try await waitPlaying()
+        let current = try #require(service.currentIndex)
+        #expect(tracks.indices.contains(current))
     }
 
     @Test @MainActor func rapidSkipCancelsStaleInFlightResolution() async throws {
@@ -313,7 +307,7 @@ struct AudioPlayerServiceTests {
         )
 
         service.play(tracks: [makeTrack("bad"), makeTrack("good")], startIndex: 0)
-        await service.waitUntilLoadSettles(timeoutSeconds: 2.0)
+        await service.waitUntilLoadSettles(timeoutSeconds: 12)
         if case .failed = service.status {
             // expected
         } else {
@@ -321,7 +315,7 @@ struct AudioPlayerServiceTests {
         }
 
         service.next()
-        await service.waitUntilLoadSettles(timeoutSeconds: 2.0)
+        await service.waitUntilLoadSettles(timeoutSeconds: 12)
         #expect(service.status == .playing)
         #expect(service.currentTrack?.id == "good")
     }

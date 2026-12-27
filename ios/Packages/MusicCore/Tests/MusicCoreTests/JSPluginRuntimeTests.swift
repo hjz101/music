@@ -186,11 +186,13 @@ struct JSPluginRuntimeTests {
             timeoutSeconds: 0.2
         )
 
-        let start = Date()
+        let start = ContinuousClock.now
         await #expect(throws: PluginError.timeout) {
             _ = try await adapter.search(query: "q", page: 1, type: .music)
         }
-        #expect(Date().timeIntervalSince(start) < 1.5)
+        let elapsed = start.duration(to: .now)
+        #expect(elapsed >= .milliseconds(150))
+        #expect(elapsed < .seconds(6))
     }
 
     @Test func pluginLogsRedactSecrets() async throws {

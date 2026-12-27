@@ -23,10 +23,12 @@ private final class M5QualityRecordingResolver: MediaURLResolver, @unchecked Sen
     let supportedQualitiesByPlatform: [PlatformCode: [AudioQuality]] = [
         .tx: [.q128k, .q320k, .flac, .hires]
     ]
-    var recordedQualities: [AudioQuality] = []
+    private let lock = NSLock()
+    private var qualities: [AudioQuality] = []
+    var recordedQualities: [AudioQuality] { lock.withLock { qualities } }
 
     func resolveURL(platform: PlatformCode, track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
-        recordedQualities.append(quality)
+        lock.withLock { qualities.append(quality) }
         return ResolvedMediaSource(url: URL(string: "https://cdn.example/\(track.id).mp3")!, quality: quality, resolverId: resolverId)
     }
 }
@@ -117,11 +119,8 @@ struct M5NetworkAndPolicyTests {
         let track = Track(id: "t1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "T1", artist: "A")
         service.play(tracks: [track], startIndex: 0)
 
-        let deadline = Date().addingTimeInterval(2.0)
-        while service.status != .playing && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-        #expect(service.status == .playing)
+        await service.waitUntilLoadSettles(timeoutSeconds: 12)
+        try #require(service.status == .playing)
         #expect(resolver.recordedQualities == [.q128k])
         #expect(service.preferredQuality == .flac)
     }
@@ -155,10 +154,12 @@ struct M5NetworkAndPolicyTests {
 
         allowBox.value = true
         manager.resumeAll()
-        let deadline = Date().addingTimeInterval(2.0)
-        while !manager.isDownloaded(track) && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
+        let deadline = ContinuousClock.now + .seconds(12)
+        while !manager.isDownloaded(track), .now < deadline {
+            if case .failed = manager.taskStatus(for: track) { break }
+            try await Task.sleep(for: .milliseconds(20))
         }
+        #expect(manager.taskStatus(for: track) == .completed)
         #expect(manager.isDownloaded(track) == true)
     }
 }

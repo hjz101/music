@@ -919,9 +919,9 @@ public final class AudioPlayerService {
 
     /// Waits briefly until an in-flight track resolution finishes (used by AppIntents before reporting status).
     public func waitUntilLoadSettles(timeoutSeconds: TimeInterval = 6.0) async {
-        let deadline = Date().addingTimeInterval(max(0.2, timeoutSeconds))
-        while status == .loading && Date() < deadline {
-            try? await Task.sleep(nanoseconds: 50_000_000)
+        let deadline = ContinuousClock.now + .seconds(max(0.2, timeoutSeconds))
+        while status == .loading && !Task.isCancelled && .now < deadline {
+            try? await Task.sleep(for: .milliseconds(25))
         }
     }
 
