@@ -2,6 +2,7 @@ package com.hjz101.music
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import com.hjz101.music.audiophile.DemucsHttpClient
 import com.hjz101.music.audiophile.DsdContainerFormat
 import com.hjz101.music.audiophile.DsdDecodeOptions
 import com.hjz101.music.audiophile.DsdRateTier
@@ -613,6 +614,33 @@ class AudioDspAndAudiophileTest {
         assertTrue(meters[StemTrackKind.VOCALS]!! > 0.1f)
         assertEquals(0f, meters[StemTrackKind.BASS]!!, 0.001f)
         assertTrue(rms(mixL, 0, 512) > 0.1)
+    }
+
+    @Test
+    fun demucsHttpClientEnforcesSameOriginStemUrls() {
+        val base = "http://192.168.1.50:8765"
+        val rel = DemucsHttpClient.resolveSameOriginStemUrl(base, "/v1/stems/abc123/vocals.wav")
+        assertEquals("http://192.168.1.50:8765/v1/stems/abc123/vocals.wav", rel.toString())
+
+        val sameAbs = DemucsHttpClient.resolveSameOriginStemUrl(base, "http://192.168.1.50:8765/v1/stems/abc123/drums.wav")
+        assertEquals("http://192.168.1.50:8765/v1/stems/abc123/drums.wav", sameAbs.toString())
+
+        // Cross-origin host, port, scheme, and protocol-relative URLs must be rejected
+        val malicious = listOf(
+            "http://evil.example.com:8765/v1/stems/abc/vocals.wav",
+            "http://192.168.1.50:9999/v1/stems/abc/vocals.wav",
+            "https://192.168.1.50:8765/v1/stems/abc/vocals.wav",
+            "//evil.example.com/v1/stems/abc/vocals.wav"
+        )
+        for (bad in malicious) {
+            var rejected = false
+            try {
+                DemucsHttpClient.resolveSameOriginStemUrl(base, bad)
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue("Expected cross-origin stem URL to be rejected: $bad", rejected)
+        }
     }
 
     // ==================== Test Signal Helpers ====================

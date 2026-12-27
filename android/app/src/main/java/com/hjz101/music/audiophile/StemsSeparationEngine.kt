@@ -18,6 +18,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -418,6 +420,8 @@ class DemucsHttpClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(300, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -475,12 +479,8 @@ class DemucsHttpClient(
         for ((idx, kind) in kinds.withIndex()) {
             val relPath = sepResp.stems[kind.apiKey]
                 ?: error("服务端缺少分轨地址：${kind.apiKey}")
-            val fullUrl = if (relPath.startsWith("http://") || relPath.startsWith("https://")) {
-                relPath
-            } else {
-                "$cleanBase/${relPath.trimStart('/')}"
-            }
-            val dlReqBuilder = Request.Builder().url(fullUrl).get()
+            val resolvedUrl = resolveSameOriginStemUrl(cleanBase, relPath)
+            val dlReqBuilder = Request.Builder().url(resolvedUrl).get()
             if (!apiToken.isNullOrBlank()) {
                 dlReqBuilder.header("Authorization", "Bearer ${apiToken.trim()}")
             }
@@ -500,6 +500,28 @@ class DemucsHttpClient(
             sampleRate = 44_100,
             files = downloaded
         )
+    }
+
+    companion object {
+        /**
+         * Resolves a stem download path returned by `/v1/separate` against [baseUrl] and strictly
+         * enforces same-origin (matching scheme, host, and port) to prevent SSRF and Bearer token leaks.
+         */
+        fun resolveSameOriginStemUrl(baseUrl: String, stemPath: String): HttpUrl {
+            val baseHttpUrl = baseUrl.trim().trimEnd('/').toHttpUrl()
+            val cleanedPath = stemPath.trim()
+            require(cleanedPath.isNotEmpty()) { "分轨下载地址不能为空" }
+            val resolved = baseHttpUrl.resolve(cleanedPath)
+                ?: throw IllegalArgumentException("无效的分轨下载地址：$cleanedPath")
+            require(
+                resolved.scheme == baseHttpUrl.scheme &&
+                    resolved.host.equals(baseHttpUrl.host, ignoreCase = true) &&
+                    resolved.port == baseHttpUrl.port
+            ) {
+                "拒绝跨源分轨下载地址：${resolved.scheme}://${resolved.host}:${resolved.port}"
+            }
+            return resolved
+        }
     }
 }
 
@@ -614,8 +636,10 @@ class FourTrackStemMixer {
             } finally {
                 runCatching { track.stop() }
                 runCatching { track.release() }
-                audioTrack = null
-                _uiState.value = _uiState.value.copy(isPlaying = false)
+                if (audioTrack === track) {
+                    audioTrack = null
+                    _uiState.value = _uiState.value.copy(isPlaying = false)
+                }
             }
         }
     }
