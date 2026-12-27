@@ -248,6 +248,7 @@ public enum IncrementalSyncSettingKey {
     public static let lyricOffsetPrefix = "lyricOffset::"
     public static let customThemeShareCode = "customTheme.shareCode"
     public static let pluginSubscriptionPrefix = "pluginSubscription::"
+    public static let folderOrder = "playlistFolderOrder"
     public static let playlistFolderPrefix = "playlistFolder::"
 
     public static func lyricOffset(trackKey: String) -> String {
@@ -538,6 +539,8 @@ public enum IncrementalSyncError: Error, LocalizedError, Equatable, Sendable {
     case passphraseRequired
     case decryptionFailed
     case invalidPayload
+    case invalidLocalState
+    case syncInProgress
 
     public var errorDescription: String? {
         switch self {
@@ -558,9 +561,13 @@ public enum IncrementalSyncError: Error, LocalizedError, Equatable, Sendable {
             }
             return "同步请求失败（HTTP \(code)）：\(detail)"
         case .passphraseRequired:
-            return "云端同步文件已加密，请先启用端到端加密并输入同步口令。"
+            return "请先启用端到端加密并输入同步口令。"
         case .decryptionFailed:
             return "云端同步文件解密失败，请检查端到端同步口令是否正确。"
+        case .invalidLocalState:
+            return "本地同步记录或资料库读取失败，已停止同步以保护现有数据。"
+        case .syncInProgress:
+            return "正在同步，请稍后重试。"
         case .invalidPayload:
             return "无法解析云端同步数据格式。"
         }
@@ -1072,6 +1079,7 @@ public final class IncrementalCloudSyncStore {
     private let storageURL: URL
     private let secretStore: any SecretStore
     private let client: IncrementalCloudSyncClient
+    private var envelopeUnreadable = false
     private var playlistIdMap: [String: String] = [:] // crdtPlaylistId -> localPlaylistId
     private var folderIdMap: [String: String] = [:]   // crdtFolderId -> localFolderId
 
@@ -1288,8 +1296,7 @@ public final class IncrementalCloudSyncStore {
                 updatedByDeviceId: deviceId
             )
         } else {
-            var portable = folder
-            portable.playlistIds = folder.playlistIds.map { canonicalPlaylistId(forLocalId: $0) }
+            let portable = portableFolder(folder, id: canonicalFolderId)
             let encoded = (try? IncrementalCloudSyncClient.makeEncoder().encode(portable))
                 .flatMap { String(data: $0, encoding: .utf8) }
             localState.settings[key] = LWWKeyValueEntry(
@@ -1341,6 +1348,12 @@ public final class IncrementalCloudSyncStore {
 
     public func dismissOtherDevicePlayback() {
         latestOtherDevicePlayback = nil
+    }
+
+    private func portableFolder(_ folder: PlaylistFolder, id: String) -> PlaylistFolder {
+        PlaylistFolder(id: id, name: folder.name, icon: folder.icon, accentHex: folder.accentHex,
+                       playlistIds: folder.playlistIds.map { canonicalPlaylistId(forLocalId: $0) },
+                       createdAt: folder.createdAt)
     }
 
     // MARK: - Snapshot Capture & Apply
@@ -1405,7 +1418,16 @@ public final class IncrementalCloudSyncStore {
                 mutated = true
             }
 
+            // Old releases sometimes mapped multiple remote IDs to the same local row.
+            // Keep the stable identity, and let the next apply restore the other records.
             var seenCanonicalPlaylistIds = Set<String>()
+            let aliases = Dictionary(grouping: playlistIdMap.keys, by: { playlistIdMap[$0] ?? $0 })
+            for (id, keys) in aliases where keys.count > 1 || localState.playlists[id] != nil {
+                let owner = localState.playlists[id] != nil ? id : keys.sorted().first
+                for key in keys where key != owner {
+                    seenCanonicalPlaylistIds.insert(key)
+                }
+            }
             for record in libraryStore.playlists {
                 let canonicalId = canonicalPlaylistId(forLocalId: record.playlistId)
                 seenCanonicalPlaylistIds.insert(canonicalId)
@@ -1543,8 +1565,12 @@ public final class IncrementalCloudSyncStore {
                 let canonicalId = canonicalFolderId(forLocalId: folder.id)
                 let key = IncrementalSyncSettingKey.playlistFolder(folderId: canonicalId)
                 seenFolderKeys.insert(key)
-                var portable = folder
-                portable.playlistIds = folder.playlistIds.map { canonicalPlaylistId(forLocalId: $0) }
+                let portable = portableFolder(folder, id: canonicalId)
+                // ISO 8601 round trips can truncate fractional seconds. The creation date is immutable.
+                if let previous = localState.settings[key], !previous.isDeleted, let json = previous.value,
+                   let saved = try? IncrementalCloudSyncClient.makeDecoder().decode(PlaylistFolder.self, from: Data(json.utf8)),
+                   saved.id == portable.id, saved.playlistIds == portable.playlistIds, saved.name == portable.name,
+                   saved.icon == portable.icon, saved.accentHex == portable.accentHex { continue }
                 guard let data = try? encoder.encode(portable),
                       let encoded = String(data: data, encoding: .utf8) else { continue }
                 let existing = localState.settings[key]
@@ -1558,6 +1584,15 @@ public final class IncrementalCloudSyncStore {
                     )
                     mutated = true
                 }
+            }
+            let order = playlistFolderStore.folders.map { canonicalFolderId(forLocalId: $0.id) }
+            let orderKey = IncrementalSyncSettingKey.folderOrder
+            if !order.isEmpty || localState.settings[orderKey] != nil,
+               let data = try? encoder.encode(order), let value = String(data: data, encoding: .utf8),
+               localState.settings[orderKey]?.value != value {
+                localState.settings[orderKey] = LWWKeyValueEntry(key: orderKey, value: value, isDeleted: false,
+                                                                 updatedAt: now, updatedByDeviceId: deviceId)
+                mutated = true
             }
             for (key, existing) in localState.settings where key.hasPrefix(IncrementalSyncSettingKey.playlistFolderPrefix) && !existing.isDeleted && !seenFolderKeys.contains(key) {
                 localState.settings[key] = LWWKeyValueEntry(
@@ -1585,59 +1620,23 @@ public final class IncrementalCloudSyncStore {
         customThemeStore: CustomThemeStore? = nil,
         playlistFolderStore: PlaylistFolderStore? = nil,
         lyricOffsetsDefaults: UserDefaults = .standard
-    ) {
+    ) throws {
+        // Preserve valid aliases from older releases. New imports use their canonical ID directly.
+        var mappedIDs: [String: String] = [:]
+        var occupied = Set(state.playlists.keys)
+        for key in playlistIdMap.keys.sorted() {
+            guard let id = playlistIdMap[key], state.playlists[key]?.isDeleted == false,
+                  occupied.insert(id).inserted else { continue }
+            mappedIDs[key] = id
+        }
         if let libraryStore {
-            // 1. Favorites: batch-add missing active favorites, delete tombstoned favorites.
-            let existingByKey: [String: Track] = Dictionary(
-                libraryStore.favorites.map { (Self.trackKey($0), $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            var tracksToAdd: [Track] = []
-            for (key, entry) in state.favorites {
-                if entry.isDeleted {
-                    if let existingTrack = existingByKey[key] {
-                        libraryStore.toggleFavorite(existingTrack)
-                    }
-                } else if existingByKey[key] == nil, let track = entry.track {
-                    tracksToAdd.append(track.sanitizedForPersistence())
-                }
+            // An existing alias also identifies the exact row to delete.
+            var targets = mappedIDs
+            for (key, entry) in state.playlists where entry.isDeleted {
+                if let id = playlistIdMap[key], occupied.insert(id).inserted { targets[key] = id }
             }
-            if !tracksToAdd.isEmpty {
-                libraryStore.addFavoritesBatch(tracksToAdd)
-            }
-
-            // 2. Playlists: create, update, or delete while preserving canonical CRDT <-> local ID mapping.
-            for (canonicalId, entry) in state.playlists {
-                let targetLocalId = playlistIdMap[canonicalId] ?? canonicalId
-                let matchedRecord = libraryStore.playlists.first(where: { $0.playlistId == targetLocalId })
-                    ?? (playlistIdMap[canonicalId] == nil ? libraryStore.playlists.first(where: { $0.name == entry.name }) : nil)
-
-                if entry.isDeleted {
-                    if let record = matchedRecord {
-                        libraryStore.deletePlaylist(id: record.playlistId)
-                    }
-                    playlistIdMap.removeValue(forKey: canonicalId)
-                } else if let record = matchedRecord {
-                    playlistIdMap[canonicalId] = record.playlistId
-                    if record.name != entry.name {
-                        libraryStore.renamePlaylist(id: record.playlistId, to: entry.name)
-                    }
-                    let currentTracks = record.decodedTracks()
-                    let currentKeys = Set(currentTracks.map(Self.trackKey))
-                    let desiredKeys = Set(entry.tracks.map(Self.trackKey))
-                    let keysToRemove = currentKeys.subtracting(desiredKeys)
-                    if !keysToRemove.isEmpty {
-                        libraryStore.removeTracks(keys: keysToRemove, fromPlaylist: record.playlistId)
-                    }
-                    let tracksToInsert = entry.tracks.filter { !currentKeys.contains(Self.trackKey($0)) }
-                    if !tracksToInsert.isEmpty {
-                        libraryStore.addTracks(tracksToInsert, toPlaylist: record.playlistId)
-                    }
-                } else {
-                    let created = libraryStore.importPlaylist(name: entry.name, tracks: entry.tracks)
-                    playlistIdMap[canonicalId] = created.playlistId
-                }
-            }
+            try libraryStore.applySyncedCollections(state, playlistIDs: targets)
+            playlistIdMap = mappedIDs
         }
 
         // 3. Per-track lyric offsets.
@@ -1682,63 +1681,57 @@ public final class IncrementalCloudSyncStore {
 
         // 5. Plugin subscriptions.
         if let pluginManager {
-            let existingURLs = Set(pluginManager.subscriptions.map(\.urlString))
+            let existingURLs = Dictionary(pluginManager.subscriptions.map { ($0.urlString, $0.name) }, uniquingKeysWith: { a, _ in a })
             for (key, entry) in state.settings where key.hasPrefix(IncrementalSyncSettingKey.pluginSubscriptionPrefix) {
                 let urlString = String(key.dropFirst(IncrementalSyncSettingKey.pluginSubscriptionPrefix.count))
                 guard !urlString.isEmpty else { continue }
                 if entry.isDeleted {
-                    if existingURLs.contains(urlString) {
-                        try? pluginManager.deleteSubscription(urlString: urlString)
+                    if existingURLs[urlString] != nil {
+                        try pluginManager.deleteSubscription(urlString: urlString)
                     }
-                } else if !existingURLs.contains(urlString), let url = URL(string: urlString) {
-                    pluginManager.saveSubscriptionURL(url, name: entry.value)
+                } else if existingURLs[urlString] != entry.value, let url = URL(string: urlString) {
+                    try pluginManager.persistSubscriptionURL(url, name: entry.value)
                 }
             }
         }
 
-        // 6. Playlist folders.
-        if let playlistFolderStore {
+        // A playlist can belong to one folder. Resolve competing memberships newest first.
+        if let store = playlistFolderStore {
             let decoder = IncrementalCloudSyncClient.makeDecoder()
-            for (key, entry) in state.settings where key.hasPrefix(IncrementalSyncSettingKey.playlistFolderPrefix) {
-                let canonicalFolderId = String(key.dropFirst(IncrementalSyncSettingKey.playlistFolderPrefix.count))
-                guard !canonicalFolderId.isEmpty else { continue }
-                let localId = folderIdMap[canonicalFolderId] ?? canonicalFolderId
-                if entry.isDeleted {
-                    playlistFolderStore.deleteFolder(id: localId)
-                    folderIdMap.removeValue(forKey: canonicalFolderId)
-                } else if let json = entry.value,
-                          let data = json.data(using: .utf8),
-                          let folder = try? decoder.decode(PlaylistFolder.self, from: data) {
-                    let mappedPlaylistIds = folder.playlistIds.map { playlistIdMap[$0] ?? $0 }
-                    if let existing = playlistFolderStore.folders.first(where: { $0.id == localId }) {
-                        folderIdMap[canonicalFolderId] = existing.id
-                        playlistFolderStore.updateFolder(
-                            id: existing.id,
-                            name: folder.name,
-                            icon: folder.icon,
-                            accentHex: folder.accentHex
-                        )
-                        let desiredSet = Set(mappedPlaylistIds)
-                        for oldId in existing.playlistIds where !desiredSet.contains(oldId) {
-                            playlistFolderStore.removePlaylist(oldId, fromFolder: existing.id)
-                        }
-                        for targetId in mappedPlaylistIds where !existing.playlistIds.contains(targetId) {
-                            playlistFolderStore.addPlaylist(targetId, toFolder: existing.id)
-                        }
-                    } else {
-                        let created = playlistFolderStore.createFolder(
-                            name: folder.name,
-                            icon: folder.icon,
-                            accentHex: folder.accentHex,
-                            playlistIds: mappedPlaylistIds
-                        )
-                        folderIdMap[canonicalFolderId] = created.id
-                    }
-                }
+            let prefix = IncrementalSyncSettingKey.playlistFolderPrefix
+            let entries = state.settings.filter { $0.key.hasPrefix(prefix) }.sorted { a, b in
+                if a.value.updatedAt != b.value.updatedAt { return a.value.updatedAt > b.value.updatedAt }
+                return a.key < b.key
             }
+            var folders = store.folders
+            var claimed = Set<String>()
+            var nextMap = folderIdMap
+            for (key, entry) in entries {
+                let canonical = String(key.dropFirst(prefix.count))
+                guard !canonical.isEmpty else { throw IncrementalSyncError.invalidPayload }
+                let id = folderIdMap[canonical] ?? canonical
+                if entry.isDeleted {
+                    folders.removeAll { $0.id == id }
+                    nextMap.removeValue(forKey: canonical)
+                    continue
+                }
+                guard let value = entry.value else { throw IncrementalSyncError.invalidPayload }
+                let folder = try decoder.decode(PlaylistFolder.self, from: Data(value.utf8))
+                let ids = folder.playlistIds.filter { state.playlists[$0]?.isDeleted != true }
+                    .map { mappedIDs[$0] ?? $0 }.filter { claimed.insert($0).inserted }
+                let next = PlaylistFolder(id: id, name: folder.name, icon: folder.icon, accentHex: folder.accentHex,
+                                          playlistIds: ids, createdAt: folder.createdAt)
+                if let index = folders.firstIndex(where: { $0.id == id }) { folders[index] = next }
+                else { folders.append(next) }
+            }
+            if let value = state.settings[IncrementalSyncSettingKey.folderOrder]?.value {
+                let order = try decoder.decode([String].self, from: Data(value.utf8)).map { nextMap[$0] ?? $0 }
+                let ranks = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+                folders.sort { (ranks[$0.id] ?? Int.max, $0.id) < (ranks[$1.id] ?? Int.max, $1.id) }
+            }
+            try store.replaceFolders(folders)
+            folderIdMap = nextMap
         }
-
-        persistEnvelope()
     }
 
     // MARK: - Bidirectional Cloud Sync Execution
@@ -1755,11 +1748,27 @@ public final class IncrementalCloudSyncStore {
         captureLocalStoresBeforeSync: Bool = true,
         now: Date = Date()
     ) async throws -> IncrementalSyncMergeResult {
+        guard !isSyncing else { throw IncrementalSyncError.syncInProgress }
         isSyncing = true
         lastError = nil
         defer { isSyncing = false }
 
         do {
+            try Task.checkCancellation()
+            guard !envelopeUnreadable, playlistFolderStore?.loadFailed != true else {
+                throw IncrementalSyncError.invalidLocalState
+            }
+            try writeEnvelope()
+            let passphrase = try effectivePassphrase()
+            let (remoteState, remotePlayback) = try await fetchRemoteArtifacts(
+                remoteLibraryManager: remoteLibraryManager,
+                webDAVProviderOverride: webDAVProviderOverride,
+                passphrase: passphrase
+            )
+
+            try Task.checkCancellation()
+            // Capture after the network suspension so edits during a slow GET are not overwritten.
+            try libraryStore?.validateSyncSnapshot()
             if captureLocalStoresBeforeSync {
                 captureCurrentSnapshot(
                     libraryStore: libraryStore,
@@ -1771,13 +1780,7 @@ public final class IncrementalCloudSyncStore {
                 )
             }
 
-            let passphrase = effectivePassphrase()
-            let (remoteState, remotePlayback) = try await fetchRemoteArtifacts(
-                remoteLibraryManager: remoteLibraryManager,
-                webDAVProviderOverride: webDAVProviderOverride,
-                passphrase: passphrase
-            )
-
+            try writeEnvelope()
             // Fold newer standalone playback handoff into remoteState if present.
             var effectiveRemote = remoteState
             if let remotePlayback {
@@ -1819,9 +1822,7 @@ public final class IncrementalCloudSyncStore {
             updatedState.lastSyncedAt = now
             updatedState.deviceId = deviceId
             updatedState.deviceName = deviceName
-            localState = updatedState
-
-            applyMergedState(
+            try applyMergedState(
                 updatedState,
                 libraryStore: libraryStore,
                 pluginManager: pluginManager,
@@ -1830,6 +1831,12 @@ public final class IncrementalCloudSyncStore {
                 lyricOffsetsDefaults: lyricOffsetsDefaults
             )
 
+            // Preserve the applied baseline even if upload fails. A retry must not infer edits.
+            let previousSync = localState.lastSyncedAt
+            localState = updatedState
+            localState.lastSyncedAt = previousSync
+            try writeEnvelope()
+            try Task.checkCancellation()
             let shouldPushPlayback: Bool = {
                 guard let localPlayback = updatedState.livePlayback else { return false }
                 guard let remotePlayback else { return true }
@@ -1844,7 +1851,14 @@ public final class IncrementalCloudSyncStore {
                 passphrase: passphrase
             )
 
-            if let handoff = mergeResult.remotePlaybackAvailable {
+            try Task.checkCancellation()
+            localState.lastSyncedAt = now
+            do { try writeEnvelope() }
+            catch {
+                localState.lastSyncedAt = previousSync
+                throw error
+            }
+            if let handoff = mergeResult.remotePlaybackAvailable, localState.livePlayback == updatedState.livePlayback {
                 latestOtherDevicePlayback = handoff
             } else if let mergedPlayback = updatedState.livePlayback,
                       mergedPlayback.deviceId == deviceId {
@@ -1856,7 +1870,6 @@ public final class IncrementalCloudSyncStore {
             lastMergeSummary = Self.formatMergeSummary(mergeResult)
             defaults.set(now.timeIntervalSince1970, forKey: DefaultsKeys.lastSyncDate)
             defaults.set(lastMergeSummary, forKey: DefaultsKeys.lastMergeSummary)
-            persistEnvelope()
             return mergeResult
         } catch {
             lastError = error.localizedDescription
@@ -1870,7 +1883,7 @@ public final class IncrementalCloudSyncStore {
         webDAVProviderOverride: WebDAVProvider? = nil
     ) async throws {
         guard let playback = localState.livePlayback else { return }
-        let passphrase = effectivePassphrase()
+        let passphrase = try effectivePassphrase()
         switch transportMode {
         case .webdav:
             let provider = try resolveWebDAVProvider(
@@ -1890,7 +1903,7 @@ public final class IncrementalCloudSyncStore {
         remoteLibraryManager: RemoteLibraryManager? = nil,
         webDAVProviderOverride: WebDAVProvider? = nil
     ) async throws -> LivePlaybackHandoffState? {
-        let passphrase = effectivePassphrase()
+        let passphrase = try effectivePassphrase()
         let remotePlayback: LivePlaybackHandoffState?
         switch transportMode {
         case .webdav:
@@ -1940,10 +1953,11 @@ public final class IncrementalCloudSyncStore {
         "\(track.sourceId)::\(track.id)"
     }
 
-    private func effectivePassphrase() -> String? {
+    private func effectivePassphrase() throws -> String? {
         guard encryptionEnabled else { return nil }
         let pass = loadEncryptionPassphrase().trimmingCharacters(in: .whitespacesAndNewlines)
-        return pass.isEmpty ? nil : pass
+        guard !pass.isEmpty else { throw IncrementalSyncError.passphraseRequired }
+        return pass
     }
 
     private func resolveWebDAVProvider(
@@ -2021,7 +2035,8 @@ public final class IncrementalCloudSyncStore {
     }
 
     private func canonicalPlaylistId(forLocalId localId: String) -> String {
-        if let mapped = playlistIdMap.first(where: { $0.value == localId })?.key {
+        if localState.playlists[localId] != nil { return localId }
+        if let mapped = playlistIdMap.keys.filter({ playlistIdMap[$0] == localId }).min() {
             return mapped
         }
         return localId
@@ -2037,9 +2052,11 @@ public final class IncrementalCloudSyncStore {
     // MARK: - Local Persistence
 
     private func loadEnvelope() {
-        guard FileManager.default.fileExists(atPath: storageURL.path),
-              let data = try? Data(contentsOf: storageURL),
+        guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
+        guard let data = try? Data(contentsOf: storageURL),
               let envelope = try? IncrementalCloudSyncClient.makeDecoder().decode(PersistedEnvelope.self, from: data) else {
+            envelopeUnreadable = true
+            lastError = IncrementalSyncError.invalidLocalState.localizedDescription
             return
         }
         var restored = envelope.state
@@ -2051,16 +2068,16 @@ public final class IncrementalCloudSyncStore {
     }
 
     private func persistEnvelope() {
+        do { try writeEnvelope() }
+        catch { lastError = error.localizedDescription }
+    }
+
+    private func writeEnvelope() throws {
+        guard !envelopeUnreadable else { throw IncrementalSyncError.invalidLocalState }
         let dir = storageURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let envelope = PersistedEnvelope(
-            state: localState,
-            playlistIdMap: playlistIdMap,
-            folderIdMap: folderIdMap
-        )
-        if let data = try? IncrementalCloudSyncClient.makeEncoder().encode(envelope) {
-            try? data.write(to: storageURL, options: [.atomic])
-        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let envelope = PersistedEnvelope(state: localState, playlistIdMap: playlistIdMap, folderIdMap: folderIdMap)
+        try IncrementalCloudSyncClient.makeEncoder().encode(envelope).write(to: storageURL, options: .atomic)
     }
 
     private static func defaultStorageURL() -> URL {

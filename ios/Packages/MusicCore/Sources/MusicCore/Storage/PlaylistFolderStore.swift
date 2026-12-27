@@ -253,31 +253,43 @@ public final class PlaylistFolderStore {
 
     // MARK: - Persistence
 
+    public private(set) var lastError: String?
+    private(set) var loadFailed = false
+    private var savedFolders: [PlaylistFolder] = []
+
     private func load() {
-        guard FileManager.default.fileExists(atPath: storageURL.path),
-              let data = try? Data(contentsOf: storageURL) else {
-            folders = []
-            return
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        if let decoded = try? decoder.decode([PlaylistFolder].self, from: data) {
-            folders = decoded
-        } else if let fallback = try? JSONDecoder().decode([PlaylistFolder].self, from: data) {
-            folders = fallback
-        } else {
-            folders = []
+        guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
+        do {
+            let data = try Data(contentsOf: storageURL)
+            let decoder = IncrementalCloudSyncClient.makeDecoder()
+            if let decoded = try? decoder.decode([PlaylistFolder].self, from: data) {
+                folders = decoded
+            } else {
+                folders = try JSONDecoder().decode([PlaylistFolder].self, from: data)
+            }
+            savedFolders = folders
+        } catch {
+            loadFailed = true
+            lastError = error.localizedDescription
         }
     }
 
-    private func save() {
+    func replaceFolders(_ next: [PlaylistFolder]) throws {
+        guard !loadFailed else { throw IncrementalSyncError.invalidLocalState }
+        guard next != savedFolders else { return }
         let dir = storageURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(folders) {
-            try? data.write(to: storageURL, options: [.atomic])
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try IncrementalCloudSyncClient.makeEncoder().encode(next).write(to: storageURL, options: .atomic)
+        savedFolders = next
+        folders = next
+        lastError = nil
+    }
+
+    private func save() {
+        do { try replaceFolders(folders) }
+        catch {
+            folders = savedFolders
+            lastError = error.localizedDescription
         }
     }
 

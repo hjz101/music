@@ -465,13 +465,7 @@ struct IncrementalCloudSyncSheet: View {
     private func runBidirectionalSync() async {
         statusBanner = nil
         errorBanner = nil
-        if let currentTrack = env.playerService.currentTrack {
-            store.recordLivePlayback(
-                track: currentTrack,
-                positionSeconds: env.playerService.currentTime,
-                isPlaying: env.playerService.status == .playing
-            )
-        }
+        // Reading the library must not publish a stale paused position as a new playback event.
         do {
             let result = try await store.syncNow(
                 libraryStore: env.libraryStore,

@@ -431,6 +431,73 @@ public final class LibraryStore {
         return collectionsUpdated
     }
 
+    /// A failed read must never turn an entire collection into deletion markers.
+    func validateSyncSnapshot() throws {
+        let savedFavorites = try modelContext.fetch(FetchDescriptor<FavoriteTrackRecord>())
+        let savedPlaylists = try modelContext.fetch(FetchDescriptor<UserPlaylistRecord>())
+        guard Set(savedFavorites.map(\.trackKey)) == Set(favorites.map(Self.trackKey)),
+              Set(savedPlaylists.map(\.playlistId)) == Set(playlists.map(\.playlistId)) else {
+            throw IncrementalSyncError.invalidLocalState
+        }
+        for playlist in savedPlaylists { _ = try playlist.checkedTracks() }
+    }
+
+    /// Apply complete LWW records in one save, including order and metadata.
+    func applySyncedCollections(_ state: IncrementalSyncState, playlistIDs: [String: String]) throws {
+        let encoder = JSONEncoder()
+        let existing = try modelContext.fetch(FetchDescriptor<FavoriteTrackRecord>())
+        let favoritesByKey = Dictionary(existing.map { ($0.trackKey, $0) }, uniquingKeysWith: { a, _ in a })
+        let playlistsByID = Dictionary(playlists.map { ($0.playlistId, $0) }, uniquingKeysWith: { a, _ in a })
+        var changed = false
+        do {
+            for (key, entry) in state.favorites {
+                guard entry.trackKey == key else { throw IncrementalSyncError.invalidPayload }
+                if entry.isDeleted {
+                    guard let record = favoritesByKey[key] else { continue }
+                    modelContext.delete(record)
+                } else {
+                    guard let track = entry.track?.sanitizedForPersistence(), Self.trackKey(track) == key else {
+                        throw IncrementalSyncError.invalidPayload
+                    }
+                    if let record = favoritesByKey[key] {
+                        guard record.decodedTrack() != track else { continue }
+                        record.trackJSON = try encoder.encode(track)
+                    } else {
+                        modelContext.insert(FavoriteTrackRecord(trackKey: key, trackJSON: try encoder.encode(track)))
+                    }
+                }
+                changed = true
+            }
+            for (key, entry) in state.playlists {
+                guard !key.isEmpty, entry.playlistId == key else { throw IncrementalSyncError.invalidPayload }
+                let id = playlistIDs[key] ?? key
+                let existing = playlistsByID[id]
+                if entry.isDeleted {
+                    guard let existing else { continue }
+                    modelContext.delete(existing)
+                } else {
+                    let tracks = entry.tracks.map { $0.sanitizedForPersistence() }
+                    if let existing, existing.name == entry.name, try existing.checkedTracks() == tracks { continue }
+                    let data = try encoder.encode(tracks)
+                    let record = existing ?? UserPlaylistRecord(playlistId: id, name: entry.name)
+                    record.name = entry.name
+                    record.tracksJSON = data
+                    record.updatedAt = entry.updatedAt
+                    if existing == nil { modelContext.insert(record) }
+                }
+                changed = true
+            }
+            if changed { try modelContext.save() }
+        } catch {
+            if changed {
+                modelContext.rollbackTrackChanges()
+                reload()
+            }
+            throw error
+        }
+        if changed { reload() }
+    }
+
     public func toggleFavorite(_ track: Track) {
         let key = Self.trackKey(track)
         let descriptor = FetchDescriptor<FavoriteTrackRecord>(

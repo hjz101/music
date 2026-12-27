@@ -256,7 +256,7 @@ public final class PluginManager {
                 throw PluginError.invalidScript("订阅列表未包含任何可导入的有效插件")
             }
             let subName = (root["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            upsertSubscription(
+            try upsertSubscription(
                 urlString: url.absoluteString,
                 name: (subName?.isEmpty == false ? subName! : (url.host ?? "插件订阅")),
                 pluginCount: imported.count
@@ -269,9 +269,13 @@ public final class PluginManager {
     }
 
     public func saveSubscriptionURL(_ url: URL, name: String? = nil) {
-        guard (try? Self.validatePluginURL(url)) != nil else { return }
+        try? persistSubscriptionURL(url, name: name)
+    }
+
+    func persistSubscriptionURL(_ url: URL, name: String?) throws {
+        try Self.validatePluginURL(url)
         let display = name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        upsertSubscription(
+        try upsertSubscription(
             urlString: url.absoluteString,
             name: (display?.isEmpty == false ? display! : (url.host ?? "插件订阅")),
             pluginCount: 0,
@@ -308,7 +312,12 @@ public final class PluginManager {
         )
         if let record = try modelContext.fetch(descriptor).first {
             modelContext.delete(record)
-            try modelContext.save()
+            do { try modelContext.save() }
+            catch {
+                modelContext.rollback()
+                reloadRecords()
+                throw error
+            }
             reloadRecords()
         }
     }
@@ -752,12 +761,12 @@ public final class PluginManager {
         name: String,
         pluginCount: Int,
         preserveExistingCount: Bool = false
-    ) {
+    ) throws {
         guard hasSubscriptionEntity else { return }
         let descriptor = FetchDescriptor<PluginSubscriptionRecord>(
             predicate: #Predicate { $0.urlString == urlString }
         )
-        if let existing = (try? modelContext.fetch(descriptor))?.first {
+        if let existing = try modelContext.fetch(descriptor).first {
             existing.name = name
             if !preserveExistingCount {
                 existing.pluginCount = pluginCount
@@ -773,7 +782,12 @@ public final class PluginManager {
                 )
             )
         }
-        try? modelContext.save()
+        do { try modelContext.save() }
+        catch {
+            modelContext.rollback()
+            reloadRecords()
+            throw error
+        }
         reloadRecords()
     }
 

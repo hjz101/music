@@ -17,9 +17,12 @@ extension ModelContext {
             switch record {
             case let row as UserPlaylistRecord:
                 if let original = saved(row) {
+                    row.name = original.name
                     row.tracksJSON = original.tracksJSON
                     row.updatedAt = original.updatedAt
                 }
+            case let row as FavoriteTrackRecord:
+                if let original = saved(row) { row.trackJSON = original.trackJSON }
             case let row as DownloadedTrackRecord:
                 if let original = saved(row) { row.trackJSON = original.trackJSON }
             case let row as PlayHistoryRecord:
@@ -238,9 +241,13 @@ public final class UserPlaylistRecord {
 
     public func decodedTracks() -> [Track] {
         // Key by the payload itself so edits and SwiftData rollbacks both invalidate the cached value.
+        (try? checkedTracks()) ?? []
+    }
+
+    func checkedTracks() throws -> [Track] {
         let data = tracksJSON
         if let decoded, decoded.data == data { return decoded.tracks }
-        let tracks = (try? JSONDecoder().decode([Track].self, from: data)) ?? []
+        let tracks = try JSONDecoder().decode([Track].self, from: data)
         decoded = (data, tracks)
         return tracks
     }

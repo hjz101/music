@@ -533,4 +533,155 @@ struct BatchAA_IncrementalSyncTests {
         #expect(mergeB.addedFavorites == 1)
         #expect(libB.isFavorite(song))
     }
+    @MainActor
+    private func connect(_ stores: IncrementalCloudSyncStore...) throws {
+        for store in stores {
+            store.transportMode = .customServer
+            store.customServerURL = "https://mock.invalid/"
+            try store.saveCustomServerToken("fixture")
+        }
+    }
+
+    @Test("Same names and old tombstones never merge or delete distinct playlist IDs")
+    @MainActor func independentPlaylistIDs() async throws {
+        let client = MockSyncHTTPClient()
+        let (_, left, _, _, _, a, da) = try makeIsolatedStore(httpClient: client)
+        let (_, right, _, _, _, b, db) = try makeIsolatedStore(httpClient: client)
+        try connect(a, b)
+        let one = makeTrack("a", title: "One"), two = makeTrack("b", title: "Two")
+        let first = left.importPlaylist(name: "List", tracks: [one]).playlistId
+        let second = right.importPlaylist(name: "List", tracks: [two]).playlistId
+        try await a.syncNow(libraryStore: left, lyricOffsetsDefaults: da)
+        try await b.syncNow(libraryStore: right, lyricOffsetsDefaults: db)
+        try await a.syncNow(libraryStore: left, lyricOffsetsDefaults: da)
+        for library in [left, right] {
+            #expect(library.playlists.count == 2)
+            #expect(library.playlists.first { $0.playlistId == first }?.decodedTracks() == [one])
+            #expect(library.playlists.first { $0.playlistId == second }?.decodedTracks() == [two])
+        }
+        left.deletePlaylist(id: first)
+        try await a.syncNow(libraryStore: left, lyricOffsetsDefaults: da)
+        try await b.syncNow(libraryStore: right, lyricOffsetsDefaults: db)
+        let replacement = right.importPlaylist(name: "List", tracks: [one, two]).playlistId
+        for _ in 0..<3 {
+            try await b.syncNow(libraryStore: right, lyricOffsetsDefaults: db)
+            try await a.syncNow(libraryStore: left, lyricOffsetsDefaults: da)
+            for library in [left, right] {
+                #expect(Set(library.playlists.map(\.playlistId)) == [second, replacement])
+                #expect(library.playlists.first { $0.playlistId == replacement }?.decodedTracks() == [one, two])
+            }
+        }
+    }
+
+    @Test("Full track order, metadata and folder membership survive repeated sync")
+    @MainActor func orderedPlaylistAndFolderRoundTrip() async throws {
+        let client = MockSyncHTTPClient()
+        let (_, left, _, fa, _, a, da) = try makeIsolatedStore(httpClient: client)
+        let (_, right, _, fb, _, b, db) = try makeIsolatedStore(httpClient: client)
+        try connect(a, b)
+        let one = makeTrack("a", title: "One"), two = makeTrack("b", title: "Two")
+        let first = left.importPlaylist(name: "List", tracks: [one, two]).playlistId
+        let second = left.createPlaylist(name: "Other").playlistId
+        let folder = fa.createFolder(name: "Folder", playlistIds: [first, second])
+        let start = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded() + 30)
+        @MainActor func sync(_ offset: Double) async throws {
+            try await a.syncNow(libraryStore: left, playlistFolderStore: fa, lyricOffsetsDefaults: da, now: start.addingTimeInterval(offset))
+            try await b.syncNow(libraryStore: right, playlistFolderStore: fb, lyricOffsetsDefaults: db, now: start.addingTimeInterval(offset + 1))
+        }
+        try await sync(0)
+        left.moveTracks(fromOffsets: [1], toOffset: 0, inPlaylist: first)
+        let edited = makeTrack("a", title: "Updated")
+        left.updateTrackMetadata(edited)
+        fa.removePlaylist(first, fromFolder: folder.id)
+        fa.addPlaylist(first, toFolder: folder.id)
+        try await sync(2)
+        let key = IncrementalSyncSettingKey.playlistFolder(folderId: folder.id)
+        let stamp = a.localState.settings[key]?.updatedAt
+        try await b.syncNow(libraryStore: right, playlistFolderStore: fb, lyricOffsetsDefaults: db, now: start.addingTimeInterval(4))
+        try await sync(5)
+        #expect(b.localState.settings[key]?.updatedAt == stamp)
+        #expect(fb.folders.first?.id == folder.id)
+        #expect(fb.folders.first?.playlistIds == [second, first])
+        for library in [left, right] {
+            #expect(library.playlists.first { $0.name == "List" }?.decodedTracks() == [two, edited])
+        }
+        #expect(a.localState.playlists[first]?.tracks == [two, edited])
+    }
+
+    @Test("Failed local state write blocks upload and can be retried after storage recovers")
+    @MainActor func failedSyncSave() async throws {
+        let client = MockSyncHTTPClient()
+        let (_, library, _, _, secrets, _, defaults) = try makeIsolatedStore(httpClient: client)
+        let blocked = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: blocked) }
+        try Data([1]).write(to: blocked)
+        let store = IncrementalCloudSyncStore(defaults: defaults, storageURL: blocked.appendingPathComponent("state.json"),
+            secretStore: secrets, client: .init(httpClient: client))
+        try connect(store)
+        library.createPlaylist(name: "A")
+        await #expect(throws: (any Error).self) { try await store.syncNow(libraryStore: library, lyricOffsetsDefaults: defaults) }
+        #expect(store.lastError != nil)
+        #expect(store.lastSyncDate == nil)
+        #expect(!client.requests.contains { $0.method == "PUT" })
+        try FileManager.default.removeItem(at: blocked)
+        try await store.syncNow(libraryStore: library, lyricOffsetsDefaults: defaults)
+        #expect(store.lastError == nil)
+        #expect(store.lastSyncDate != nil)
+        #expect(store.localState.playlists.count == 1)
+    }
+
+    @Test("A legacy alias targets only its original row, even after a same-name replacement")
+    @MainActor func legacyMappingAndFolderOrder() async throws {
+        let client = MockSyncHTTPClient()
+        let (_, library, _, folders, secrets, seed, defaults) = try makeIsolatedStore(httpClient: client)
+        let track = makeTrack("1", title: "Leaf")
+        let id = library.importPlaylist(name: "A", tracks: [track]).playlistId
+        let another = library.createPlaylist(name: "A").playlistId
+        seed.recordPlaylistChange(playlistId: "cloud", name: "A", tracks: [track])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let state = try JSONSerialization.jsonObject(with: IncrementalCloudSyncClient.makeEncoder().encode(seed.localState))
+        try JSONSerialization.data(withJSONObject: ["state": state, "playlistIdMap": ["cloud": id], "folderIdMap": [:]]).write(to: url)
+        let store = IncrementalCloudSyncStore(defaults: defaults, storageURL: url, secretStore: secrets,
+                                               client: .init(httpClient: client))
+        try connect(store)
+        let first = folders.createFolder(name: "One", playlistIds: [id])
+        let second = folders.createFolder(name: "Two", playlistIds: [another])
+        folders.moveFolder(id: second.id, toIndex: 0)
+        try await store.syncNow(libraryStore: library, playlistFolderStore: folders, lyricOffsetsDefaults: defaults)
+        #expect(store.localState.playlists[id] == nil)
+        #expect(library.playlists.contains { $0.playlistId == id })
+        let (_, other, _, target, _, remote, db) = try makeIsolatedStore(httpClient: client)
+        try connect(remote)
+        try await remote.syncNow(libraryStore: other, playlistFolderStore: target, lyricOffsetsDefaults: db)
+        #expect(target.folders.map(\.id) == [second.id, first.id])
+        #expect(target.folders.last?.playlistIds == ["cloud"])
+        other.deletePlaylist(id: "cloud")
+        try await remote.syncNow(libraryStore: other, playlistFolderStore: target, lyricOffsetsDefaults: db)
+        try await store.syncNow(libraryStore: library, playlistFolderStore: folders, lyricOffsetsDefaults: defaults)
+        #expect(library.playlists.map(\.playlistId) == [another])
+    }
+
+    @Test("Unreadable state and missing encryption credentials prevent any upload")
+    @MainActor func failClosedOnReadError() async throws {
+        let client = MockSyncHTTPClient()
+        let (_, library, _, _, secrets, seed, defaults) = try makeIsolatedStore(httpClient: client)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = Data("broken".utf8)
+        try bytes.write(to: url)
+        let store = IncrementalCloudSyncStore(defaults: defaults, storageURL: url, secretStore: secrets,
+                                               client: .init(httpClient: client))
+        try connect(store, seed)
+        store.recordPlaylistChange(playlistId: "A", name: "List", tracks: [])
+        await #expect(throws: IncrementalSyncError.invalidLocalState) {
+            try await store.syncNow(libraryStore: library, lyricOffsetsDefaults: defaults)
+        }
+        #expect(try Data(contentsOf: url) == bytes)
+        seed.encryptionEnabled = true
+        await #expect(throws: IncrementalSyncError.passphraseRequired) {
+            try await seed.syncNow(libraryStore: library, lyricOffsetsDefaults: defaults)
+        }
+        #expect(client.requests.isEmpty)
+    }
 }
