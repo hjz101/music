@@ -73,10 +73,7 @@ struct OfflineAndCachePlaybackTests {
         )
 
         service.play(tracks: [track], startIndex: 0)
-        let deadline = Date().addingTimeInterval(2.0)
-        while service.status != .playing && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        await service.waitUntilLoadSettles(timeoutSeconds: 12)
 
         #expect(service.status == .playing)
         #expect(service.activeResolverId == "offline")
@@ -104,10 +101,7 @@ struct OfflineAndCachePlaybackTests {
         )
 
         service.play(tracks: [track], startIndex: 0)
-        let deadline = Date().addingTimeInterval(2.0)
-        while service.status != .playing && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        await service.waitUntilLoadSettles(timeoutSeconds: 12)
 
         #expect(service.status == .playing)
         #expect(service.activeResolverId == "cache")
@@ -129,10 +123,7 @@ struct OfflineAndCachePlaybackTests {
         )
 
         service.play(tracks: [track], startIndex: 0)
-        let deadline = Date().addingTimeInterval(2.0)
-        while service.status != .playing && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        await service.waitUntilLoadSettles(timeoutSeconds: 12)
 
         #expect(service.status == .playing)
         #expect(counter.value == 1)

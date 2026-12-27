@@ -154,11 +154,7 @@ struct M5NetworkAndPolicyTests {
 
         allowBox.value = true
         manager.resumeAll()
-        let deadline = ContinuousClock.now + .seconds(12)
-        while !manager.isDownloaded(track), .now < deadline {
-            if case .failed = manager.taskStatus(for: track) { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await manager.requireCompletedDownload(for: track)
         #expect(manager.taskStatus(for: track) == .completed)
         #expect(manager.isDownloaded(track) == true)
     }

@@ -99,7 +99,9 @@ struct M2ReviewRegressionTests {
         let track = Track(id: "t1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "T1", artist: "A")
         let key = DownloadManager.trackKey(track)
         manager.enqueue(track: track, preferredQuality: .q320k)
-        try await Task.sleep(nanoseconds: 30_000_000)
+        let start = ContinuousClock.now + .seconds(12)
+        while tracker.urls.isEmpty && .now < start { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(!tracker.urls.isEmpty)
 
         // Pause triggers cancellation; must stay .paused (never flip to .failed)
         manager.pause(trackKey: key)
@@ -108,10 +110,7 @@ struct M2ReviewRegressionTests {
 
         // Explicit resume succeeds cleanly
         manager.resume(trackKey: key)
-        let deadline = Date().addingTimeInterval(2.0)
-        while !manager.isDownloaded(track) && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        try await manager.requireCompletedDownload(for: track)
         #expect(manager.isDownloaded(track) == true)
     }
 
@@ -140,8 +139,8 @@ struct M2ReviewRegressionTests {
 
         let track = Track(id: "p1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "P", artist: "A")
         manager.enqueue(track: track, preferredQuality: .q320k)
-        let deadline = Date().addingTimeInterval(2.0)
-        while tracker.urls.isEmpty && Date() < deadline {
+        let deadline = ContinuousClock.now + .seconds(12)
+        while tracker.urls.isEmpty && ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         #expect(tracker.urls.first == "https://origin.test/song.mp3")

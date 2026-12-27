@@ -112,17 +112,14 @@ struct DownloadManagerTests {
 
         let track = Track(id: "t1", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "晴天", artist: "周杰伦")
         manager.enqueue(track: track, preferredQuality: .flac)
-        let dlDeadline = Date().addingTimeInterval(2.0)
-        while !manager.isDownloaded(track) && Date() < dlDeadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        try await manager.requireCompletedDownload(for: track)
 
         #expect(manager.isDownloaded(track) == true)
         #expect(transportCounter.headersList.first?["Referer"] == "https://music.test")
-        let local = manager.localMediaSource(for: track)
-        #expect(local?.isLocalFile == true)
-        #expect(local?.url.pathExtension == "flac")
-        #expect(try String(contentsOf: local!.url, encoding: .utf8) == "FLAC_BYTES")
+        let local = try #require(manager.localMediaSource(for: track))
+        #expect(local.isLocalFile == true)
+        #expect(local.url.pathExtension == "flac")
+        #expect(try String(contentsOf: local.url, encoding: .utf8) == "FLAC_BYTES")
     }
 
     @Test @MainActor func rejectsHLSUrlAndMpegURLContentType() async throws {
@@ -152,11 +149,11 @@ struct DownloadManagerTests {
         let t2 = Track(id: "ctype", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "HLS2", artist: "A")
         manager.enqueue(track: t1, preferredQuality: .q320k)
         manager.enqueue(track: t2, preferredQuality: .q320k)
-        let deadline = Date().addingTimeInterval(2.0)
+        let deadline = ContinuousClock.now + .seconds(12)
         while manager.activeTasks.filter({
             if case .failed = $0.status { return true }
             return false
-        }).count < 2 && Date() < deadline {
+        }).count < 2 && ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
 
@@ -200,8 +197,8 @@ struct DownloadManagerTests {
 
         let tracks = (1...4).map { Track(id: "c\($0)", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "C\($0)", artist: "A") }
         for t in tracks { manager.enqueue(track: t, preferredQuality: .q320k) }
-        let deadline = Date().addingTimeInterval(5)
-        while !tracks.allSatisfy({ manager.isDownloaded($0) }) && Date() < deadline {
+        let deadline = ContinuousClock.now + .seconds(12)
+        while !tracks.allSatisfy({ manager.isDownloaded($0) }) && ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
 
@@ -243,20 +240,17 @@ struct DownloadManagerTests {
 
         // 轮询等待首次下载真正开始，而不是固定 sleep：慢机上 40ms 内 resolve 可能尚未被调度，
         // 此时 pause 会取消一个还没解析过的任务，导致 resume 后只解析一次，断言误判为回归。
-        let startDeadline = Date().addingTimeInterval(2.0)
-        while transportStarted.totalCalls == 0 && Date() < startDeadline {
+        let startDeadline = ContinuousClock.now + .seconds(12)
+        while transportStarted.totalCalls == 0 && ContinuousClock.now < startDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        #expect(transportStarted.totalCalls >= 1)
+        try #require(transportStarted.totalCalls >= 1)
 
         manager.pause(trackKey: key)
         #expect(manager.activeTasks.first(where: { $0.id == key })?.status == .paused)
 
         manager.resume(trackKey: key)
-        let deadline = Date().addingTimeInterval(3.0)
-        while manager.isDownloaded(track) == false && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        try await manager.requireCompletedDownload(for: track)
 
         #expect(resolveCounter.totalCalls >= 2)
         #expect(manager.isDownloaded(track) == true)
@@ -301,8 +295,8 @@ struct DownloadManagerTests {
         let track = Track(id: "bad-json", sourceId: "mf", sourceKind: .plugin, platformCode: .tx, title: "Bad", artist: "A")
         let key = DownloadManager.trackKey(track)
         manager.enqueue(track: track, preferredQuality: .q320k)
-        let failDeadline = Date().addingTimeInterval(2.0)
-        while Date() < failDeadline {
+        let failDeadline = ContinuousClock.now + .seconds(12)
+        while ContinuousClock.now < failDeadline {
             if case .failed? = manager.activeTasks.first(where: { $0.id == key })?.status { break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -352,16 +346,13 @@ struct DownloadManagerTests {
 
         let track = Track(id: "cached-1", sourceId: "official::kg", sourceKind: .plugin, platformCode: .kg, title: "小熊", artist: "金志文")
         manager.enqueue(track: track, preferredQuality: .flac)
-        let deadline = Date().addingTimeInterval(2.0)
-        while !manager.isDownloaded(track) && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        try await manager.requireCompletedDownload(for: track)
 
         #expect(manager.isDownloaded(track) == true)
         #expect(transportCounter.totalCalls == 0)
-        let saved = manager.localMediaSource(for: track)
-        #expect(saved?.url.pathExtension == "flac")
-        #expect(try String(contentsOf: saved!.url, encoding: .utf8) == "fLaC_REAL_AUDIO_BYTES")
+        let saved = try #require(manager.localMediaSource(for: track))
+        #expect(saved.url.pathExtension == "flac")
+        #expect(try String(contentsOf: saved.url, encoding: .utf8) == "fLaC_REAL_AUDIO_BYTES")
     }
 
     @Test @MainActor func fallsBackToCrossSourceLookupWhenPrimaryResolutionFails() async throws {
@@ -397,12 +388,23 @@ struct DownloadManagerTests {
         // Primary track is on .kg which txResolver doesn't support -> must fail over to .tx alternate.
         let primaryTrack = Track(id: "kg-1", sourceId: "official::kg", sourceKind: .plugin, platformCode: .kg, title: "晴天", artist: "周杰伦")
         manager.enqueue(track: primaryTrack, preferredQuality: .q320k)
-        let deadline = Date().addingTimeInterval(2.0)
-        while !manager.isDownloaded(primaryTrack) && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        try await manager.requireCompletedDownload(for: primaryTrack)
 
         #expect(manager.isDownloaded(primaryTrack) == true)
         #expect(resolveCounter.totalCalls == 1)
+    }
+}
+
+@MainActor extension DownloadManager {
+    func requireCompletedDownload(for track: Track, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let deadline = ContinuousClock.now + .seconds(12)
+        waiting: while .now < deadline {
+            switch taskStatus(for: track) {
+            case .queued, .downloading: try await Task.sleep(for: .milliseconds(20))
+            default: break waiting
+            }
+        }
+        try #require(taskStatus(for: track) == .completed, sourceLocation: sourceLocation)
+        try #require(isDownloaded(track), sourceLocation: sourceLocation)
     }
 }

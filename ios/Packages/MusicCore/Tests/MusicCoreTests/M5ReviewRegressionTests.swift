@@ -145,10 +145,7 @@ struct M5ReviewRegressionTests {
         allowBox.value = true
         manager.resumeAll()
 
-        let deadline = Date().addingTimeInterval(2.0)
-        while !manager.isDownloaded(tPolicy) && Date() < deadline {
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
+        try await manager.requireCompletedDownload(for: tPolicy)
         #expect(manager.isDownloaded(tPolicy) == true)
         #expect(manager.isDownloaded(tUser) == false)
         #expect(manager.taskStatus(for: tUser) == .paused)

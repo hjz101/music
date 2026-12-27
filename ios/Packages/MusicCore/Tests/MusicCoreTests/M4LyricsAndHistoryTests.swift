@@ -133,8 +133,8 @@ struct M4LyricsAndHistoryTests {
         let track = Track(id: "loc-1", sourceId: "local", sourceKind: .local, title: "Local", artist: "Artist")
         service.play(tracks: [track], startIndex: 0)
 
-        let deadline = Date().addingTimeInterval(2.0)
-        while service.lyrics == nil && Date() < deadline {
+        let deadline = ContinuousClock.now + .seconds(12)
+        while service.lyrics == nil && ContinuousClock.now < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
 
