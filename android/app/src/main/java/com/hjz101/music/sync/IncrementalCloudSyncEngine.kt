@@ -1,7 +1,9 @@
 package com.hjz101.music.sync
 
 import com.hjz101.music.model.Track
+import com.hjz101.music.model.UserPlaylist
 import com.hjz101.music.plugin.LogRedactor
+import com.hjz101.music.ui.library.PlaylistFolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -10,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,6 +23,7 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 // MARK: - CRDT Models (100% wire-compatible with docs/sync-server/cloudflare-worker.js & iOS IncrementalCloudSyncEngine.swift)
 
@@ -126,6 +130,7 @@ object IncrementalSyncSettingKey {
     const val LYRIC_OFFSET_PREFIX = "lyricOffset::"
     const val CUSTOM_THEME_SHARE_CODE = "customTheme.shareCode"
     const val PLUGIN_SUBSCRIPTION_PREFIX = "pluginSubscription::"
+    const val FOLDER_ORDER = "playlistFolderOrder"
     const val PLAYLIST_FOLDER_PREFIX = "playlistFolder::"
 
     fun lyricOffset(trackKey: String): String = LYRIC_OFFSET_PREFIX + trackKey
@@ -319,8 +324,10 @@ sealed class IncrementalSyncException(message: String) : Exception(message) {
     class PayloadTooLarge(maxBytes: Int) : IncrementalSyncException("同步数据超过体积上限（最大 ${(maxBytes / (1024 * 1024)).coerceAtLeast(1)} MB）。")
     class HttpError(val code: Int, detail: String) :
         IncrementalSyncException("同步请求失败（HTTP $code）${if (detail.isBlank()) "" else "：${LogRedactor.redact(detail)}"}")
-    class PassphraseRequired : IncrementalSyncException("云端同步文件已加密，请先启用端到端加密并输入同步口令。")
+    class PassphraseRequired : IncrementalSyncException("请先启用端到端加密并输入同步口令。")
     class DecryptionFailed : IncrementalSyncException("云端同步文件解密失败，请检查端到端同步口令是否正确。")
+    class InvalidLocalState : IncrementalSyncException("本地同步记录或资料库读取失败，已停止同步以保护现有数据。")
+    class SyncInProgress : IncrementalSyncException("正在同步，请稍后重试。")
     class InvalidPayload : IncrementalSyncException("无法解析云端同步数据格式。")
 }
 
@@ -344,7 +351,7 @@ data class CloudSyncConfig(
     val deviceName: String = "Android 设备"
 )
 
-class IncrementalCloudSyncClient(
+open class IncrementalCloudSyncClient(
     private val okHttp: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -360,13 +367,13 @@ class IncrementalCloudSyncClient(
 
     // ---- Cloudflare Worker / Self-Hosted Server Transport ----
 
-    suspend fun probeHealth(serverBaseUrl: String): Boolean = withContext(Dispatchers.IO) {
+    open suspend fun probeHealth(serverBaseUrl: String): Boolean = withContext(Dispatchers.IO) {
         val url = buildEndpointUrl(serverBaseUrl, "v1/health")
         val req = Request.Builder().url(url).get().build()
         okHttp.newCall(req).execute().use { it.isSuccessful }
     }
 
-    suspend fun fetchStateFromServer(
+    open suspend fun fetchStateFromServer(
         serverBaseUrl: String,
         bearerToken: String,
         passphrase: String? = null
@@ -375,7 +382,7 @@ class IncrementalCloudSyncClient(
         decodePayload(raw, passphrase) { json.decodeFromString(it) }
     }
 
-    suspend fun pushStateToServer(
+    open suspend fun pushStateToServer(
         state: IncrementalSyncState,
         serverBaseUrl: String,
         bearerToken: String,
@@ -385,7 +392,7 @@ class IncrementalCloudSyncClient(
         putToServer(serverBaseUrl, "v1/sync/state", bearerToken, wire, ct)
     }
 
-    suspend fun fetchLivePlaybackFromServer(
+    open suspend fun fetchLivePlaybackFromServer(
         serverBaseUrl: String,
         bearerToken: String,
         passphrase: String? = null
@@ -394,7 +401,7 @@ class IncrementalCloudSyncClient(
         decodePayload(raw, passphrase) { json.decodeFromString(it) }
     }
 
-    suspend fun pushLivePlaybackToServer(
+    open suspend fun pushLivePlaybackToServer(
         playback: LivePlaybackHandoffState,
         serverBaseUrl: String,
         bearerToken: String,
@@ -406,7 +413,7 @@ class IncrementalCloudSyncClient(
 
     // ---- WebDAV Zero-Server Transport ----
 
-    suspend fun fetchStateFromWebDav(
+    open suspend fun fetchStateFromWebDav(
         baseUrl: String,
         username: String,
         password: String,
@@ -416,7 +423,7 @@ class IncrementalCloudSyncClient(
         decodePayload(raw, passphrase) { json.decodeFromString(it) }
     }
 
-    suspend fun pushStateToWebDav(
+    open suspend fun pushStateToWebDav(
         state: IncrementalSyncState,
         baseUrl: String,
         username: String,
@@ -427,7 +434,7 @@ class IncrementalCloudSyncClient(
         putToWebDav(baseUrl, WEBDAV_STATE_RELATIVE_PATH, username, password, wire, ct)
     }
 
-    suspend fun fetchLivePlaybackFromWebDav(
+    open suspend fun fetchLivePlaybackFromWebDav(
         baseUrl: String,
         username: String,
         password: String,
@@ -437,7 +444,7 @@ class IncrementalCloudSyncClient(
         decodePayload(raw, passphrase) { json.decodeFromString(it) }
     }
 
-    suspend fun pushLivePlaybackToWebDav(
+    open suspend fun pushLivePlaybackToWebDav(
         playback: LivePlaybackHandoffState,
         baseUrl: String,
         username: String,
@@ -605,6 +612,47 @@ class IncrementalCloudSyncClient(
     }
 }
 
+// MARK: - Portable Folder & Persisted Envelope (aligned with iOS 2ccc048)
+
+@Serializable
+data class SyncedPlaylistFolder(
+    val id: String,
+    val name: String,
+    val icon: String = "folder.fill",
+    val accentHex: String = "#6366F1",
+    val playlistIds: List<String> = emptyList(),
+    val createdAt: String? = null,
+    val createdAtMs: Long? = null
+) {
+    fun toPlaylistFolder(resolvedId: String = id, resolvedPlaylistIds: List<String> = playlistIds): PlaylistFolder =
+        PlaylistFolder(
+            id = resolvedId,
+            name = name,
+            accentHex = accentHex,
+            playlistIds = resolvedPlaylistIds,
+            createdAtMs = createdAtMs
+                ?: createdAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+                ?: System.currentTimeMillis()
+        )
+}
+
+@Serializable
+data class PersistedSyncEnvelope(
+    val state: IncrementalSyncState,
+    val playlistIdMap: Map<String, String> = emptyMap(),
+    val folderIdMap: Map<String, String> = emptyMap()
+)
+
+data class AppliedSyncCollections(
+    val activeFavorites: List<Track>,
+    val deletedFavoriteKeys: Set<String>,
+    val activePlaylists: List<UserPlaylist>,
+    val deletedPlaylistIds: Set<String>,
+    val folders: List<PlaylistFolder>,
+    val lyricOffsets: Map<String, Double>,
+    val customThemeShareCode: String?
+)
+
 // MARK: - Persistent Local CRDT Store
 
 class IncrementalCloudSyncStore(
@@ -612,8 +660,16 @@ class IncrementalCloudSyncStore(
     private val client: IncrementalCloudSyncClient = IncrementalCloudSyncClient()
 ) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
+    private val compactJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val configFile = File(storageDir, "cloud_sync_config.json")
     private val stateFile = File(storageDir, "cloud_sync_crdt_state.json")
+
+    private val syncInProgressFlag = AtomicBoolean(false)
+    private var _envelopeUnreadable: Boolean = false
+    val envelopeUnreadable: Boolean get() = _envelopeUnreadable
+
+    private val playlistIdMap = linkedMapOf<String, String>() // crdtPlaylistId -> localPlaylistId
+    private val folderIdMap = linkedMapOf<String, String>()   // crdtFolderId -> localFolderId
 
     private val _config = MutableStateFlow(CloudSyncConfig())
     val config: StateFlow<CloudSyncConfig> = _config.asStateFlow()
@@ -626,27 +682,76 @@ class IncrementalCloudSyncStore(
     private val _lastRemotePlayback = MutableStateFlow<LivePlaybackHandoffState?>(null)
     val lastRemotePlayback: StateFlow<LivePlaybackHandoffState?> = _lastRemotePlayback.asStateFlow()
 
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    val playlistIdMapSnapshot: Map<String, String> get() = playlistIdMap.toMap()
+    val folderIdMapSnapshot: Map<String, String> get() = folderIdMap.toMap()
+
     init {
         storageDir.mkdirs()
         if (configFile.exists()) {
-            runCatching { _config.value = json.decodeFromString(configFile.readText()) }
+            runCatching { _config.value = json.decodeFromString<CloudSyncConfig>(configFile.readText(Charsets.UTF_8)) }
         }
-        if (stateFile.exists()) {
-            runCatching { _state.value = json.decodeFromString(stateFile.readText()) }
-        } else {
-            _state.value = IncrementalSyncState(
-                deviceId = _config.value.deviceId,
-                deviceName = _config.value.deviceName
-            )
-        }
+        loadEnvelope()
     }
 
     fun updateConfig(updated: CloudSyncConfig) {
         _config.value = updated
-        persistFile(configFile, json.encodeToString(updated))
+        runCatching { writeAtomicText(configFile, json.encodeToString(updated)) }
+            .onFailure { _lastError.value = it.message }
     }
 
+    /**
+     * Seeds legacy canonical->local ID mappings (e.g. from older releases or migration tests).
+     */
+    fun seedAliasMaps(
+        playlistAliases: Map<String, String> = emptyMap(),
+        folderAliases: Map<String, String> = emptyMap()
+    ) {
+        playlistIdMap.clear()
+        playlistIdMap.putAll(playlistAliases)
+        folderIdMap.clear()
+        folderIdMap.putAll(folderAliases)
+        persistEnvelopeSafe()
+    }
+
+    fun canonicalPlaylistId(localId: String): String {
+        if (_state.value.playlists.containsKey(localId)) return localId
+        return playlistIdMap.entries
+            .filter { it.value == localId }
+            .minOfOrNull { it.key }
+            ?: localId
+    }
+
+    fun canonicalFolderId(localId: String): String {
+        val directKey = IncrementalSyncSettingKey.playlistFolder(localId)
+        if (_state.value.settings.containsKey(directKey)) return localId
+        return folderIdMap.entries
+            .filter { it.value == localId }
+            .minOfOrNull { it.key }
+            ?: localId
+    }
+
+    private fun portableFolder(folder: PlaylistFolder, canonicalId: String): SyncedPlaylistFolder =
+        SyncedPlaylistFolder(
+            id = canonicalId,
+            name = folder.name,
+            icon = "folder.fill",
+            accentHex = folder.accentHex,
+            playlistIds = folder.playlistIds.map { canonicalPlaylistId(it) },
+            createdAt = Instant.ofEpochMilli(folder.createdAtMs).toString(),
+            createdAtMs = folder.createdAtMs
+        )
+
     fun recordFavorite(track: Track, isFavorite: Boolean) {
+        if (_envelopeUnreadable) {
+            _lastError.value = IncrementalSyncException.InvalidLocalState().message
+            return
+        }
         val now = Instant.now().toString()
         val cfg = _config.value
         val entry = LwwFavoriteEntry(
@@ -656,34 +761,101 @@ class IncrementalCloudSyncStore(
             updatedAt = now,
             updatedByDeviceId = cfg.deviceId
         )
-        val next = _state.value.copy(
+        _state.value = _state.value.copy(
             favorites = _state.value.favorites + (track.stableKey to entry),
             lastSyncedAt = now
         )
-        _state.value = next
-        persistFile(stateFile, json.encodeToString(next))
+        persistEnvelopeSafe()
     }
 
     fun recordPlaylist(playlistId: String, name: String, tracks: List<Track>, isDeleted: Boolean = false) {
+        if (_envelopeUnreadable) {
+            _lastError.value = IncrementalSyncException.InvalidLocalState().message
+            return
+        }
         val now = Instant.now().toString()
         val cfg = _config.value
+        val canonicalId = canonicalPlaylistId(playlistId)
         val entry = LwwPlaylistEntry(
-            playlistId = playlistId,
+            playlistId = canonicalId,
             name = name,
             tracks = if (isDeleted) emptyList() else tracks.map { it.copy(rawPayloadJson = null) },
             isDeleted = isDeleted,
             updatedAt = now,
             updatedByDeviceId = cfg.deviceId
         )
-        val next = _state.value.copy(
-            playlists = _state.value.playlists + (playlistId to entry),
+        _state.value = _state.value.copy(
+            playlists = _state.value.playlists + (canonicalId to entry),
             lastSyncedAt = now
         )
-        _state.value = next
-        persistFile(stateFile, json.encodeToString(next))
+        persistEnvelopeSafe()
+    }
+
+    fun recordFolder(folder: PlaylistFolder, isDeleted: Boolean = false) {
+        if (_envelopeUnreadable) {
+            _lastError.value = IncrementalSyncException.InvalidLocalState().message
+            return
+        }
+        val now = Instant.now().toString()
+        val cfg = _config.value
+        val canonicalId = canonicalFolderId(folder.id)
+        val key = IncrementalSyncSettingKey.playlistFolder(canonicalId)
+        val entry = if (isDeleted) {
+            LwwKeyValueEntry(
+                key = key,
+                value = null,
+                isDeleted = true,
+                updatedAt = now,
+                updatedByDeviceId = cfg.deviceId
+            )
+        } else {
+            val portable = portableFolder(folder, canonicalId)
+            LwwKeyValueEntry(
+                key = key,
+                value = compactJson.encodeToString(portable),
+                isDeleted = false,
+                updatedAt = now,
+                updatedByDeviceId = cfg.deviceId
+            )
+        }
+        _state.value = _state.value.copy(
+            settings = _state.value.settings + (key to entry),
+            lastSyncedAt = now
+        )
+        persistEnvelopeSafe()
+    }
+
+    fun recordFolderOrder(orderedLocalFolderIds: List<String>, now: String = Instant.now().toString()) {
+        if (_envelopeUnreadable) {
+            _lastError.value = IncrementalSyncException.InvalidLocalState().message
+            return
+        }
+        val canonicalOrder = orderedLocalFolderIds.map { canonicalFolderId(it) }
+        val encoded = compactJson.encodeToString(canonicalOrder)
+        val key = IncrementalSyncSettingKey.FOLDER_ORDER
+        val existing = _state.value.settings[key]
+        if (canonicalOrder.isEmpty() && existing == null) return
+        if (existing != null && !existing.isDeleted && existing.value == encoded) return
+        val cfg = _config.value
+        val entry = LwwKeyValueEntry(
+            key = key,
+            value = encoded,
+            isDeleted = false,
+            updatedAt = now,
+            updatedByDeviceId = cfg.deviceId
+        )
+        _state.value = _state.value.copy(
+            settings = _state.value.settings + (key to entry),
+            lastSyncedAt = now
+        )
+        persistEnvelopeSafe()
     }
 
     fun recordSetting(key: String, value: String?, isDeleted: Boolean = false) {
+        if (_envelopeUnreadable) {
+            _lastError.value = IncrementalSyncException.InvalidLocalState().message
+            return
+        }
         val now = Instant.now().toString()
         val cfg = _config.value
         val entry = LwwKeyValueEntry(
@@ -693,46 +865,411 @@ class IncrementalCloudSyncStore(
             updatedAt = now,
             updatedByDeviceId = cfg.deviceId
         )
-        val next = _state.value.copy(
+        _state.value = _state.value.copy(
             settings = _state.value.settings + (key to entry),
             lastSyncedAt = now
         )
-        _state.value = next
-        persistFile(stateFile, json.encodeToString(next))
+        persistEnvelopeSafe()
     }
 
-    suspend fun syncNow(): IncrementalSyncMergeResult {
+    /**
+     * Captures local favorites, playlists (preserving canonical IDs, alias deduplication, and
+     * deterministic track order), and playlist folders + `FOLDER_ORDER` into the CRDT log.
+     */
+    fun captureSnapshot(
+        favorites: List<Track>? = null,
+        playlists: List<UserPlaylist>? = null,
+        folders: List<PlaylistFolder>? = null,
+        now: String = Instant.now().toString()
+    ): Boolean {
+        if (_envelopeUnreadable) throw IncrementalSyncException.InvalidLocalState()
         val cfg = _config.value
-        val pass = cfg.e2eePassphrase.takeIf { cfg.e2eeEnabled && it.isNotBlank() }
-        val remote = when (cfg.transportMode) {
-            SyncTransportMode.CUSTOM_SERVER ->
-                client.fetchStateFromServer(cfg.serverBaseUrl, cfg.bearerToken, pass)
-            SyncTransportMode.WEBDAV ->
-                client.fetchStateFromWebDav(cfg.webDavBaseUrl, cfg.webDavUsername, cfg.webDavPassword, pass)
+        val current = _state.value
+        val nextFavorites = current.favorites.toMutableMap()
+        val nextPlaylists = current.playlists.toMutableMap()
+        val nextSettings = current.settings.toMutableMap()
+        var mutated = false
+
+        if (favorites != null) {
+            val seenFavKeys = linkedSetOf<String>()
+            for (track in favorites) {
+                val key = track.stableKey
+                seenFavKeys.add(key)
+                val existing = nextFavorites[key]
+                val sanitized = track.copy(rawPayloadJson = null)
+                if (existing == null || existing.isDeleted || existing.track != sanitized) {
+                    nextFavorites[key] = LwwFavoriteEntry(
+                        trackKey = key,
+                        track = sanitized,
+                        isDeleted = false,
+                        updatedAt = now,
+                        updatedByDeviceId = cfg.deviceId
+                    )
+                    mutated = true
+                }
+            }
+            for ((key, existing) in nextFavorites.toMap()) {
+                if (!existing.isDeleted && key !in seenFavKeys) {
+                    nextFavorites[key] = LwwFavoriteEntry(
+                        trackKey = key,
+                        track = null,
+                        isDeleted = true,
+                        updatedAt = now,
+                        updatedByDeviceId = cfg.deviceId
+                    )
+                    mutated = true
+                }
+            }
         }
 
-        val result = if (remote != null) {
-            IncrementalSyncMerger.merge(_state.value, remote)
-        } else {
-            IncrementalSyncMergeResult(_state.value, 0, 0, 0, 0, null)
+        if (playlists != null) {
+            // Preserve stable identity when old releases mapped multiple remote IDs to the same local row.
+            val seenCanonicalPlaylistIds = linkedSetOf<String>()
+            val aliases = playlistIdMap.keys.groupBy { playlistIdMap[it] ?: it }
+            for ((localId, keys) in aliases) {
+                if (keys.size > 1 || nextPlaylists.containsKey(localId)) {
+                    val owner = if (nextPlaylists.containsKey(localId)) localId else keys.sorted().first()
+                    for (key in keys) {
+                        if (key != owner) seenCanonicalPlaylistIds.add(key)
+                    }
+                }
+            }
+            for (record in playlists) {
+                val canonicalId = canonicalPlaylistId(record.id)
+                seenCanonicalPlaylistIds.add(canonicalId)
+                val sanitizedTracks = record.tracks.map { it.copy(rawPayloadJson = null) }
+                val existing = nextPlaylists[canonicalId]
+                val existingKeys = existing?.tracks?.map { it.stableKey }
+                val desiredKeys = sanitizedTracks.map { it.stableKey }
+                if (existing == null || existing.isDeleted || existing.name != record.name || existingKeys != desiredKeys) {
+                    nextPlaylists[canonicalId] = LwwPlaylistEntry(
+                        playlistId = canonicalId,
+                        name = record.name,
+                        tracks = sanitizedTracks,
+                        isDeleted = false,
+                        updatedAt = now,
+                        updatedByDeviceId = cfg.deviceId
+                    )
+                    mutated = true
+                }
+            }
+            for ((canonicalId, existing) in nextPlaylists.toMap()) {
+                if (!existing.isDeleted && canonicalId !in seenCanonicalPlaylistIds) {
+                    nextPlaylists[canonicalId] = LwwPlaylistEntry(
+                        playlistId = canonicalId,
+                        name = existing.name,
+                        tracks = emptyList(),
+                        isDeleted = true,
+                        updatedAt = now,
+                        updatedByDeviceId = cfg.deviceId
+                    )
+                    mutated = true
+                }
+            }
         }
 
-        val updatedState = result.merged.copy(lastSyncedAt = Instant.now().toString())
-        when (cfg.transportMode) {
-            SyncTransportMode.CUSTOM_SERVER ->
-                client.pushStateToServer(updatedState, cfg.serverBaseUrl, cfg.bearerToken, pass)
-            SyncTransportMode.WEBDAV ->
-                client.pushStateToWebDav(updatedState, cfg.webDavBaseUrl, cfg.webDavUsername, cfg.webDavPassword, pass)
+        if (folders != null) {
+            val seenFolderKeys = linkedSetOf<String>()
+            for (folder in folders) {
+                val canonicalId = canonicalFolderId(folder.id)
+                val key = IncrementalSyncSettingKey.playlistFolder(canonicalId)
+                seenFolderKeys.add(key)
+                val portable = portableFolder(folder, canonicalId)
+                val previous = nextSettings[key]
+                val unchanged = if (previous != null && !previous.isDeleted && previous.value != null) {
+                    val saved = runCatching { json.decodeFromString<SyncedPlaylistFolder>(previous.value) }.getOrNull()
+                    saved != null &&
+                        saved.id == portable.id &&
+                        saved.playlistIds == portable.playlistIds &&
+                        saved.name == portable.name &&
+                        saved.icon == portable.icon &&
+                        saved.accentHex == portable.accentHex
+                } else {
+                    false
+                }
+                if (unchanged) continue
+                val encoded = compactJson.encodeToString(portable)
+                if (previous == null || previous.isDeleted || previous.value != encoded) {
+                    nextSettings[key] = LwwKeyValueEntry(
+                        key = key,
+                        value = encoded,
+                        isDeleted = false,
+                        updatedAt = now,
+                        updatedByDeviceId = cfg.deviceId
+                    )
+                    mutated = true
+                }
+            }
+
+            val order = folders.map { canonicalFolderId(it.id) }
+            val orderKey = IncrementalSyncSettingKey.FOLDER_ORDER
+            if (order.isNotEmpty() || nextSettings.containsKey(orderKey)) {
+                val encodedOrder = compactJson.encodeToString(order)
+                val existingOrder = nextSettings[orderKey]
+                if (existingOrder == null || existingOrder.isDeleted || existingOrder.value != encodedOrder) {
+                    nextSettings[orderKey] = LwwKeyValueEntry(
+                        key = orderKey,
+                        value = encodedOrder,
+                        isDeleted = false,
+                        updatedAt = now,
+                        updatedByDeviceId = cfg.deviceId
+                    )
+                    mutated = true
+                }
+            }
+
+            for ((key, existing) in nextSettings.toMap()) {
+                if (key.startsWith(IncrementalSyncSettingKey.PLAYLIST_FOLDER_PREFIX) &&
+                    !existing.isDeleted &&
+                    key !in seenFolderKeys
+                ) {
+                    nextSettings[key] = LwwKeyValueEntry(
+                        key = key,
+                        value = null,
+                        isDeleted = true,
+                        updatedAt = now,
+                        updatedByDeviceId = cfg.deviceId
+                    )
+                    mutated = true
+                }
+            }
         }
-        _state.value = updatedState
-        result.remotePlaybackAvailable?.let { _lastRemotePlayback.value = it }
-        persistFile(stateFile, json.encodeToString(updatedState))
-        return result.copy(merged = updatedState)
+
+        if (mutated) {
+            _state.value = current.copy(
+                favorites = nextFavorites,
+                playlists = nextPlaylists,
+                settings = nextSettings
+            )
+            writeEnvelope()
+        }
+        return mutated
+    }
+
+    /**
+     * Resolves merged CRDT state into deterministic local collections:
+     * - Preserves non-colliding canonical playlist aliases and deterministic track ordering
+     * - Resolves competing playlist folder memberships newest-first (exclusive membership)
+     * - Applies `FOLDER_ORDER` (`playlistFolderOrder`) with deterministic tie-breaking
+     */
+    fun applyMergedState(
+        mergedState: IncrementalSyncState,
+        existingFolders: List<PlaylistFolder> = emptyList()
+    ): AppliedSyncCollections {
+        // 1. Preserve valid non-colliding aliases from older releases; new imports use canonical IDs directly.
+        val mappedPlaylistIds = linkedMapOf<String, String>()
+        val occupied = mergedState.playlists.keys.toMutableSet()
+        for (key in playlistIdMap.keys.sorted()) {
+            val localId = playlistIdMap[key] ?: continue
+            if (mergedState.playlists[key]?.isDeleted == false && occupied.add(localId)) {
+                mappedPlaylistIds[key] = localId
+            }
+        }
+
+        // 2. Favorites (deterministic order by trackKey)
+        val activeFavorites = mutableListOf<Track>()
+        val deletedFavoriteKeys = linkedSetOf<String>()
+        for (key in mergedState.favorites.keys.sorted()) {
+            val entry = mergedState.favorites[key] ?: continue
+            if (entry.isDeleted) {
+                deletedFavoriteKeys.add(key)
+            } else if (entry.track != null) {
+                activeFavorites.add(entry.track.copy(rawPayloadJson = null))
+            }
+        }
+
+        // 3. Playlists (deterministic order by canonical ID, preserving exact track ordering)
+        val activePlaylists = mutableListOf<UserPlaylist>()
+        val deletedPlaylistIds = linkedSetOf<String>()
+        for (canonicalId in mergedState.playlists.keys.sorted()) {
+            val entry = mergedState.playlists[canonicalId] ?: continue
+            if (entry.isDeleted) {
+                val targetLocalId = playlistIdMap[canonicalId]
+                    ?.takeIf { occupied.add(it) }
+                    ?: canonicalId
+                deletedPlaylistIds.add(targetLocalId)
+            } else {
+                val resolvedId = mappedPlaylistIds[canonicalId] ?: canonicalId
+                activePlaylists.add(
+                    UserPlaylist(
+                        id = resolvedId,
+                        name = entry.name,
+                        tracks = entry.tracks.map { it.copy(rawPayloadJson = null) }
+                    )
+                )
+            }
+        }
+
+        // 4. Playlist folders: resolve competing playlist memberships newest-first, then sort by FOLDER_ORDER.
+        val prefix = IncrementalSyncSettingKey.PLAYLIST_FOLDER_PREFIX
+        val folderEntries = mergedState.settings.entries
+            .filter { it.key.startsWith(prefix) }
+            .sortedWith(
+                compareByDescending<Map.Entry<String, LwwKeyValueEntry>> {
+                    IncrementalSyncMerger.parseInstant(it.value.updatedAt)
+                }.thenBy { it.key }
+            )
+
+        val folders = existingFolders.toMutableList()
+        val claimedPlaylists = linkedSetOf<String>()
+        val nextFolderMap = LinkedHashMap(folderIdMap)
+
+        for ((key, entry) in folderEntries) {
+            val canonicalFolderId = key.removePrefix(prefix)
+            if (canonicalFolderId.isEmpty()) throw IncrementalSyncException.InvalidPayload()
+            val localFolderId = folderIdMap[canonicalFolderId] ?: canonicalFolderId
+            if (entry.isDeleted) {
+                folders.removeAll { it.id == localFolderId }
+                nextFolderMap.remove(canonicalFolderId)
+                continue
+            }
+            val rawValue = entry.value ?: throw IncrementalSyncException.InvalidPayload()
+            val decodedFolder = runCatching { json.decodeFromString<SyncedPlaylistFolder>(rawValue) }
+                .getOrElse { throw IncrementalSyncException.InvalidPayload() }
+            val resolvedMemberIds = decodedFolder.playlistIds
+                .filter { pid -> mergedState.playlists[pid]?.isDeleted != true }
+                .map { pid -> mappedPlaylistIds[pid] ?: pid }
+                .filter { resolvedPid -> claimedPlaylists.add(resolvedPid) }
+
+            val nextFolder = decodedFolder.toPlaylistFolder(
+                resolvedId = localFolderId,
+                resolvedPlaylistIds = resolvedMemberIds
+            )
+            val idx = folders.indexOfFirst { it.id == localFolderId }
+            if (idx >= 0) folders[idx] = nextFolder else folders.add(nextFolder)
+        }
+
+        val orderEntry = mergedState.settings[IncrementalSyncSettingKey.FOLDER_ORDER]
+        if (orderEntry != null && !orderEntry.isDeleted && orderEntry.value != null) {
+            val rawOrder = runCatching { json.decodeFromString<List<String>>(orderEntry.value) }
+                .getOrElse { throw IncrementalSyncException.InvalidPayload() }
+            val localOrder = rawOrder.map { nextFolderMap[it] ?: it }
+            val ranks = linkedMapOf<String, Int>()
+            localOrder.forEachIndexed { idx, id ->
+                if (!ranks.containsKey(id)) ranks[id] = idx
+            }
+            folders.sortWith(compareBy<PlaylistFolder> { ranks[it.id] ?: Int.MAX_VALUE }.thenBy { it.id })
+        }
+
+        // 5. Lyric offsets & custom theme
+        val lyricOffsets = linkedMapOf<String, Double>()
+        for ((key, entry) in mergedState.settings) {
+            if (!entry.isDeleted && key.startsWith(IncrementalSyncSettingKey.LYRIC_OFFSET_PREFIX)) {
+                val trackKey = key.removePrefix(IncrementalSyncSettingKey.LYRIC_OFFSET_PREFIX)
+                val offset = entry.value?.toDoubleOrNull()
+                if (trackKey.isNotEmpty() && offset != null && offset.isFinite()) {
+                    lyricOffsets[trackKey] = offset
+                }
+            }
+        }
+        val themeCode = mergedState.settings[IncrementalSyncSettingKey.CUSTOM_THEME_SHARE_CODE]
+            ?.takeIf { !it.isDeleted }
+            ?.value
+
+        playlistIdMap.clear()
+        playlistIdMap.putAll(mappedPlaylistIds)
+        folderIdMap.clear()
+        folderIdMap.putAll(nextFolderMap)
+
+        return AppliedSyncCollections(
+            activeFavorites = activeFavorites,
+            deletedFavoriteKeys = deletedFavoriteKeys,
+            activePlaylists = activePlaylists,
+            deletedPlaylistIds = deletedPlaylistIds,
+            folders = folders,
+            lyricOffsets = lyricOffsets,
+            customThemeShareCode = themeCode
+        )
+    }
+
+    suspend fun syncNow(
+        localFavorites: List<Track>? = null,
+        localPlaylists: List<UserPlaylist>? = null,
+        localFolders: List<PlaylistFolder>? = null,
+        onApplyCollections: (suspend (AppliedSyncCollections) -> Unit)? = null,
+        now: String = Instant.now().toString()
+    ): IncrementalSyncMergeResult {
+        if (!syncInProgressFlag.compareAndSet(false, true)) {
+            throw IncrementalSyncException.SyncInProgress()
+        }
+        _isSyncing.value = true
+        _lastError.value = null
+        try {
+            if (_envelopeUnreadable) {
+                throw IncrementalSyncException.InvalidLocalState()
+            }
+            writeEnvelope()
+
+            val cfg = _config.value
+            val pass = effectivePassphrase(cfg)
+            val remote = when (cfg.transportMode) {
+                SyncTransportMode.CUSTOM_SERVER ->
+                    client.fetchStateFromServer(cfg.serverBaseUrl, cfg.bearerToken, pass)
+                SyncTransportMode.WEBDAV ->
+                    client.fetchStateFromWebDav(cfg.webDavBaseUrl, cfg.webDavUsername, cfg.webDavPassword, pass)
+            }
+
+            // Capture local changes after network GET so edits during a slow fetch are not overwritten.
+            if (localFavorites != null || localPlaylists != null || localFolders != null) {
+                captureSnapshot(
+                    favorites = localFavorites,
+                    playlists = localPlaylists,
+                    folders = localFolders,
+                    now = now
+                )
+            }
+
+            val result = if (remote != null) {
+                IncrementalSyncMerger.merge(_state.value, remote)
+            } else {
+                IncrementalSyncMergeResult(_state.value, 0, 0, 0, 0, null)
+            }
+
+            val updatedState = result.merged.copy(
+                lastSyncedAt = now,
+                deviceId = cfg.deviceId,
+                deviceName = cfg.deviceName
+            )
+
+            // Validate and apply merged collections before committing or pushing.
+            val applied = applyMergedState(updatedState, existingFolders = localFolders.orEmpty())
+            onApplyCollections?.invoke(applied)
+
+            // Preserve applied baseline before upload so a retry cannot misread merged changes as local edits.
+            val previousSync = _state.value.lastSyncedAt
+            _state.value = updatedState.copy(lastSyncedAt = previousSync)
+            writeEnvelope()
+
+            when (cfg.transportMode) {
+                SyncTransportMode.CUSTOM_SERVER ->
+                    client.pushStateToServer(updatedState, cfg.serverBaseUrl, cfg.bearerToken, pass)
+                SyncTransportMode.WEBDAV ->
+                    client.pushStateToWebDav(updatedState, cfg.webDavBaseUrl, cfg.webDavUsername, cfg.webDavPassword, pass)
+            }
+
+            _state.value = updatedState
+            try {
+                writeEnvelope()
+            } catch (err: Throwable) {
+                _state.value = updatedState.copy(lastSyncedAt = previousSync)
+                throw err
+            }
+
+            result.remotePlaybackAvailable?.let { _lastRemotePlayback.value = it }
+            return result.copy(merged = updatedState)
+        } catch (err: Throwable) {
+            _lastError.value = err.message
+            throw err
+        } finally {
+            _isSyncing.value = false
+            syncInProgressFlag.set(false)
+        }
     }
 
     suspend fun pushLivePlayback(track: Track, positionSeconds: Double, isPlaying: Boolean) {
+        if (_envelopeUnreadable) throw IncrementalSyncException.InvalidLocalState()
         val cfg = _config.value
-        val pass = cfg.e2eePassphrase.takeIf { cfg.e2eeEnabled && it.isNotBlank() }
+        val pass = effectivePassphrase(cfg)
         val pb = LivePlaybackHandoffState(
             deviceId = cfg.deviceId,
             deviceName = cfg.deviceName,
@@ -747,14 +1284,13 @@ class IncrementalCloudSyncStore(
             SyncTransportMode.WEBDAV ->
                 client.pushLivePlaybackToWebDav(pb, cfg.webDavBaseUrl, cfg.webDavUsername, cfg.webDavPassword, pass)
         }
-        val next = _state.value.copy(livePlayback = pb)
-        _state.value = next
-        persistFile(stateFile, json.encodeToString(next))
+        _state.value = _state.value.copy(livePlayback = pb)
+        writeEnvelope()
     }
 
     suspend fun pullLivePlayback(): LivePlaybackHandoffState? {
         val cfg = _config.value
-        val pass = cfg.e2eePassphrase.takeIf { cfg.e2eeEnabled && it.isNotBlank() }
+        val pass = effectivePassphrase(cfg)
         val remote = when (cfg.transportMode) {
             SyncTransportMode.CUSTOM_SERVER ->
                 client.fetchLivePlaybackFromServer(cfg.serverBaseUrl, cfg.bearerToken, pass)
@@ -765,14 +1301,82 @@ class IncrementalCloudSyncStore(
         return remote
     }
 
-    private fun persistFile(file: File, content: String) {
-        runCatching {
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(content)
-            if (!tmp.renameTo(file)) {
-                file.writeText(content)
-                tmp.delete()
-            }
+    private fun effectivePassphrase(cfg: CloudSyncConfig): String? {
+        if (!cfg.e2eeEnabled) return null
+        val pass = cfg.e2eePassphrase.trim()
+        if (pass.isEmpty()) throw IncrementalSyncException.PassphraseRequired()
+        return pass
+    }
+
+    private fun loadEnvelope() {
+        if (!stateFile.exists()) {
+            _state.value = IncrementalSyncState(
+                deviceId = _config.value.deviceId,
+                deviceName = _config.value.deviceName
+            )
+            return
+        }
+        val raw = runCatching { stateFile.readText(Charsets.UTF_8) }.getOrNull()
+        if (raw.isNullOrBlank()) {
+            markEnvelopeUnreadable()
+            return
+        }
+        val parsedRoot = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        if (parsedRoot == null) {
+            markEnvelopeUnreadable()
+            return
+        }
+        val restoredEnvelope = if (parsedRoot.containsKey("state")) {
+            runCatching { json.decodeFromString<PersistedSyncEnvelope>(raw) }.getOrNull()
+        } else {
+            runCatching {
+                val legacyState = json.decodeFromString<IncrementalSyncState>(raw)
+                PersistedSyncEnvelope(state = legacyState)
+            }.getOrNull()
+        }
+        if (restoredEnvelope == null) {
+            markEnvelopeUnreadable()
+            return
+        }
+        _state.value = restoredEnvelope.state.copy(
+            deviceId = _config.value.deviceId,
+            deviceName = _config.value.deviceName
+        )
+        playlistIdMap.clear()
+        playlistIdMap.putAll(restoredEnvelope.playlistIdMap)
+        folderIdMap.clear()
+        folderIdMap.putAll(restoredEnvelope.folderIdMap)
+    }
+
+    private fun markEnvelopeUnreadable() {
+        _envelopeUnreadable = true
+        _lastError.value = IncrementalSyncException.InvalidLocalState().message
+    }
+
+    private fun persistEnvelopeSafe() {
+        runCatching { writeEnvelope() }
+            .onFailure { _lastError.value = it.message }
+    }
+
+    private fun writeEnvelope() {
+        if (_envelopeUnreadable) {
+            throw IncrementalSyncException.InvalidLocalState()
+        }
+        val envelope = PersistedSyncEnvelope(
+            state = _state.value,
+            playlistIdMap = playlistIdMap.toMap(),
+            folderIdMap = folderIdMap.toMap()
+        )
+        writeAtomicText(stateFile, json.encodeToString(envelope))
+    }
+
+    private fun writeAtomicText(file: File, content: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(content, Charsets.UTF_8)
+            tmp.delete()
         }
     }
 }
