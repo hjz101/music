@@ -98,6 +98,11 @@ final class LiveActivityCoordinator {
         )
     }
 
+    func cancelPendingArtwork() {
+        artworkFetchTask?.cancel()
+        inFlightArtworkTrackKey = nil
+    }
+
     private func fetchArtworkThumbnail(for track: Track, trackKey: String, player: AudioPlayerService) {
         artworkFetchTask?.cancel()
         artworkFetchTask = nil
@@ -145,7 +150,7 @@ final class LiveActivityCoordinator {
             }
             rawData = data
         } else {
-            guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            guard !AppExperienceModesStore.isOffline, let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
                 return nil
             }
             let config = URLSessionConfiguration.ephemeral

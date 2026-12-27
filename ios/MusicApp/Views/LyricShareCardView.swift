@@ -237,6 +237,7 @@ struct LyricShareCardView: View {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             return nil
         }
+        guard !AppExperienceModesStore.isOffline else { return nil }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15

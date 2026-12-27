@@ -67,6 +67,10 @@ public struct ResolvedMediaSource: Equatable, Sendable {
     public let headers: [String: String]
     public let quality: AudioQuality
     public let contentLength: Int64?
+    public var availableOffline: Bool {
+        if url.isFileURL { return !["m3u8", "m3u"].contains(url.pathExtension.lowercased()) }
+        return isLocalFile && resolverId == SystemMusicLibraryBridge.sourceId && url.scheme?.lowercased() == "ipod-library"
+    }
     public let isLocalFile: Bool
     public let resolverId: String
 

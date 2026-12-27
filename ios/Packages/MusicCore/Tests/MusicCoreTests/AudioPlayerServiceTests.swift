@@ -12,6 +12,10 @@ private final class MockAudioPlayerBackend: AudioPlayerBackend {
 
     var loadedSources: [ResolvedMediaSource] = []
     var isPlaying = false
+    var preloaded: [ResolvedMediaSource] = []
+    var released = 0
+    func preload(source: ResolvedMediaSource, cacheKey: String?) { preloaded.append(source) }
+    func unload() { isPlaying = false; released += 1 }
     var seekedTimes: [TimeInterval] = []
     var lastNowPlayingTrack: Track?
 
@@ -318,5 +322,70 @@ struct AudioPlayerServiceTests {
         await service.waitUntilLoadSettles(timeoutSeconds: 12)
         #expect(service.status == .playing)
         #expect(service.currentTrack?.id == "good")
+    }
+
+    @Test @MainActor func offlinePlaybackRejectsRemoteResolutionAndPreloadButKeepsLocalAudio() async throws {
+        let backend = MockAudioPlayerBackend()
+        var resolverLookups = 0
+        let service = AudioPlayerService(backend: backend, originProviderLookup: { _ in
+            Issue.record("Offline playback must not look up a provider")
+            return nil
+        }, resolversProvider: {
+            resolverLookups += 1
+            return []
+        }, localMediaLookup: { track, q in
+            switch track.id {
+            case "cached": return .init(url: URL(fileURLWithPath: "/tmp/cache.wav"), quality: q, isLocalFile: true, resolverId: "cache")
+            case "system": return .init(url: URL(string: "ipod-library://item/item.m4a?id=1")!, quality: q, isLocalFile: true, resolverId: SystemMusicLibraryBridge.sourceId)
+            case "mislabeled": return .init(url: URL(string: "https://example.invalid/file")!, quality: q, isLocalFile: true, resolverId: "local")
+            default: return nil
+            }
+        })
+        service.crossSourceLyricLookup = { _, _ in Issue.record("Offline mode resolved remote lyrics"); return nil }
+        service.crossSourceTrackLookup = { _ in Issue.record("Offline mode attempted failover"); return nil }
+        service.offlineModeEnabled = true
+        service.play(tracks: [makeTrack("cached"), makeTrack("remote")])
+        try #require(service.status == .playing)
+        backend.onDurationUpdate?(100)
+        backend.onTimeUpdate?(90)
+        service.reloadCurrentLyrics()
+        await Task.yield()
+        #expect(backend.preloaded.isEmpty)
+        service.next()
+        await service.waitUntilLoadSettles()
+        guard case .failed(let text) = service.status else { Issue.record("Expected offline error"); return }
+        #expect(text.contains("离线"))
+        service.play(tracks: [makeTrack("mislabeled")])
+        #expect(!backend.isPlaying)
+        service.play(tracks: [makeTrack("system")])
+        #expect(service.status == .playing)
+        #expect(backend.loadedSources.map(\.resolverId) == ["cache", SystemMusicLibraryBridge.sourceId])
+        #expect(resolverLookups == 0)
+    }
+
+    @Test @MainActor func switchingOfflineCancelsExistingStreamAndPreventsStaleCompletion() async throws {
+        let backend = MockAudioPlayerBackend()
+        let resolver = DelayedResolver(resolverId: "fixture") { track, q in
+            .init(url: URL(string: "https://example.invalid/\(track.id)")!, quality: q, resolverId: "fixture")
+        }
+        let service = AudioPlayerService(backend: backend, originProviderLookup: { _ in nil }, resolversProvider: { [resolver] })
+        service.play(tracks: [makeTrack("a")])
+        service.offlineModeEnabled = true
+        await service.waitUntilLoadSettles()
+        #expect(backend.loadedSources.isEmpty)
+        #expect(!backend.isPlaying)
+        service.offlineModeEnabled = false
+        service.togglePlayPause()
+        await service.waitUntilLoadSettles()
+        try #require(backend.isPlaying)
+        backend.onTimeUpdate?(42)
+        let before = backend.released
+        service.offlineModeEnabled = true
+        #expect(backend.released > before)
+        #expect(!backend.isPlaying)
+        #expect(service.currentTime == 42)
+        service.togglePlayPause()
+        #expect(!backend.isPlaying)
+        #expect(backend.loadedSources.count == 1)
     }
 }

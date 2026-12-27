@@ -350,6 +350,7 @@ public final class PodcastAndRadioService: @unchecked Sendable {
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw URLError(.badURL)
         }
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("XinranMusic/1.0 PodcastClient", forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.data(for: req)
@@ -380,6 +381,7 @@ public struct PodcastRadioSourceProvider: MusicSourceProvider, Sendable {
     }
 
     public func resolveMedia(track: Track, quality: AudioQuality) async throws -> ResolvedMediaSource {
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
         guard track.sourceKind == .podcast,
               let urlStr = track.rawPayload?["streamURL"]?.stringValue,
               let url = URL(string: urlStr) else {

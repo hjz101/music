@@ -465,6 +465,7 @@ struct DiscoverView: View {
     }
 
     private func loadUniverseContent(forceRefresh: Bool) async {
+        guard !AppExperienceModesStore.isOffline else { return }
         guard let scope = activeScope else { return }
         if universeContentMode == .playlists {
             if !forceRefresh && !recommendSheets.isEmpty { return }
@@ -1046,6 +1047,7 @@ struct DiscoverView: View {
     }
 
     private func loadContent(reset: Bool) async {
+        guard !AppExperienceModesStore.isOffline else { return }
         guard let scope = activeScope else { return }
         if !reset && isLoading { return }
         loadGeneration &+= 1

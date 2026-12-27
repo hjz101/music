@@ -172,7 +172,7 @@ struct LocalAutoScraperSheet: View {
         for item in scrapedItems {
             let base = env.localLibraryManager.baseTrack(for: item.localTrack)
             var coverJPEG: Data?
-            if let artURL = item.artworkURL,
+            if !AppExperienceModesStore.isOffline, let artURL = item.artworkURL,
                let (rawData, resp) = try? await URLSession.shared.data(from: artURL),
                (resp as? HTTPURLResponse)?.statusCode == 200,
                let image = UIImage(data: rawData) {

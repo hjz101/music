@@ -502,6 +502,28 @@ public final class AudioPlayerService {
     }
 
     private var trackCountdownVolumeFactor: Float = 1.0
+    private var loadedSource: ResolvedMediaSource?
+    public static let offlineMessage = "纯离线模式下只能播放本地、已下载或已完整缓存的音频。"
+    public var offlineModeEnabled = false {
+        didSet {
+            guard oldValue != offlineModeEnabled else { return }
+            backend.setOfflineMode(offlineModeEnabled)
+            invalidatePreload()
+            guard offlineModeEnabled else { return }
+            activeLyricTask?.cancel()
+            activeQualityProbeTask?.cancel()
+            if status == .loading || loadedSource?.availableOffline == false {
+                pause()
+                backend.unload()
+                lastLoadedTrackKey = nil
+                loadedSource = nil
+                if currentTrack != nil {
+                    status = .failed(Self.offlineMessage)
+                    syncNowPlaying()
+                }
+            }
+        }
+    }
     private var lastLoadedTrackKey: String?
     private var lastResolvedAt: Date?
     private var pausedAt: Date?
@@ -761,7 +783,8 @@ public final class AudioPlayerService {
         duration = 0
         lastObservedTime = nil
         status = .idle
-        backend.pause()
+        backend.unload()
+        loadedSource = nil
         lyrics = nil
         lastLoadedTrackKey = nil
         refreshFavoriteCommandState()
@@ -788,7 +811,7 @@ public final class AudioPlayerService {
                 backend.play()
                 status = .playing
                 if lyrics == nil, let track = currentTrack {
-                    loadLyrics(for: track, origin: originProviderLookup(track.sourceId), localFileURL: nil, generation: playbackGeneration)
+                    loadLyrics(for: track, origin: offlineModeEnabled ? nil : originProviderLookup(track.sourceId), localFileURL: nil, generation: playbackGeneration)
                 }
                 syncNowPlaying()
             }
@@ -914,7 +937,7 @@ public final class AudioPlayerService {
         lyrics = nil
         // Pass nil fileURL so reloadCurrentLyrics never calls localMediaLookup/resolveLocalMediaSource
         // and never disturbs active security-scoped access during playback.
-        loadLyrics(for: track, origin: originProviderLookup(track.sourceId), localFileURL: nil, generation: playbackGeneration)
+        loadLyrics(for: track, origin: offlineModeEnabled ? nil : originProviderLookup(track.sourceId), localFileURL: nil, generation: playbackGeneration)
     }
 
     /// Waits briefly until an in-flight track resolution finishes (used by AppIntents before reporting status).
@@ -1181,9 +1204,9 @@ public final class AudioPlayerService {
         refreshFavoriteCommandState()
         persistSnapshot()
 
-        let resolvers = resolversProvider()
+        let resolvers = offlineModeEnabled ? [] : resolversProvider()
         let preferredResolver = preferredResolverId
-        let origin = originProviderLookup(track.sourceId)
+        let origin = offlineModeEnabled ? nil : originProviderLookup(track.sourceId)
         let resolverEngine = playbackResolver
         let cachedOrOffline: ResolvedMediaSource?
         do {
@@ -1200,7 +1223,15 @@ public final class AudioPlayerService {
         }
         let cacheKey = cacheKeyProvider?(track, quality)
 
-        if let immediateSource = cachedOrOffline ?? reusablePreload?.source {
+        let immediate = cachedOrOffline ?? reusablePreload?.source
+        guard !offlineModeEnabled || immediate?.availableOffline == true else {
+            lastLoadedTrackKey = nil
+            status = .failed(Self.offlineMessage)
+            syncNowPlaying()
+            return
+        }
+        if let immediateSource = immediate {
+            loadedSource = immediateSource
             let effectiveCacheKey = (cachedOrOffline != nil) ? cacheKey : (reusablePreload?.cacheKey ?? cacheKey)
             activeQuality = immediateSource.quality
             resolvedLocalExtension = immediateSource.url.isFileURL ? immediateSource.url.pathExtension : nil
@@ -1238,7 +1269,7 @@ public final class AudioPlayerService {
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch let primaryError {
-                        if track.sourceKind != .local,
+                        if !Task.isCancelled, self?.offlineModeEnabled == false, track.sourceKind != .local,
                            let failoverLookup,
                            let alternate = await failoverLookup(track),
                            !Task.isCancelled {
@@ -1261,6 +1292,8 @@ public final class AudioPlayerService {
                     let matchedFailoverOrigin = failoverOrigin
                     await MainActor.run { [weak self] in
                         guard let self, self.playbackGeneration == generation else { return }
+                        guard !self.offlineModeEnabled || resolved.availableOffline else { return }
+                        self.loadedSource = resolved
                         self.activeQuality = resolved.quality
                         self.resolvedLocalExtension = resolved.url.isFileURL ? resolved.url.pathExtension : nil
                         self.activeResolverId = resolved.resolverId
@@ -1394,7 +1427,7 @@ public final class AudioPlayerService {
 
     private func startQualityHeaderProbe(for source: ResolvedMediaSource, generation: UInt64) {
         activeQualityProbeTask?.cancel()
-        guard !source.isLocalFile else { return }
+        guard !offlineModeEnabled, !source.isLocalFile else { return }
         activeQualityProbeTask = Task { [weak self] in
             let probe = await AudioQualityProbe.probeRemoteURL(
                 source.url,
@@ -1423,7 +1456,7 @@ public final class AudioPlayerService {
         }
         let cacheStore = self.lyricCacheStore
         let localLookup = self.localLyricsLookup
-        let crossSourceLookup = self.crossSourceLyricLookup
+        let crossSourceLookup = offlineModeEnabled ? nil : self.crossSourceLyricLookup
         activeLyricTask = Task { [weak self] in
             var bestScore = 0
 
@@ -1437,7 +1470,8 @@ public final class AudioPlayerService {
                 }
             }
 
-            if let origin, origin.capabilities.contains(.lyric) {
+            guard !Task.isCancelled else { return }
+            if self?.offlineModeEnabled == false, let origin, origin.capabilities.contains(.lyric) {
                 if let payload = try? await origin.fetchLyric(track: track),
                    !Task.isCancelled {
                     let doc = LRCParser.parse(lyric: payload.rawLyric, translation: payload.translation)
@@ -1453,7 +1487,7 @@ public final class AudioPlayerService {
                 }
             }
 
-            if bestScore < 80,
+            if !Task.isCancelled, bestScore < 80,
                let fallback = await localLookup?(track, localFileURL),
                !Task.isCancelled {
                 let fallbackScore = LyricMatcher.scoreLyricDocument(fallback)
@@ -1466,7 +1500,7 @@ public final class AudioPlayerService {
                 }
             }
 
-            if bestScore < 80,
+            if !Task.isCancelled, bestScore < 80,
                let rescued = await crossSourceLookup?(track, bestScore),
                !Task.isCancelled {
                 let rescuedScore = LyricMatcher.scoreLyricDocument(rescued)
@@ -1613,7 +1647,7 @@ public final class AudioPlayerService {
 
         if candidate.sourceKind == .local {
             // Only preload sandbox-stored local files so external security-scoped access is never revoked.
-            guard let localSource = sandboxLocalPreloadLookup?(candidate) else { return }
+            guard let localSource = sandboxLocalPreloadLookup?(candidate), localSource.availableOffline else { return }
             preloadTask?.cancel()
             preloadedNextTrack = PreloadedNextTrack(
                 trackKey: candidateKey,
@@ -1633,7 +1667,7 @@ public final class AudioPlayerService {
         let generation = playbackGeneration
         let cacheKey = cacheKeyProvider?(candidate, quality)
 
-        if let cachedOrOffline = cachedMediaLookup?(candidate, quality) {
+        if let cachedOrOffline = cachedMediaLookup?(candidate, quality), cachedOrOffline.availableOffline {
             preloadedNextTrack = PreloadedNextTrack(
                 trackKey: candidateKey,
                 requestedQuality: quality,
@@ -1647,6 +1681,10 @@ public final class AudioPlayerService {
             return
         }
 
+        guard !offlineModeEnabled else {
+            preloadInFlightKey = nil
+            return
+        }
         let resolvers = resolversProvider()
         let preferredResolver = preferredResolverId
         let origin = originProviderLookup(candidate.sourceId)
@@ -1935,7 +1973,7 @@ public final class AudioPlayerService {
         }
         backend.onPlaybackFailed = { [weak self] message in
             guard let self, self.status != .loading, self.status != .idle else { return }
-            if let idx = self.currentIndex,
+            if !self.offlineModeEnabled, let idx = self.currentIndex,
                self.queue.indices.contains(idx),
                self.queue[idx].sourceKind != .local {
                 if self.currentTime < 2.0 {

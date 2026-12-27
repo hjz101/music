@@ -253,6 +253,10 @@ struct RemoteTranscodeAndSyncSheet: View {
     }
 
     private func triggerFlush() {
+        guard !AppExperienceModesStore.isOffline else {
+            statusBanner = "纯离线模式已开启，待同步记录将保留在本机。"
+            return
+        }
         Task {
             let summary = await syncQueue.flush(using: env.remoteLibraryManager)
             statusBanner = "同步完成：\(summary.humanReadableDescription)"

@@ -736,6 +736,7 @@ struct LocalLibraryAutoPipelineSheet: View {
         }
 
         let artworkFetcher: @Sendable (URL) async -> Data? = { url in
+            guard !AppExperienceModesStore.isOffline else { return nil }
             guard let (raw, resp) = try? await URLSession.shared.data(from: url),
                   (resp as? HTTPURLResponse)?.statusCode == 200,
                   let image = UIImage(data: raw) else {
@@ -790,7 +791,7 @@ struct LocalLibraryAutoPipelineSheet: View {
             guard let scraped = report.scrapedMetadata else { continue }
             let base = env.localLibraryManager.baseTrack(for: report.track)
             var coverJPEG: Data?
-            if let artURL = scraped.artworkURL,
+            if !AppExperienceModesStore.isOffline, let artURL = scraped.artworkURL,
                let (raw, resp) = try? await URLSession.shared.data(from: artURL),
                (resp as? HTTPURLResponse)?.statusCode == 200,
                let image = UIImage(data: raw) {

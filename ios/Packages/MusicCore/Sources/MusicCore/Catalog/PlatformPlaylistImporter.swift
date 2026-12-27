@@ -253,6 +253,7 @@ public struct PlatformPlaylistImporter: Sendable {
     }
 
     private static func defaultResolveRedirect(url: URL) async -> URL? {
+        guard !AppExperienceModesStore.isOffline else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.timeoutInterval = 10

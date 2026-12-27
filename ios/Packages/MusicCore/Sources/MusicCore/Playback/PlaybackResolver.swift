@@ -56,6 +56,8 @@ public struct PlaybackResolver: Sendable {
         originProvider: (any MusicSourceProvider)?,
         preferredResolverId: String? = nil
     ) async throws -> ResolvedMediaSource {
+        try Task.checkCancellation()
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
         var attempts: [PlaybackResolutionAttempt] = []
 
         let originSourceId = originProvider?.sourceId

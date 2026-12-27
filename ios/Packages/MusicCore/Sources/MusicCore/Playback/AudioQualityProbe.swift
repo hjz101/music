@@ -87,6 +87,7 @@ public enum AudioQualityProbe {
         headers: [String: String] = [:],
         claimedQuality: AudioQuality? = nil
     ) async -> AudioQualityProbeResult? {
+        guard !AppExperienceModesStore.isOffline else { return nil }
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return nil
         }

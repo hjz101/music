@@ -110,7 +110,7 @@ struct IncrementalCloudSyncSheet: View {
                 }
 
                 HStack(spacing: 12) {
-                    AsyncImage(url: handoff.track.artworkURL) { phase in
+                    AsyncImage(url: AppExperienceModesStore.shared.pureOfflineModeEnabled ? nil : handoff.track.artworkURL) { phase in
                         switch phase {
                         case .success(let image):
                             image.resizable().scaledToFill()

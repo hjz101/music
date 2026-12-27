@@ -1748,6 +1748,7 @@ public final class IncrementalCloudSyncStore {
         captureLocalStoresBeforeSync: Bool = true,
         now: Date = Date()
     ) async throws -> IncrementalSyncMergeResult {
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
         guard !isSyncing else { throw IncrementalSyncError.syncInProgress }
         isSyncing = true
         lastError = nil
@@ -1954,6 +1955,7 @@ public final class IncrementalCloudSyncStore {
     }
 
     private func effectivePassphrase() throws -> String? {
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
         guard encryptionEnabled else { return nil }
         let pass = loadEncryptionPassphrase().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !pass.isEmpty else { throw IncrementalSyncError.passphraseRequired }

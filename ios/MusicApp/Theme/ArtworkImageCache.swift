@@ -1,4 +1,5 @@
 import Foundation
+import MusicCore
 import ImageIO
 import UIKit
 
@@ -31,6 +32,11 @@ final class ArtworkImageCache {
     }()
 
     private nonisolated static let maxDownloadBytes = 15 * 1024 * 1024
+
+    func cancelPendingLoads() {
+        for task in inFlight.values { task.cancel() }
+        inFlight.removeAll()
+    }
 
     func cachedImage(for url: URL, maxPixelSize: Int) -> UIImage? {
         memoryCache.object(forKey: Self.cacheKey(url: url, maxPixelSize: maxPixelSize) as NSString)
@@ -80,7 +86,9 @@ final class ArtworkImageCache {
             return nil
         }
 
-        var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
+        guard !Task.isCancelled else { return nil }
+        let policy: URLRequest.CachePolicy = AppExperienceModesStore.isOffline ? .returnCacheDataDontLoad : .returnCacheDataElseLoad
+        var request = URLRequest(url: url, cachePolicy: policy, timeoutInterval: 15)
         request.setValue("image/*", forHTTPHeaderField: "Accept")
 
         do {

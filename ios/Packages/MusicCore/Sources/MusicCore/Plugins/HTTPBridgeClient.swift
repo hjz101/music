@@ -147,6 +147,18 @@ public final class URLSessionHTTPBridgeClient: HTTPBridgeClient, @unchecked Send
     }
 
     public func send(_ request: HTTPBridgeRequest) async throws -> HTTPBridgeResponse {
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
+        try Task.checkCancellation()
+        let work = Task { try await perform(request) }
+        let observer = NotificationCenter.default.addObserver(forName: AppExperienceModesStore.wentOffline,
+                                                               object: nil, queue: nil) { _ in work.cancel() }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        if AppExperienceModesStore.isOffline { work.cancel() }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
+    private func perform(_ request: HTTPBridgeRequest) async throws -> HTTPBridgeResponse {
+        try Task.checkCancellation()
         let originalScheme = (request.url.scheme ?? "").lowercased()
         guard originalScheme == "http" || originalScheme == "https" else {
             throw PluginError.disallowedURLScheme(originalScheme.isEmpty ? "<empty>" : originalScheme)
@@ -194,6 +206,7 @@ public final class URLSessionHTTPBridgeClient: HTTPBridgeClient, @unchecked Send
             config.timeoutIntervalForResource = urlRequest.timeoutInterval
             let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
 
+            defer { session.finishTasksAndInvalidate() }
             (data, http) = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     delegate.start(continuation: continuation)
@@ -204,7 +217,6 @@ public final class URLSessionHTTPBridgeClient: HTTPBridgeClient, @unchecked Send
             } onCancel: {
                 delegate.cancel()
             }
-            session.finishTasksAndInvalidate()
         }
 
         var responseHeaders: [String: String] = [:]
@@ -282,7 +294,7 @@ private final class MultiplexedBridgeSessionDelegate: NSObject, URLSessionDataDe
                 lock.withLock {
                     statesByTaskId[taskId] = state
                 }
-                task.resume()
+                if Task.isCancelled { task.cancel() } else { task.resume() }
             }
         } onCancel: {
             let activeTask = lock.withLock { statesByTaskId[taskId]?.task }

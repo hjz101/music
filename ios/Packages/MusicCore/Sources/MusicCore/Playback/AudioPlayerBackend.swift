@@ -43,6 +43,8 @@ public protocol AudioPlayerBackend: AnyObject {
     func preload(source: ResolvedMediaSource, cacheKey: String?)
     func preload(source: ResolvedMediaSource, cacheKey: String?, enqueueInQueue: Bool)
     func clearPreload()
+    func unload()
+    func setOfflineMode(_ enabled: Bool)
     func play()
     func pause()
     func seek(to time: TimeInterval)
@@ -73,6 +75,8 @@ public extension AudioPlayerBackend {
         preload(source: source, cacheKey: cacheKey)
     }
     func clearPreload() {}
+    func unload() { pause(); clearPreload() }
+    func setOfflineMode(_ enabled: Bool) {}
     func applyEqualizer(_ settings: EqualizerSettings) {}
     func setTrackReplayGainDB(_ db: Double) {}
     func setSpectrumEnabled(_ enabled: Bool) {}
@@ -108,6 +112,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     private weak var equalizerAttachingItem: AVPlayerItem?
     private let resourceLoaderQueue = DispatchQueue(label: "com.hjz101.music.streamcache.loader")
     private var activeLoaderDelegate: CachingResourceLoaderDelegate?
+    private var offlineMode = false
     private var activeSource: ResolvedMediaSource?
     private var activeCacheKey: String?
     private var didFallbackToDirectStream = false
@@ -183,6 +188,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
     }
 
     public func preload(source: ResolvedMediaSource, cacheKey: String?, enqueueInQueue: Bool) {
+        guard !offlineMode || source.availableOffline else { return }
         if let existing = preloadedEntry,
            existing.url == source.url,
            existing.headers == source.headers,
@@ -244,7 +250,27 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         preloadedEntry = nil
     }
 
+    public func setOfflineMode(_ enabled: Bool) {
+        offlineMode = enabled
+        if enabled { artworkTask?.cancel() }
+    }
+
+    public func unload() {
+        pause()
+        clearPreload()
+        cleanupItemObservers()
+        equalizerAttachTask?.cancel()
+        activeLoaderDelegate?.invalidate()
+        activeLoaderDelegate = nil
+        activeItem = nil
+        activeSource = nil
+        pendingSeekTime = nil
+        isCurrentItemReady = false
+        player.removeAllItems()
+    }
+
     public func load(source: ResolvedMediaSource, cacheKey: String?) {
+        guard !offlineMode || source.availableOffline else { unload(); return }
         cleanupItemObservers()
         equalizerAttachTask?.cancel()
         equalizerAttachTask = nil
@@ -601,7 +627,7 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         if duration.isFinite && duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = duration
         }
-        if let url = track.artworkURL {
+        if let url = track.artworkURL, !offlineMode || url.isFileURL {
             if cachedArtworkURL == url, let art = cachedArtwork {
                 info[MPMediaItemPropertyArtwork] = art
             } else {

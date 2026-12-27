@@ -859,7 +859,7 @@ public final class LocalLibraryAutoOrganizerPipeline: Sendable {
                     if let artURL = scraped?.artworkURL {
                         if let artworkDataFetcher {
                             artworkData = await artworkDataFetcher(artURL)
-                        } else if let (raw, resp) = try? await URLSession.shared.data(from: artURL),
+                        } else if !AppExperienceModesStore.isOffline, let (raw, resp) = try? await URLSession.shared.data(from: artURL),
                                   (resp as? HTTPURLResponse)?.statusCode == 200 {
                             artworkData = raw
                         }

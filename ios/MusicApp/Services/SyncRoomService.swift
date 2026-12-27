@@ -122,6 +122,7 @@ final class SyncRoomService: NSObject {
 
     func connectWebSocketRelay(urlString: String, code: String) {
         leaveRoom()
+        guard !AppExperienceModesStore.isOffline else { lastError = "纯离线模式下无法连接中继"; return }
         let cleanCode = Self.normalizeCode(code)
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var comps = URLComponents(string: trimmed),

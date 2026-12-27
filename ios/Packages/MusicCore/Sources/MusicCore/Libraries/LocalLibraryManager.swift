@@ -158,6 +158,7 @@ public final class FileManagerUbiquitousChecker: UbiquitousFileChecker {
             return true
         }
         if values.ubiquitousItemDownloadingStatus == .notDownloaded {
+            guard !AppExperienceModesStore.isOffline else { throw LocalLibraryError.fileUnavailable }
             try FileManager.default.startDownloadingUbiquitousItem(at: url)
             return false
         }
@@ -912,6 +913,7 @@ public final class LocalLibraryManager {
         for track: Track, downloadIfNeeded: Bool = false, _ body: (URL) async throws -> T
     ) async throws -> T {
         func checkAvailability(_ url: URL) throws {
+            if AppExperienceModesStore.isOffline && ubiquitousChecker.isEvictedICloudItem(url: url) { throw LocalLibraryError.fileUnavailable }
             if downloadIfNeeded, try !ubiquitousChecker.ensureLocalOrTriggerDownload(url: url) {
                 throw LocalLibraryError.downloadingFromICloud
             }

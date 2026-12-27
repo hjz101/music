@@ -374,9 +374,21 @@ public enum QuickCommandCatalog: Sendable {
 public final class AppExperienceModesStore {
     public static let shared = AppExperienceModesStore()
 
+    /// URLSession delegates and background jobs use the same persisted switch as the app.
+    public nonisolated static var isOffline: Bool {
+        UserDefaults.standard.bool(forKey: "com.hjz101.music.experienceModes.v1.pureOfflineModeEnabled")
+    }
+    nonisolated static let wentOffline = Notification.Name("com.hjz101.music.wentOffline")
+    @ObservationIgnored public var onOfflineModeChanged: ((Bool) -> Void)?
+
     public var pureOfflineModeEnabled: Bool {
         didSet {
             defaults.set(pureOfflineModeEnabled, forKey: offlineKey)
+            guard oldValue != pureOfflineModeEnabled else { return }
+            if pureOfflineModeEnabled, defaults === UserDefaults.standard {
+                NotificationCenter.default.post(name: Self.wentOffline, object: nil)
+            }
+            onOfflineModeChanged?(pureOfflineModeEnabled)
         }
     }
 

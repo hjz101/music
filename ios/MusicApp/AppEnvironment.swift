@@ -344,7 +344,7 @@ final class AppEnvironment {
             originProviderLookup: providerLookup,
             resolversProvider: combinedResolversProvider,
             canDownloadNow: {
-                netMonitor.isConnected && dsBox.value.allowsDownload(isCellular: netMonitor.isCellular)
+                !AppExperienceModesStore.isOffline && netMonitor.isConnected && dsBox.value.allowsDownload(isCellular: netMonitor.isCellular)
             },
             cachedMediaLookup: { track, quality in
                 guard track.sourceKind != .local else { return nil }
@@ -505,6 +505,7 @@ final class AppEnvironment {
                 env.scrobbleStartedAt = Date()
                 env.scrobbleAccumulatedSeconds = 0
                 env.scrobbleSubmittedForCurrent = false
+                guard !AppExperienceModesStore.isOffline else { return }
                 Task { await scrobbler.submitNowPlaying(track: track) }
                 if env.syncRoomService.isActive {
                     env.syncRoomService.broadcastPlaybackState(track: track, isPlaying: true, position: 0)
@@ -527,11 +528,26 @@ final class AppEnvironment {
                    ScrobbleService.shouldScrobble(playedSeconds: env.scrobbleAccumulatedSeconds, duration: dur) {
                     env.scrobbleSubmittedForCurrent = true
                     let started = env.scrobbleStartedAt
-                    Task { await scrobbler.submitScrobble(track: track, startedAt: started) }
+                    if !AppExperienceModesStore.isOffline {
+                        Task { await scrobbler.submitScrobble(track: track, startedAt: started) }
+                    }
                 }
             }
         )
         envBox.env = self
+        self.playerService.offlineModeEnabled = AppExperienceModesStore.shared.pureOfflineModeEnabled
+        AppExperienceModesStore.shared.onOfflineModeChanged = { [weak self] enabled in
+            guard let self else { return }
+            self.playerService.offlineModeEnabled = enabled
+            self.applyDownloadNetworkPolicy()
+            if enabled {
+                ArtworkImageCache.shared.cancelPendingLoads()
+                self.liveActivityCoordinator.cancelPendingArtwork()
+                if self.syncRoomService.isActive { self.syncRoomService.leaveRoom() }
+            } else {
+                self.flushPendingRemoteEvents()
+            }
+        }
         self.playerService.equalizerSettings = self.equalizerSettings
         self.playerService.routePolicy = self.audioRoutePolicy
         self.playerService.playbackRate = self.playbackRate
@@ -638,7 +654,7 @@ final class AppEnvironment {
             return scored.map(\.track)
         }
         let crossSourceLookup: @Sendable (Track) async -> Track? = { [weak self] track in
-            guard let self else { return nil }
+            guard let self, !Task.isCancelled, !AppExperienceModesStore.isOffline else { return nil }
             let providers = await MainActor.run { self.pluginManager.enabledCatalogProviders() }
             return await LyricMatcher.findBestCrossSourceTrack(for: track, providers: providers)
         }
@@ -678,11 +694,7 @@ final class AppEnvironment {
             RemoteTranscodePolicyStore.shared.updateNetworkState(isCellular: isCellular)
             self?.playerService.invalidatePreload()
             self?.applyDownloadNetworkPolicy()
-            if isConnected, let self, RemoteOfflineSyncQueue.shared.pendingCount > 0 {
-                Task { @MainActor in
-                    _ = await RemoteOfflineSyncQueue.shared.flush(using: self.remoteLibraryManager)
-                }
-            }
+            if isConnected { self?.flushPendingRemoteEvents() }
         }
         AppCommandCenter.shared.environment = self
         WidgetPlaybackBridge.handler = { [weak self] action in
@@ -790,7 +802,7 @@ final class AppEnvironment {
         guard isSceneActive, downloadSourcesReady else { return 0 }
         let count = downloadManager.synchronizeAutoOffline(
             playlists: libraryStore.playlists, enabledIDs: playlistOfflineSyncStore.autoOfflinePlaylistIds,
-            wiFiAvailable: networkMonitor.isUnmeteredWiFi, preferredQuality: playerService.preferredQuality
+            wiFiAvailable: !AppExperienceModesStore.isOffline && networkMonitor.isUnmeteredWiFi, preferredQuality: playerService.preferredQuality
         )
         if count > 0 { enforceOfflineDownloadStorageCap() }
         return count
@@ -810,11 +822,17 @@ final class AppEnvironment {
         return downloadManager.pruneOldestDownloads(toMaxBytes: maxBytes, protectedTrackKeys: protectedKeys)
     }
 
+    private func flushPendingRemoteEvents() {
+        guard networkMonitor.isConnected, !AppExperienceModesStore.isOffline,
+              RemoteOfflineSyncQueue.shared.pendingCount > 0 else { return }
+        Task { _ = await RemoteOfflineSyncQueue.shared.flush(using: remoteLibraryManager) }
+    }
+
     func toggleFavorite(_ track: Track) {
         guard libraryStore.toggleFavorite(track) else { return }
         let isNowFav = libraryStore.isFavorite(track)
         ControlCenterActionBridge.syncState(from: self)
-        if platformAccountStore.syncLikesBackToOfficialAccount {
+        if !AppExperienceModesStore.isOffline, platformAccountStore.syncLikesBackToOfficialAccount {
             if track.platformCode == .wy, platformAccountStore.session(for: .wy) != nil {
                 Task {
                     await OfficialAccountService().syncNeteaseLike(track: track, like: isNowFav)
@@ -832,7 +850,7 @@ final class AppEnvironment {
             case .plex: .plex
             default: .opensubsonic
             }
-            if !networkMonitor.isConnected {
+            if AppExperienceModesStore.isOffline || !networkMonitor.isConnected {
                 RemoteOfflineSyncQueue.shared.enqueue(
                     RemoteOfflineSyncEvent(
                         sourceId: track.sourceId,
@@ -979,6 +997,7 @@ final class AppEnvironment {
                 shareImportBanner = "未在曲库中找到指定曲目（\(trackId)）"
             }
         case .importPlugin(let pluginURL):
+            guard !AppExperienceModesStore.isOffline else { shareImportBanner = "纯离线模式下无法导入网络插件"; return }
             do {
                 let records = try await pluginManager.importFromURL(pluginURL)
                 let names = records.map(\.name).joined(separator: "、")
@@ -987,6 +1006,7 @@ final class AppEnvironment {
                 shareImportBanner = "导入音源失败：\(LogRedactor.redact(error.localizedDescription))"
             }
         case .importPlaylist(let playlistURL):
+            guard !AppExperienceModesStore.isOffline else { shareImportBanner = "纯离线模式下无法导入网络歌单"; return }
             await enqueueAndDrainSharedImportInbox(directURL: playlistURL)
         case .openCommand(let commandId):
             switch commandId.lowercased() {
@@ -1130,12 +1150,13 @@ final class AppEnvironment {
             musicAlarmStore.expireMissedOneShots()
             applyDownloadNetworkPolicy()
             pomodoroManager.tick()
+            flushPendingRemoteEvents()
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 ControlCenterActionBridge.syncState(from: self)
                 await self.enqueueAndDrainSharedImportInbox(directURL: nil)
                 let syncStore = IncrementalCloudSyncStore.shared
-                if syncStore.autoSyncEnabled {
+                if syncStore.autoSyncEnabled && !AppExperienceModesStore.isOffline {
                     _ = try? await syncStore.pullLivePlaybackNow(remoteLibraryManager: self.remoteLibraryManager)
                     _ = try? await syncStore.syncNow(
                         libraryStore: self.libraryStore,
@@ -1147,7 +1168,8 @@ final class AppEnvironment {
                 }
             }
         } else if isBackground {
-            if IncrementalCloudSyncStore.shared.autoSyncEnabled,
+            if !AppExperienceModesStore.isOffline, IncrementalCloudSyncStore.shared.autoSyncEnabled,
+               playerService.status == .playing,
                let current = playerService.currentTrack {
                 IncrementalCloudSyncStore.shared.recordLivePlayback(
                     track: current,
@@ -1175,7 +1197,7 @@ final class AppEnvironment {
 
     private func applyDownloadNetworkPolicy() {
         syncAutoOfflinePlaylists()
-        if isSceneActive && networkMonitor.isConnected && dataSaverSettings.allowsDownload(isCellular: networkMonitor.isCellular) {
+        if !AppExperienceModesStore.isOffline && isSceneActive && networkMonitor.isConnected && dataSaverSettings.allowsDownload(isCellular: networkMonitor.isCellular) {
             downloadManager.resumeAll()
         } else {
             downloadManager.pauseAll()
@@ -1427,7 +1449,7 @@ final class AppEnvironment {
             syncAutoOfflinePlaylists()
             if UserDefaults.standard.object(forKey: "com.hjz101.music.autoRefreshPluginSubs") == nil
                 || UserDefaults.standard.bool(forKey: "com.hjz101.music.autoRefreshPluginSubs"),
-               !pluginManager.subscriptions.isEmpty {
+               !AppExperienceModesStore.isOffline, !pluginManager.subscriptions.isEmpty {
                 let lastRefreshKey = "com.hjz101.music.lastPluginSubAutoRefreshAt"
                 let last = UserDefaults.standard.double(forKey: lastRefreshKey)
                 if Date().timeIntervalSince1970 - last >= 86400 {

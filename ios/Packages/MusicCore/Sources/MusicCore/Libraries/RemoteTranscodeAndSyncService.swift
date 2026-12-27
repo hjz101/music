@@ -555,7 +555,11 @@ public final class RemoteOfflineSyncQueue {
 
     @discardableResult
     public func flush(using manager: RemoteLibraryManager) async -> RemoteOfflineSyncFlushSummary {
-        await flush { event in
+        guard !AppExperienceModesStore.isOffline else {
+            return RemoteOfflineSyncFlushSummary(attempted: 0, succeeded: 0, failed: 0, dropped: 0)
+        }
+        return await flush { event in
+            guard !AppExperienceModesStore.isOffline else { throw CancellationError() }
             guard let provider = manager.provider(forSourceId: event.sourceId) else {
                 throw RemoteOfflineSyncError.providerNotFound(sourceId: event.sourceId)
             }
@@ -596,11 +600,13 @@ public final class RemoteOfflineSyncQueue {
         )
 
         for var event in snapshot {
+            guard !Task.isCancelled else { break }
             do {
                 try await executor(event)
                 remainingById.removeValue(forKey: event.id)
                 succeeded += 1
             } catch {
+                if error is CancellationError || Task.isCancelled || AppExperienceModesStore.isOffline { break }
                 event.retryCount += 1
                 event.lastError = LogRedactor.redact(error.localizedDescription)
                 if event.retryCount >= maxRetries {
@@ -613,16 +619,13 @@ public final class RemoteOfflineSyncQueue {
             }
         }
 
-        // Preserve any newly enqueued events appended while flushing.
+        // Do not restore events removed or superseded while the network operation was suspended.
         let snapshotIds = Set(snapshot.map(\.id))
-        let newlyEnqueued = events.filter { !snapshotIds.contains($0.id) }
-        var updated = snapshot.compactMap { remainingById[$0.id] }
-        updated.append(contentsOf: newlyEnqueued)
-        events = updated
+        events = events.compactMap { snapshotIds.contains($0.id) ? remainingById[$0.id] : $0 }
         persist()
 
         let summary = RemoteOfflineSyncFlushSummary(
-            attempted: snapshot.count,
+            attempted: succeeded + failed + dropped,
             succeeded: succeeded,
             failed: failed,
             dropped: dropped,

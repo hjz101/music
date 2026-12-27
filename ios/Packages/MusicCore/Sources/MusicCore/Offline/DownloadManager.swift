@@ -82,6 +82,7 @@ public final class URLSessionFileDownloadTransport: FileDownloadTransport, @unch
         headers: [String: String],
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> FileDownloadResult {
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
         let scheme = (url.scheme ?? "").lowercased()
         guard scheme == "http" || scheme == "https" else {
             throw DownloadError.disallowedURLScheme(scheme.isEmpty ? "<empty>" : scheme)

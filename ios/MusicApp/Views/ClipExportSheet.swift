@@ -274,6 +274,7 @@ struct ClipExportSheet: View {
         if resolved.isLocalFile {
             return try await export(resolved.url)
         }
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
         var req = URLRequest(url: resolved.url)
         for (k, v) in resolved.headers { req.setValue(v, forHTTPHeaderField: k) }
         let (tmpFile, resp) = try await URLSession.shared.download(for: req)
@@ -293,6 +294,7 @@ struct ClipExportSheet: View {
         if url.isFileURL {
             return UIImage(contentsOfFile: url.path)
         }
+        guard !AppExperienceModesStore.isOffline else { return nil }
         guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
         return UIImage(data: data)
     }
