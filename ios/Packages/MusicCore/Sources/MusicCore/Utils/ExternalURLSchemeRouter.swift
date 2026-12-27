@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Parsed automation route triggered via `xinran://` or `musicapp://` external URL schemes.
@@ -37,6 +38,28 @@ public enum ExternalAutomationRoute: Equatable, Sendable {
 /// Strict URL scheme parser and builder for Apple Shortcuts, Safari Bookmarklets, and external automations.
 /// Supports `xinran://` and `musicapp://` while intentionally skipping reserved widget, NFC, and OAuth hosts.
 public enum ExternalURLSchemeRouter: Sendable {
+    public enum Command: Equatable, Sendable {
+        case tool(QuickCommandID), driving, recognition, toggleRadio
+    }
+
+    public static func command(_ name: String) -> Command? {
+        switch name.lowercased() {
+        case "lan-handoff": .tool(.lanHandoff)
+        case "wifi-transfer": .tool(.wifiTransfer)
+        case "lan-web-remote": .tool(.lanWebRemote)
+        case "offline", "toggle-offline": .tool(.toggleOfflineMode)
+        case "bedside", "bedside-clock": .tool(.bedsideClock)
+        case "driving-mode", "driving": .driving
+        case "song-recognition", "shazam": .recognition
+        case "radio", "auto-queue-radio": .toggleRadio
+        default: nil
+        }
+    }
+
+    public static func streamID(_ url: URL) -> String {
+        "url-" + SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     public static let defaultScheme = "xinran"
     public static let supportedSchemes: Set<String> = ["xinran", "musicapp"]
     /// Hosts owned by existing Widget, NFC Vinyl, and OAuth handlers that this router must never intercept.

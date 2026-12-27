@@ -45,6 +45,7 @@ public protocol AudioPlayerBackend: AnyObject {
     func clearPreload()
     func unload()
     func setOfflineMode(_ enabled: Bool)
+    var isPlayingAudio: Bool { get }
     func play()
     func pause()
     func seek(to time: TimeInterval)
@@ -74,6 +75,7 @@ public extension AudioPlayerBackend {
     func preload(source: ResolvedMediaSource, cacheKey: String?, enqueueInQueue: Bool) {
         preload(source: source, cacheKey: cacheKey)
     }
+    var isPlayingAudio: Bool { false }
     func clearPreload() {}
     func unload() { pause(); clearPreload() }
     func setOfflineMode(_ enabled: Bool) {}
@@ -454,6 +456,8 @@ public final class AVAudioPlayerBackend: AudioPlayerBackend {
         item.audioTimePitchAlgorithm = .spectral
         return (item, loaderDelegate)
     }
+
+    public var isPlayingAudio: Bool { isCurrentItemReady && player.timeControlStatus == .playing }
 
     public func play() {
         #if os(iOS)

@@ -948,6 +948,8 @@ public final class AudioPlayerService {
         }
     }
 
+    public var isPlayingAudio: Bool { status == .playing && backend.isPlayingAudio }
+
     public func setSleepTimer(_ mode: SleepTimerMode) {
         setSleepTimer(mode, now: { Date() })
     }

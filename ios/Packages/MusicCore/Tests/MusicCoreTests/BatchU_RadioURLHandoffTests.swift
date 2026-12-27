@@ -300,4 +300,19 @@ struct BatchU_RadioURLHandoffTests {
         #expect(LANDeviceHandoffProtocol.parseManualEndpoint("evil.example.com:8197") == nil)
         #expect(LANDeviceHandoffProtocol.parseManualEndpoint("https://192.168.1.25:8197") == nil)
     }
+
+    @Test("URL commands resolve to concrete tools, rejecting invalid names")
+    func automationTargets() throws {
+        #expect(ExternalURLSchemeRouter.command("LAN-HANDOFF") == .tool(.lanHandoff))
+        #expect(ExternalURLSchemeRouter.command("wifi-transfer") == .tool(.wifiTransfer))
+        #expect(ExternalURLSchemeRouter.command("lan-web-remote") == .tool(.lanWebRemote))
+        #expect(ExternalURLSchemeRouter.command("toggle-offline") == .tool(.toggleOfflineMode))
+        #expect(ExternalURLSchemeRouter.command("driving-mode") == .driving)
+        #expect(ExternalURLSchemeRouter.command("song-recognition") == .recognition)
+        #expect(ExternalURLSchemeRouter.command("auto-queue-radio") == .toggleRadio)
+        #expect(ExternalURLSchemeRouter.command("does-not-exist") == nil)
+        let url = try #require(URL(string: "https://example.invalid/audio?part=1"))
+        #expect(ExternalURLSchemeRouter.streamID(url) == "url-a70ac8746d8453d1da1427c759b4b74a5de059b2ce6c27be58ead9ef1670ccee")
+        #expect(ExternalURLSchemeRouter.streamID(url) != ExternalURLSchemeRouter.streamID(url.deletingLastPathComponent()))
+    }
 }

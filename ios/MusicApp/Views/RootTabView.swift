@@ -5,7 +5,6 @@ struct RootTabView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showGlobalCommandPalette = false
-    @State private var showCommandSettingsSheet = false
 
     var body: some View {
         @Bindable var bindableEnv = env
@@ -124,28 +123,6 @@ struct RootTabView: View {
             showGlobalCommandPalette = true
         }
         .externalMusicKeyboardShortcuts(env: env)
-        .sheet(isPresented: $showGlobalCommandPalette) {
-            QuickCommandPaletteSheet(store: .shared) { commandID in
-                switch commandID {
-                case .toggleOfflineMode:
-                    AppExperienceModesStore.shared.pureOfflineModeEnabled.toggle()
-                case .bedsideClock:
-                    env.openBedsideClock()
-                default:
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                        showCommandSettingsSheet = true
-                    }
-                }
-            }
-            .environment(env)
-            .preferredColorScheme(env.appearanceMode.colorScheme)
-            .tint(AppTheme.accentInk)
-        }
-        .sheet(isPresented: $showCommandSettingsSheet) {
-            SourcesView(showsDismissButton: true)
-                .environment(env)
-                .preferredColorScheme(env.appearanceMode.colorScheme)
-                .tint(AppTheme.accentInk)
-        }
+        .quickCommandTools(palette: $showGlobalCommandPalette, destination: $bindableEnv.activeCommandSheet)
     }
 }

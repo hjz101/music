@@ -390,7 +390,7 @@ struct SearchView: View {
             Image(systemName: "magnifyingglass.circle.fill")
                 .font(.system(size: 50))
                 .foregroundStyle(AppTheme.primaryGradient)
-            Text("尚未配置可搜索源")
+            Text(errorMessage ?? "尚未配置可搜索源")
                 .font(.title3.bold())
                 .foregroundStyle(AppTheme.textPrimary)
             Text("请先前往底部「音源」页导入 CR3 / MusicFree 搜索插件，或添加 OpenSubsonic 远端曲库即可开始搜索。")
@@ -971,12 +971,28 @@ struct SearchView: View {
         guard let pending = env.pendingSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
               !pending.isEmpty else { return }
         query = pending
-        if experienceModes.pureOfflineModeEnabled {
-            env.pendingSearchQuery = nil
-            return
-        }
-        guard !providers.isEmpty else { return }
+        let platform = env.pendingSearchPlatform
         env.pendingSearchQuery = nil
+        env.pendingSearchPlatform = nil
+        searchTask?.cancel()
+        searchGeneration &+= 1
+        searchMode = .music
+        isSearching = false
+        trackResults = []
+        sheetResults = []
+        isEnd = true
+        if experienceModes.pureOfflineModeEnabled { return }
+        if let platform {
+            let requested = "platform::\(platform.code)"
+            guard scopeGroups.contains(where: { $0.id == requested }) else {
+                errorMessage = "未启用\(platform.displayName)的搜索音源。"
+                return
+            }
+            selectedSourceId = requested
+        } else {
+            selectedSourceId = nil
+        }
+        guard !providers.isEmpty else { errorMessage = "没有可用的搜索音源"; return }
         startSearch(reset: true)
     }
 }

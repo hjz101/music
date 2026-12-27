@@ -24,6 +24,7 @@ public enum QuickCommandID: String, CaseIterable, Codable, Identifiable, Hashabl
     case remoteTranscode
     case networkProxy
     case lanWebRemote
+    case wifiTransfer
     case lanHandoff
     case nfcVinyl
     case urlAutomation
@@ -244,6 +245,14 @@ public enum QuickCommandCatalog: Sendable {
         ),
 
         // 同步与连接
+        QuickCommandItem(
+            id: .wifiTransfer,
+            title: "Wi-Fi 传歌",
+            subtitle: "在同一 Wi-Fi 内从浏览器上传本地音乐和歌词",
+            category: "同步与连接",
+            systemImage: "wifi",
+            keywords: ["wifi", "transfer", "传歌", "上传", "局域网"]
+        ),
         QuickCommandItem(
             id: .lanWebRemote,
             title: "局域网网页遥控器",

@@ -7,18 +7,8 @@ struct SourcesView: View {
     @Environment(\.colorScheme) private var colorScheme
     var showsDismissButton: Bool = false
 
-    private enum HubActiveSheet: String, Identifiable {
-        case equalizer, parametricEQ, batchLUFS, smartDJ, deviceAudioProfiles, pitchAndAB
-        case sleepEnhancement, musicAlarm, ambientMixer, creativeVisuals
-        case playlistFolders, smartRulePlaylists, deduplicateLibrary, offlineBundleExport, encryptedBackup
-        case remoteTranscode, networkProxy, lanWebRemote, lanHandoff, nfcVinyl, urlAutomation
-        case speechToLyrics, lyricPhonetics, autoQueueRadio, addRemoteSource, pluginHub
-        var id: String { rawValue }
-    }
-
-    @State private var activeHubSheet: HubActiveSheet?
+    @State private var activeHubSheet: QuickCommandID?
     @State private var showQuickCommandPalette = false
-    @State private var showBedsideClockCover = false
     @State private var showURLImport = false
     @State private var importURLString = ""
     @State private var isImporting = false
@@ -134,26 +124,7 @@ struct SourcesView: View {
                     Task { await runURLImport() }
                 }
             }
-            .fullScreenCover(isPresented: $showBedsideClockCover) {
-                BedsideVinylClockView()
-                    .environment(env)
-                    .preferredColorScheme(.dark)
-                    .tint(AppTheme.accentInk)
-            }
-            .sheet(isPresented: $showQuickCommandPalette) {
-                QuickCommandPaletteSheet(store: .shared) { commandID in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                        handleQuickCommand(commandID)
-                    }
-                }
-                .environment(env)
-                .preferredColorScheme(env.appearanceMode.colorScheme)
-            }
-            .sheet(item: $activeHubSheet) { sheet in
-                hubSheetContent(for: sheet)
-                    .environment(env)
-                    .preferredColorScheme(env.appearanceMode.colorScheme)
-            }
+            .quickCommandTools(palette: $showQuickCommandPalette, destination: $activeHubSheet)
         }
     }
 
@@ -329,73 +300,6 @@ struct SourcesView: View {
             } else {
                 circularGlassToolbarGlyph(systemName: "plus")
             }
-        }
-    }
-
-    // MARK: - Quick Command Dispatch (All 28 QuickCommandID Cases)
-
-    private func handleQuickCommand(_ commandID: QuickCommandID) {
-        switch commandID {
-        case .toggleOfflineMode: AppExperienceModesStore.shared.pureOfflineModeEnabled.toggle()
-        case .equalizer: activeHubSheet = .equalizer
-        case .parametricEQ: activeHubSheet = .parametricEQ
-        case .batchLUFS: activeHubSheet = .batchLUFS
-        case .smartDJ: activeHubSheet = .smartDJ
-        case .deviceAudioProfiles: activeHubSheet = .deviceAudioProfiles
-        case .pitchAndAB: activeHubSheet = .pitchAndAB
-        case .sleepEnhancement: activeHubSheet = .sleepEnhancement
-        case .musicAlarm: activeHubSheet = .musicAlarm
-        case .ambientMixer: activeHubSheet = .ambientMixer
-        case .bedsideClock: showBedsideClockCover = true
-        case .creativeVisuals: activeHubSheet = .creativeVisuals
-        case .playlistFolders: activeHubSheet = .playlistFolders
-        case .smartRulePlaylists: activeHubSheet = .smartRulePlaylists
-        case .deduplicateLibrary: activeHubSheet = .deduplicateLibrary
-        case .offlineBundleExport: activeHubSheet = .offlineBundleExport
-        case .encryptedBackup: activeHubSheet = .encryptedBackup
-        case .remoteTranscode: activeHubSheet = .remoteTranscode
-        case .networkProxy: activeHubSheet = .networkProxy
-        case .lanWebRemote: activeHubSheet = .lanWebRemote
-        case .lanHandoff: activeHubSheet = .lanHandoff
-        case .nfcVinyl: activeHubSheet = .nfcVinyl
-        case .urlAutomation: activeHubSheet = .urlAutomation
-        case .speechToLyrics: activeHubSheet = .speechToLyrics
-        case .lyricPhonetics: activeHubSheet = .lyricPhonetics
-        case .autoQueueRadio: activeHubSheet = .autoQueueRadio
-        case .addRemoteSource: activeHubSheet = .addRemoteSource
-        case .pluginHub: activeHubSheet = .pluginHub
-        }
-    }
-
-    @ViewBuilder
-    private func hubSheetContent(for sheet: HubActiveSheet) -> some View {
-        switch sheet {
-        case .equalizer: EqualizerSheet()
-        case .parametricEQ: ParametricEQEditorSheet()
-        case .batchLUFS: BatchLoudnessScannerSheet()
-        case .smartDJ: SmartDJCrossfadeSheet()
-        case .deviceAudioProfiles: DeviceAudioProfileSheet()
-        case .pitchAndAB: PitchAndABControlSheet()
-        case .sleepEnhancement: SleepEnhancementSheet()
-        case .musicAlarm: MusicAlarmSheet(store: env.musicAlarmStore)
-        case .ambientMixer: AmbientMixerSheet()
-        case .creativeVisuals: CreativeVisualHubView()
-        case .playlistFolders: PlaylistFoldersSheet(folderStore: .shared)
-        case .smartRulePlaylists: SmartRulePlaylistsSheet(store: env.smartRuleStore)
-        case .deduplicateLibrary: LibraryDeduplicateSheet()
-        case .offlineBundleExport: OfflineBundleExportSheet()
-        case .encryptedBackup: EncryptedBackupSyncSheet(smartRuleStore: env.smartRuleStore)
-        case .remoteTranscode: RemoteTranscodeAndSyncSheet()
-        case .networkProxy: NetworkProxyRoutingSheet()
-        case .lanWebRemote: LANWebRemoteSheet(server: env.lanWebRemoteServer)
-        case .lanHandoff: LANDeviceHandoffSheet()
-        case .nfcVinyl: NFCVinylSheet()
-        case .urlAutomation: URLSchemeAutomationSheet()
-        case .speechToLyrics: SpeechToLyricsSheet()
-        case .lyricPhonetics: LyricPhoneticSettingsSheet(store: .shared)
-        case .autoQueueRadio: AutoQueueRadioSheet()
-        case .addRemoteSource: AddRemoteSourceSheet()
-        case .pluginHub: PluginSubscriptionHubSheet()
         }
     }
 

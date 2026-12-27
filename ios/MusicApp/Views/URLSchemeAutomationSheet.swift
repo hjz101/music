@@ -328,6 +328,9 @@ struct URLSchemeAutomationSheet: View {
             return ("shield.lefthalf.filled", .orange, "保留路由（NFC / Widget / OAuth），不会被自动化路由器拦截")
         }
         if let route = ExternalURLSchemeRouter.parse(url) {
+            if case .openCommand(let id) = route, ExternalURLSchemeRouter.command(id) == nil {
+                return ("exclamationmark.triangle.fill", .orange, "不支持的快捷指令：\(id)")
+            }
             return ("checkmark.seal.fill", .green, "校验通过 → \(route.summaryDescription)")
         }
         return ("exclamationmark.triangle.fill", .red, "已拒绝：协议不支持、缺少参数或包含非 http/https 危险链接")

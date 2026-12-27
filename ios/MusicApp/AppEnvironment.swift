@@ -61,6 +61,10 @@ final class AppEnvironment {
     var showSearchSheet: Bool = false
     var shareImportBanner: String?
     var pendingSearchQuery: String?
+    var pendingSearchPlatform: PlatformCode?
+    var activeCommandSheet: QuickCommandID?
+    private var pendingCommandSheet: QuickCommandID?
+    private var automationPlaybackID: UUID?
     private var pendingCover: ActiveFullScreenCover?
     private var isRootViewMounted: Bool = false
     private var starSyncTasksByTrackKey: [String: Task<Void, Never>] = [:]
@@ -970,29 +974,30 @@ final class AppEnvironment {
     }
 
     private func handleExternalAutomationRoute(_ route: ExternalAutomationRoute) async {
+        automationPlaybackID = nil
         switch route {
-        case .search(let query, _):
+        case .search(let query, let platform):
+            activeCommandSheet = nil
+            pendingSearchPlatform = platform
             pendingSearchQuery = query
-            showSearchSheet = true
+            openSearchTab()
         case .playURL(let streamURL, let title, let artist):
             let directTrack = Track(
-                id: "url-\(abs(streamURL.absoluteString.hashValue))",
+                id: ExternalURLSchemeRouter.streamID(streamURL),
                 sourceId: PodcastAndRadioService.sourceId,
                 sourceKind: .podcast,
                 title: title?.isEmpty == false ? title! : (streamURL.lastPathComponent.isEmpty ? "外部直链音频" : streamURL.lastPathComponent),
                 artist: artist?.isEmpty == false ? artist! : (streamURL.host ?? "直链"),
                 rawPayload: ["streamURL": .string(streamURL.absoluteString)]
             )
-            playerService.play(tracks: [directTrack], startIndex: 0)
-            shareImportBanner = "已通过 URL Scheme 播放：「\(directTrack.title)」"
+            await playFromAutomation(directTrack)
         case .playTrack(let sourceId, let trackId):
             let candidates = playerService.queue
                 + libraryStore.favorites
                 + localLibraryManager.allTracks
                 + allCuratableTracks
             if let matched = candidates.first(where: { $0.id == trackId && (sourceId.isEmpty || $0.sourceId == sourceId) }) {
-                playerService.play(tracks: [matched], startIndex: 0)
-                shareImportBanner = "已定位并播放：「\(matched.title)」"
+                await playFromAutomation(matched)
             } else {
                 shareImportBanner = "未在曲库中找到指定曲目（\(trackId)）"
             }
@@ -1009,23 +1014,50 @@ final class AppEnvironment {
             guard !AppExperienceModesStore.isOffline else { shareImportBanner = "纯离线模式下无法导入网络歌单"; return }
             await enqueueAndDrainSharedImportInbox(directURL: playlistURL)
         case .openCommand(let commandId):
-            switch commandId.lowercased() {
-            case "driving-mode", "driving":
-                openDrivingMode()
-            case "bedside", "bedside-clock":
-                openBedsideClock()
-            case "offline", "toggle-offline":
-                AppExperienceModesStore.shared.pureOfflineModeEnabled.toggle()
-                shareImportBanner = AppExperienceModesStore.shared.pureOfflineModeEnabled ? "已开启纯享离线模式" : "已关闭纯享离线模式"
-            case "radio", "auto-queue-radio":
+            shareImportBanner = nil
+            switch ExternalURLSchemeRouter.command(commandId) {
+            case .driving: openDrivingMode()
+            case .recognition: showSongRecognitionSheet = true
+            case .toggleRadio:
                 AutoQueueRadioStore.shared.isEnabled.toggle()
                 shareImportBanner = AutoQueueRadioStore.shared.isEnabled ? "已开启相似曲风无限续播" : "已关闭无限续播"
-            case "song-recognition", "shazam":
-                showSongRecognitionSheet = true
-            default:
-                selectedTab = 3
-                shareImportBanner = "已执行指令：\(commandId)"
+            case .tool(.toggleOfflineMode):
+                AppExperienceModesStore.shared.togglePureOfflineMode()
+                shareImportBanner = AppExperienceModesStore.isOffline ? "已开启纯离线模式" : "已关闭纯离线模式"
+            case .tool(.bedsideClock): openBedsideClock()
+            case .tool(let tool):
+                showSearchSheet = false
+                showSongRecognitionSheet = false
+                if activeCover != nil {
+                    pendingCommandSheet = tool
+                    activeCover = nil
+                } else {
+                    activeCommandSheet = tool
+                }
+            case nil:
+                shareImportBanner = "不支持的快捷指令：\(commandId)"
             }
+        }
+    }
+
+    private func playFromAutomation(_ track: Track) async {
+        let id = UUID()
+        automationPlaybackID = id
+        shareImportBanner = nil
+        playerService.play(tracks: [track])
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !Task.isCancelled, automationPlaybackID == id, playerService.currentTrack == track {
+            if case .failed(let reason) = playerService.status {
+                shareImportBanner = "无法播放：\(LogRedactor.redact(reason))"
+                return
+            }
+            if playerService.isPlayingAudio {
+                shareImportBanner = "正在播放「\(track.title)」"
+                return
+            }
+            guard playerService.status == .loading || playerService.status == .playing,
+                  .now < deadline else { return }
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
@@ -1275,6 +1307,11 @@ final class AppEnvironment {
     }
 
     func handleCoverDismissed() {
+        if let tool = pendingCommandSheet {
+            pendingCommandSheet = nil
+            activeCommandSheet = tool
+            return
+        }
         guard isRootViewMounted, activeCover == nil, let next = pendingCover else { return }
         pendingCover = nil
         activeCover = next
@@ -1599,6 +1636,7 @@ final class AppEnvironment {
         if importedAudio > 0 { parts.append("导入 \(importedAudio) 首本地音频") }
         if importedLyrics > 0 { parts.append("应用 \(importedLyrics) 份歌词到当前歌曲") }
         if let routedSearchText {
+            pendingSearchPlatform = nil
             pendingSearchQuery = routedSearchText
             openSearchTab()
             parts.append("已填入分享链接/曲目到搜索页")

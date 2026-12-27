@@ -276,11 +276,87 @@ struct QuickCommandPaletteSheet: View {
     }
 
     private func trigger(_ id: QuickCommandID) {
-        if id == .toggleOfflineMode {
-            store.togglePureOfflineMode()
-        }
         store.recordRecentCommand(id)
         onSelect(id)
         dismiss()
+    }
+}
+
+extension View {
+    func quickCommandTools(palette: Binding<Bool>, destination: Binding<QuickCommandID?>) -> some View {
+        modifier(QuickCommandTools(palette: palette, destination: destination))
+    }
+}
+
+private struct QuickCommandTools: ViewModifier {
+    @Environment(AppEnvironment.self) private var env
+    @Binding var palette: Bool
+    @Binding var destination: QuickCommandID?
+    @State private var selection: QuickCommandID?
+    @State private var bedside = false
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $palette, onDismiss: {
+                guard let selection else { return }
+                self.selection = nil
+                switch selection {
+                case .toggleOfflineMode: AppExperienceModesStore.shared.togglePureOfflineMode()
+                case .bedsideClock: bedside = true
+                default: destination = selection
+                }
+            }) {
+                QuickCommandPaletteSheet(store: .shared) { selection = $0 }
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+            }
+            .fullScreenCover(isPresented: $bedside) {
+                BedsideVinylClockView().environment(env).preferredColorScheme(.dark)
+            }
+            .sheet(item: $destination) { command in
+                tool(for: command)
+                    .environment(env)
+                    .preferredColorScheme(env.appearanceMode.colorScheme)
+                    .tint(AppTheme.accentInk)
+            }
+    }
+
+    @ViewBuilder
+    private func tool(for command: QuickCommandID) -> some View {
+        switch command {
+        case .toggleOfflineMode, .bedsideClock: EmptyView() // Handled when the palette dismisses.
+        case .wifiTransfer:
+            NavigationStack {
+                WiFiTransferView().toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { destination = nil } }
+                }
+            }
+        case .equalizer: EqualizerSheet()
+        case .parametricEQ: ParametricEQEditorSheet()
+        case .batchLUFS: BatchLoudnessScannerSheet()
+        case .smartDJ: SmartDJCrossfadeSheet()
+        case .deviceAudioProfiles: DeviceAudioProfileSheet()
+        case .pitchAndAB: PitchAndABControlSheet()
+        case .sleepEnhancement: SleepEnhancementSheet()
+        case .musicAlarm: MusicAlarmSheet(store: env.musicAlarmStore)
+        case .ambientMixer: AmbientMixerSheet()
+        case .creativeVisuals: CreativeVisualHubView()
+        case .playlistFolders: PlaylistFoldersSheet(folderStore: .shared)
+        case .smartRulePlaylists: SmartRulePlaylistsSheet(store: env.smartRuleStore)
+        case .deduplicateLibrary: LibraryDeduplicateSheet()
+        case .offlineBundleExport: OfflineBundleExportSheet()
+        case .encryptedBackup: EncryptedBackupSyncSheet(smartRuleStore: env.smartRuleStore)
+        case .remoteTranscode: RemoteTranscodeAndSyncSheet()
+        case .networkProxy: NetworkProxyRoutingSheet()
+        case .lanWebRemote: LANWebRemoteSheet(server: env.lanWebRemoteServer)
+        case .lanHandoff: LANDeviceHandoffSheet()
+        case .nfcVinyl: NFCVinylSheet()
+        case .urlAutomation: URLSchemeAutomationSheet()
+        case .speechToLyrics: SpeechToLyricsSheet()
+        case .lyricPhonetics: LyricPhoneticSettingsSheet(store: .shared)
+        case .autoQueueRadio: AutoQueueRadioSheet()
+        case .addRemoteSource: AddRemoteSourceSheet()
+        case .pluginHub: PluginSubscriptionHubSheet()
+        }
     }
 }
