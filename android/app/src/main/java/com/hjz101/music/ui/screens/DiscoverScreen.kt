@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -96,6 +98,7 @@ import com.hjz101.music.ui.creative.MusicUniverseCanvas
 import com.hjz101.music.ui.creative.SoundFilmstripTimelineView
 import com.hjz101.music.ui.creative.VinylCrateItem
 import com.hjz101.music.ui.creative.VinylCrateStackView
+import com.hjz101.music.ui.extras.DiscoverSectionVisibility
 import com.hjz101.music.ui.theme.LocalXinranColors
 import com.hjz101.music.ui.theme.PastelMeshBackground
 import kotlinx.coroutines.launch
@@ -144,7 +147,9 @@ fun DiscoverScreen(
     onOpenPlatformAccounts: () -> Unit,
     onOpenArtist: (String) -> Unit,
     onDisablePureOffline: () -> Unit,
-    onNotify: (String) -> Unit
+    onNotify: (String) -> Unit,
+    discoverSections: DiscoverSectionVisibility = DiscoverSectionVisibility(),
+    onOpenSongRecognition: () -> Unit = {}
 ) {
     if (pureOfflineMode) {
         PureOfflineDiscoverHome(
@@ -360,6 +365,22 @@ fun DiscoverScreen(
                 }
 
                 IconButton(
+                    onClick = onOpenSongRecognition,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfacePill)
+                        .border(0.75.dp, colors.borderHairline, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "听歌识曲",
+                        tint = Color(0xFFF43F5E),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
                     onClick = onOpenCommandPalette,
                     modifier = Modifier
                         .size(42.dp)
@@ -429,245 +450,253 @@ fun DiscoverScreen(
         }
 
         // 3. Dual Hero Chart Cards (飙升榜 & 新歌榜)
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                val soarChart = heroCharts.getOrNull(0)
-                val newChart = heroCharts.getOrNull(1)
-                if (soarChart != null) {
-                    HeroChartCard(
-                        chart = soarChart,
-                        fallbackTitle = "飙升榜",
-                        gradient = listOf(Color(0xFF6366F1), Color(0xFF8B5CF6)),
-                        onOpen = {
-                            openedTrackSheetTitle = "${activePlatform.label} · ${soarChart.summary.title}"
-                            openedTrackSheetList = soarChart.allTracks
-                        },
-                        onQuickPlay = {
-                            if (soarChart.allTracks.isNotEmpty()) {
-                                onPlayTracks(soarChart.allTracks, 0)
-                            } else {
-                                onNotify("正在加载榜单曲目...")
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (newChart != null) {
-                    HeroChartCard(
-                        chart = newChart,
-                        fallbackTitle = "新歌榜",
-                        gradient = listOf(Color(0xFFEC4899), Color(0xFFF97316)),
-                        onOpen = {
-                            openedTrackSheetTitle = "${activePlatform.label} · ${newChart.summary.title}"
-                            openedTrackSheetList = newChart.allTracks
-                        },
-                        onQuickPlay = {
-                            if (newChart.allTracks.isNotEmpty()) {
-                                onPlayTracks(newChart.allTracks, 0)
-                            } else {
-                                onNotify("正在加载新歌榜曲目...")
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+        if (discoverSections.showHeroCharts) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    val soarChart = heroCharts.getOrNull(0)
+                    val newChart = heroCharts.getOrNull(1)
+                    if (soarChart != null) {
+                        HeroChartCard(
+                            chart = soarChart,
+                            fallbackTitle = "飙升榜",
+                            gradient = listOf(Color(0xFF6366F1), Color(0xFF8B5CF6)),
+                            onOpen = {
+                                openedTrackSheetTitle = "${activePlatform.label} · ${soarChart.summary.title}"
+                                openedTrackSheetList = soarChart.allTracks
+                            },
+                            onQuickPlay = {
+                                if (soarChart.allTracks.isNotEmpty()) {
+                                    onPlayTracks(soarChart.allTracks, 0)
+                                } else {
+                                    onNotify("正在加载榜单曲目...")
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (newChart != null) {
+                        HeroChartCard(
+                            chart = newChart,
+                            fallbackTitle = "新歌榜",
+                            gradient = listOf(Color(0xFFEC4899), Color(0xFFF97316)),
+                            onOpen = {
+                                openedTrackSheetTitle = "${activePlatform.label} · ${newChart.summary.title}"
+                                openedTrackSheetList = newChart.allTracks
+                            },
+                            onQuickPlay = {
+                                if (newChart.allTracks.isNotEmpty()) {
+                                    onPlayTracks(newChart.allTracks, 0)
+                                } else {
+                                    onNotify("正在加载新歌榜曲目...")
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
 
         // 4. Quick Category Capsules (排行榜 / 专辑榜 / 新专速递 / 发现歌单)
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                QuickCategoryCapsules.forEach { (label, icon) ->
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.surfacePill)
-                            .border(0.75.dp, colors.borderHairline, CircleShape)
-                            .clickable { showPlatformPortal = true }
-                            .padding(horizontal = 13.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = activePlatform.accentStart,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textPrimary
-                        )
+        if (discoverSections.showQuickCapsules) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickCategoryCapsules.forEach { (label, icon) ->
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.surfacePill)
+                                .border(0.75.dp, colors.borderHairline, CircleShape)
+                                .clickable { showPlatformPortal = true }
+                                .padding(horizontal = 13.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = activePlatform.accentStart,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                        }
                     }
                 }
             }
         }
 
         // 5. Dual Feature Cards (每日 30 首 & 私人漫游)
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                DiscoverFeatureCard(
-                    title = "每日 30 首",
-                    subtitle = if (daily30Tracks.isNotEmpty()) "${daily30Tracks.size} 首专属日推" else "按今日口味生成",
-                    icon = Icons.Default.AutoAwesome,
-                    gradient = listOf(Color(0xFF0EA5E9), Color(0xFF6366F1)),
-                    onClick = {
-                        if (daily30Tracks.isNotEmpty()) {
-                            openedTrackSheetTitle = "${activePlatform.label} · 每日 30 首"
-                            openedTrackSheetList = daily30Tracks
-                        } else {
-                            loadSnapshot(selectedPlatformCode, force = true)
-                            onNotify("正在生成今日 30 首推荐...")
-                        }
-                    },
-                    onPlay = {
-                        if (daily30Tracks.isNotEmpty()) {
-                            onPlayTracks(daily30Tracks, 0)
-                        } else {
-                            onNotify("暂无可播曲目，请先刷新或导入音源")
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
+        if (discoverSections.showDaily30AndFm) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    DiscoverFeatureCard(
+                        title = "每日 30 首",
+                        subtitle = if (daily30Tracks.isNotEmpty()) "${daily30Tracks.size} 首专属日推" else "按今日口味生成",
+                        icon = Icons.Default.AutoAwesome,
+                        gradient = listOf(Color(0xFF0EA5E9), Color(0xFF6366F1)),
+                        onClick = {
+                            if (daily30Tracks.isNotEmpty()) {
+                                openedTrackSheetTitle = "${activePlatform.label} · 每日 30 首"
+                                openedTrackSheetList = daily30Tracks
+                            } else {
+                                loadSnapshot(selectedPlatformCode, force = true)
+                                onNotify("正在生成今日 30 首推荐...")
+                            }
+                        },
+                        onPlay = {
+                            if (daily30Tracks.isNotEmpty()) {
+                                onPlayTracks(daily30Tracks, 0)
+                            } else {
+                                onNotify("暂无可播曲目，请先刷新或导入音源")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
 
-                DiscoverFeatureCard(
-                    title = "私人漫游",
-                    subtitle = "相似风格 · 无缝畅听",
-                    icon = Icons.Default.Radio,
-                    gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)),
-                    onClick = {
-                        val roamPool = (freshPool + libraryPool).distinctBy { it.stableKey }.shuffled()
-                        if (roamPool.isNotEmpty()) {
-                            onPlayTracks(roamPool.take(30), 0)
-                            onNotify("已开启私人漫游（${roamPool.take(30).size} 首）")
-                        } else {
-                            onNotify("曲库为空，请先收藏或联网加载推荐")
-                        }
-                    },
-                    onPlay = {
-                        val roamPool = (freshPool + libraryPool).distinctBy { it.stableKey }.shuffled()
-                        if (roamPool.isNotEmpty()) {
-                            onPlayTracks(roamPool.take(30), 0)
-                        } else {
-                            onNotify("暂无漫游曲目")
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
+                    DiscoverFeatureCard(
+                        title = "私人漫游",
+                        subtitle = "相似风格 · 无缝畅听",
+                        icon = Icons.Default.Radio,
+                        gradient = listOf(Color(0xFF10B981), Color(0xFF0D9488)),
+                        onClick = {
+                            val roamPool = (freshPool + libraryPool).distinctBy { it.stableKey }.shuffled()
+                            if (roamPool.isNotEmpty()) {
+                                onPlayTracks(roamPool.take(30), 0)
+                                onNotify("已开启私人漫游（${roamPool.take(30).size} 首）")
+                            } else {
+                                onNotify("曲库为空，请先收藏或联网加载推荐")
+                            }
+                        },
+                        onPlay = {
+                            val roamPool = (freshPool + libraryPool).distinctBy { it.stableKey }.shuffled()
+                            if (roamPool.isNotEmpty()) {
+                                onPlayTracks(roamPool.take(30), 0)
+                            } else {
+                                onNotify("暂无漫游曲目")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
         // 6. 今天，听点新鲜的 (Horizontal paginated 3-row track cards + 换一批)
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "今天，听点新鲜的",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "${activePlatform.title} · 点击歌手查看全曲目",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary
-                    )
-                }
+        if (discoverSections.showFreshToday) {
+            item {
                 Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.surfacePill)
-                        .border(0.75.dp, colors.borderHairline, CircleShape)
-                        .clickable {
-                            if (freshPool.size > 3) {
-                                freshBatchOffset = (freshBatchOffset + 3) % freshPool.size
-                            } else {
-                                loadSnapshot(selectedPlatformCode, force = true)
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "换一批",
-                        tint = colors.accentPrimary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "换一批",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.accentPrimary
-                    )
-                }
-            }
-        }
-
-        item {
-            when {
-                isLoading && freshPages.isEmpty() -> {
-                    Box(
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "今天，听点新鲜的",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "${activePlatform.title} · 点击歌手查看全曲目",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                    Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(180.dp),
-                        contentAlignment = Alignment.Center
+                            .clip(CircleShape)
+                            .background(colors.surfacePill)
+                            .border(0.75.dp, colors.borderHairline, CircleShape)
+                            .clickable {
+                                if (freshPool.size > 3) {
+                                    freshBatchOffset = (freshBatchOffset + 3) % freshPool.size
+                                } else {
+                                    loadSnapshot(selectedPlatformCode, force = true)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        CircularProgressIndicator(color = colors.accentPrimary)
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "换一批",
+                            tint = colors.accentPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "换一批",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accentPrimary
+                        )
                     }
                 }
+            }
 
-                freshPages.isEmpty() -> {
-                    EmptyStateCard(
-                        title = "暂未获取到推荐歌曲",
-                        subtitle = "切换上方平台或在「音源」登录官方账号 / 导入插件",
-                        modifier = Modifier.height(180.dp)
-                    )
-                }
+            item {
+                when {
+                    isLoading && freshPages.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = colors.accentPrimary)
+                        }
+                    }
 
-                else -> {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(end = 8.dp)
-                    ) {
-                        itemsIndexed(freshPages, key = { pageIdx, _ -> "fresh-page:$selectedPlatformCode:$freshBatchOffset:$pageIdx" }) { pageIdx, pageTracks ->
-                            Column(
-                                modifier = Modifier.width(292.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                pageTracks.forEachIndexed { rowIdx, track ->
-                                    val absoluteIdx = (pageIdx * 3 + rowIdx).coerceIn(0, freshPool.lastIndex.coerceAtLeast(0))
-                                    FreshTrackCompactCard(
-                                        track = track,
-                                        isFavorite = track.stableKey in favoriteKeys,
-                                        isPlaying = currentTrackKey == track.stableKey,
-                                        onPlay = {
-                                            val playlist = freshPages.flatten()
-                                            onPlayTracks(playlist, absoluteIdx.coerceIn(0, playlist.lastIndex.coerceAtLeast(0)))
-                                        },
-                                        onToggleFav = { onToggleFavorite(track) },
-                                        onOpenArtist = {
-                                            val artist = track.artist.trim()
-                                            if (artist.isNotEmpty()) onOpenArtist(artist)
-                                        }
-                                    )
+                    freshPages.isEmpty() -> {
+                        EmptyStateCard(
+                            title = "暂未获取到推荐歌曲",
+                            subtitle = "切换上方平台或在「音源」登录官方账号 / 导入插件",
+                            modifier = Modifier.height(180.dp)
+                        )
+                    }
+
+                    else -> {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(end = 8.dp)
+                        ) {
+                            itemsIndexed(freshPages, key = { pageIdx, _ -> "fresh-page:$selectedPlatformCode:$freshBatchOffset:$pageIdx" }) { pageIdx, pageTracks ->
+                                Column(
+                                    modifier = Modifier.width(292.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    pageTracks.forEachIndexed { rowIdx, track ->
+                                        val absoluteIdx = (pageIdx * 3 + rowIdx).coerceIn(0, freshPool.lastIndex.coerceAtLeast(0))
+                                        FreshTrackCompactCard(
+                                            track = track,
+                                            isFavorite = track.stableKey in favoriteKeys,
+                                            isPlaying = currentTrackKey == track.stableKey,
+                                            onPlay = {
+                                                val playlist = freshPages.flatten()
+                                                onPlayTracks(playlist, absoluteIdx.coerceIn(0, playlist.lastIndex.coerceAtLeast(0)))
+                                            },
+                                            onToggleFav = { onToggleFavorite(track) },
+                                            onOpenArtist = {
+                                                val artist = track.artist.trim()
+                                                if (artist.isNotEmpty()) onOpenArtist(artist)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -678,7 +707,7 @@ fun DiscoverScreen(
 
         // 7. Recommended Playlists strip (if available)
         val recommendPlaylists = snapshot?.recommendPlaylists.orEmpty()
-        if (recommendPlaylists.isNotEmpty()) {
+        if (discoverSections.showPlaylists && recommendPlaylists.isNotEmpty()) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1393,7 +1422,10 @@ fun PlazaScreen(
     onOpenAudiobookPodcast: () -> Unit,
     onOpenAutoQueueRadio: () -> Unit,
     onOpenAgslShader: () -> Unit,
-    onOpenTrackCredits: () -> Unit
+    onOpenTrackCredits: () -> Unit,
+    onOpenPodcastRadio: () -> Unit = onOpenAudiobookPodcast,
+    onOpenSongRecognition: () -> Unit = {},
+    onOpenWrappedStory: () -> Unit = {}
 ) {
     val colors = LocalXinranColors.current
     val scope = rememberCoroutineScope()
@@ -1636,11 +1668,11 @@ fun PlazaScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 PlazaQuickActionCard(
-                    title = "播客与有声书 Pro",
-                    subtitle = "章节跳转 · 跳过片头",
+                    title = "播客 RSS 与全球电台",
+                    subtitle = "订阅播客单集 · 全球广播",
                     icon = Icons.Default.Podcasts,
                     tint = Color(0xFF0EA5E9),
-                    onClick = onOpenAudiobookPodcast,
+                    onClick = onOpenPodcastRadio,
                     modifier = Modifier.weight(1f)
                 )
                 PlazaQuickActionCard(
@@ -1649,6 +1681,30 @@ fun PlazaScreen(
                     icon = Icons.Default.Radio,
                     tint = Color(0xFF10B981),
                     onClick = onOpenAutoQueueRadio,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PlazaQuickActionCard(
+                    title = "听歌识曲",
+                    subtitle = "麦克风声纹 · AudD 云识曲",
+                    icon = Icons.Default.Mic,
+                    tint = Color(0xFFF43F5E),
+                    onClick = onOpenSongRecognition,
+                    modifier = Modifier.weight(1f)
+                )
+                PlazaQuickActionCard(
+                    title = "年度音乐故事",
+                    subtitle = "Wrapped 听歌报告与海报",
+                    icon = Icons.Default.LocalFireDepartment,
+                    tint = Color(0xFFF59E0B),
+                    onClick = onOpenWrappedStory,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1671,7 +1727,7 @@ fun PlazaScreen(
                     title = "制作人员与热评 MV",
                     subtitle = "词曲编制作 · 社区热评",
                     icon = Icons.Default.AutoAwesome,
-                    tint = Color(0xFFF43F5E),
+                    tint = Color(0xFFEC4899),
                     onClick = onOpenTrackCredits,
                     modifier = Modifier.weight(1f)
                 )

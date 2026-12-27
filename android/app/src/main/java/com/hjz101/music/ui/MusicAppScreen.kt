@@ -58,6 +58,10 @@ fun MusicAppScreen(
         app.playerController.setCacheWhileListening(experience.cacheWhileListening)
     }
 
+    LaunchedEffect(experience.pureOfflineMode) {
+        app.playerController.setPureOfflineMode(experience.pureOfflineMode)
+    }
+
     XinranTheme(
         appearanceMode = effectiveAppearanceMode,
         customTheme = customTheme,

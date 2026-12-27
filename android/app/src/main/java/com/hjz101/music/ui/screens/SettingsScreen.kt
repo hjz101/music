@@ -116,7 +116,9 @@ fun SettingsScreen(
     val alarmConfig by app.musicAlarmAndSleepService.alarm.collectAsState()
     val handoffState by app.lanHandoffService.state.collectAsState()
     val webRemoteState by app.lanWebRemoteServer.state.collectAsState()
-    val cloudSyncConfig by app.cloudSyncEngine.config.collectAsState()
+    val scrobbleState by app.scrobbleService.state.collectAsState()
+    val syncRoomState by app.syncRoomService.state.collectAsState()
+    val dlnaState by app.dlnaCastService.state.collectAsState()
 
     var cacheBytes by remember { mutableLongStateOf(0L) }
     LaunchedEffect(currentTrackKey) {
@@ -147,12 +149,28 @@ fun SettingsScreen(
         "$eqTag · ${preferredQuality.displayName}"
     }
 
-    val multiDeviceBadge = remember(handoffState.isRunning, webRemoteState.isRunning) {
+    val multiDeviceBadge = remember(
+        handoffState.isRunning,
+        webRemoteState.isRunning,
+        syncRoomState.isActive,
+        dlnaState.activeDevice
+    ) {
         when {
+            syncRoomState.isActive -> "一起听 #${syncRoomState.roomCode}"
+            dlnaState.activeDevice != null -> "DLNA 投屏中"
             handoffState.isRunning && webRemoteState.isRunning -> "接力+遥控运行中"
             handoffState.isRunning -> "局域网接力开启"
             webRemoteState.isRunning -> "网页遥控开启"
             else -> null
+        }
+    }
+
+    val scrobbleSummaryPill = remember(scrobbleState) {
+        when {
+            scrobbleState.listenBrainzEnabled && scrobbleState.lastFmEnabled -> "LB + Last.fm"
+            scrobbleState.listenBrainzEnabled -> "ListenBrainz 开启"
+            scrobbleState.lastFmEnabled -> "Last.fm 开启"
+            else -> "未开启"
         }
     }
 
@@ -190,9 +208,7 @@ fun SettingsScreen(
         agslShaderPreset = experience.agslShaderPreset,
         storageUsageRatio = storageRatio,
         storageSummaryPill = storagePill,
-        scrobblePill = if (cloudSyncConfig.serverBaseUrl.isNotBlank() ||
-            cloudSyncConfig.webDavBaseUrl.isNotBlank()
-        ) "云同步已配置" else "未配置",
+        scrobblePill = scrobbleSummaryPill,
         activeAlarmCount = if (alarmConfig.enabled) 1 else 0,
         shakeToSkipEnabled = shakeToSkipEnabled,
         pureOfflineMode = experience.pureOfflineMode,

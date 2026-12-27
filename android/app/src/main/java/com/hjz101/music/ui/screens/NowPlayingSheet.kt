@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.NightlightRound
@@ -130,12 +131,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.hjz101.music.MusicApplication
+import com.hjz101.music.audiocraft.ClipExportSheet
+import com.hjz101.music.audiocraft.KaraokeSingAlongSheet
+import com.hjz101.music.audiocraft.LosslessSpectrogramSheet
+import com.hjz101.music.audiocraft.SongRecognitionSheet
 import com.hjz101.music.audiophile.DsdDecodeOptions
 import com.hjz101.music.audiophile.HiResAudioInspection
 import com.hjz101.music.audiophile.HiResFormatInspector
 import com.hjz101.music.audiophile.StemsBackendMode
 import com.hjz101.music.audiophile.StemsMixerLabSheet
 import com.hjz101.music.audiophile.HiResAndDsdInspectorSheet
+import com.hjz101.music.cast.DlnaCastSheet
 import com.hjz101.music.curation.TrackCreditsCommentsMvSheet
 import com.hjz101.music.dsp.ConvolverAndHeadTrackingSheet
 import com.hjz101.music.dsp.ParametricEqAndSpatialSheet
@@ -164,6 +170,7 @@ import com.hjz101.music.model.Track
 import com.hjz101.music.offline.DownloadState
 import com.hjz101.music.offline.DownloadTaskRecord
 import com.hjz101.music.playback.PlaybackUiState
+import com.hjz101.music.podcast.PodcastRadioService
 import com.hjz101.music.smartplay.AudiobookPodcastProSheet
 import com.hjz101.music.smartplay.AutoQueueRadioEngine
 import com.hjz101.music.smartplay.AutoQueueRadioSheet
@@ -173,11 +180,13 @@ import com.hjz101.music.smartplay.SmartDjCrossfadeSheet
 import com.hjz101.music.storage.LocalMetadataOverrideStore
 import com.hjz101.music.sync.LanDeviceHandoffSheet
 import com.hjz101.music.sync.LanWebRemoteSheet
+import com.hjz101.music.syncroom.SyncRoomSheet
 import com.hjz101.music.ui.components.ArtworkBox
 import com.hjz101.music.ui.components.KaraokeLyricText
 import com.hjz101.music.ui.components.LiquidGlassCapsule
 import com.hjz101.music.ui.components.LocalHazeState
 import com.hjz101.music.ui.components.rememberSmoothPositionSec
+import com.hjz101.music.ui.extras.LyricSourcePickerSheet
 import com.hjz101.music.ui.library.ArtistAllTracksDialog
 import com.hjz101.music.ui.theme.AgslShaderPreset
 import com.hjz101.music.ui.theme.AppExperienceConfig
@@ -346,6 +355,7 @@ fun NowPlayingSheet(
     var showTimelineEditorSheet by remember { mutableStateOf(false) }
     var showSpeechToLyricsSheet by remember { mutableStateOf(false) }
     var showFloatingLyricsSheet by remember { mutableStateOf(false) }
+    var showLyricSourcePicker by remember { mutableStateOf(false) }
     var showCustomLrcEditor by remember { mutableStateOf(false) }
     var customLrcInput by remember(track.stableKey) { mutableStateOf(currentLyricOverride?.customLrc.orEmpty()) }
 
@@ -378,6 +388,12 @@ fun NowPlayingSheet(
     var showAlarmAndSleep by remember { mutableStateOf(false) }
     var showLanHandoff by remember { mutableStateOf(false) }
     var showLanWebRemote by remember { mutableStateOf(false) }
+    var showDlnaCast by remember { mutableStateOf(false) }
+    var showSyncRoom by remember { mutableStateOf(false) }
+    var showLosslessSpectrogram by remember { mutableStateOf(false) }
+    var showClipExport by remember { mutableStateOf(false) }
+    var showKaraokeSingAlong by remember { mutableStateOf(false) }
+    var showSongRecognition by remember { mutableStateOf(false) }
     var showCreditsCommentsMv by remember { mutableStateOf(false) }
     var showCustomGestures by remember { mutableStateOf(false) }
     var showSleepTimer by remember { mutableStateOf(false) }
@@ -540,6 +556,9 @@ fun NowPlayingSheet(
             NowPlayingToolDestination.PITCH_AB_REPEAT -> showPitchAbRepeat = true
             NowPlayingToolDestination.STEMS_MIXER -> showStemsMixer = true
             NowPlayingToolDestination.HIRES_DSD_INSPECTOR -> showHiResDsdInspector = true
+            NowPlayingToolDestination.LOSSLESS_SPECTROGRAM -> showLosslessSpectrogram = true
+            NowPlayingToolDestination.CLIP_EXPORT -> showClipExport = true
+            NowPlayingToolDestination.KARAOKE_SING_ALONG -> showKaraokeSingAlong = true
             NowPlayingToolDestination.SYSTEM_EQ -> showSystemEq = true
             NowPlayingToolDestination.SMART_DJ_CROSSFADE -> showSmartDjCrossfade = true
             NowPlayingToolDestination.AUTO_QUEUE_RADIO -> showAutoQueueRadio = true
@@ -549,6 +568,9 @@ fun NowPlayingSheet(
             NowPlayingToolDestination.AMBIENT_MIXER -> showAmbientMixer = true
             NowPlayingToolDestination.BEDSIDE_CLOCK -> showBedsideClock = true
             NowPlayingToolDestination.ALARM_AND_SLEEP -> showAlarmAndSleep = true
+            NowPlayingToolDestination.DLNA_CAST -> showDlnaCast = true
+            NowPlayingToolDestination.SYNC_ROOM -> showSyncRoom = true
+            NowPlayingToolDestination.SONG_RECOGNITION -> showSongRecognition = true
             NowPlayingToolDestination.LAN_HANDOFF -> showLanHandoff = true
             NowPlayingToolDestination.LAN_WEB_REMOTE -> showLanWebRemote = true
             NowPlayingToolDestination.CREDITS_COMMENTS_MV -> showCreditsCommentsMv = true
@@ -1092,9 +1114,25 @@ fun NowPlayingSheet(
                 showLyricToolsMenu = false
                 if (doc != null && doc.lines.isNotEmpty()) showLyricPoster = true
             },
+            onOpenLyricSourcePicker = { showLyricToolsMenu = false; showLyricSourcePicker = true },
             onRefreshLyrics = { showLyricToolsMenu = false; onRefreshLyrics() },
             onOpenCustomLrc = { showLyricToolsMenu = false; showCustomLrcEditor = true },
             onDismiss = { showLyricToolsMenu = false }
+        )
+    }
+
+    if (showLyricSourcePicker) {
+        LyricSourcePickerSheet(
+            track = track,
+            lyricOverrideStore = lyricOverrideStore,
+            catalogService = app?.catalogService,
+            pluginRepository = app?.repository,
+            playerController = app?.playerController,
+            onApplied = {
+                app?.playerController?.refreshActiveLyrics()
+                onNotify("已应用新词源并刷新歌词")
+            },
+            onDismiss = { showLyricSourcePicker = false }
         )
     }
 
@@ -1417,6 +1455,111 @@ fun NowPlayingSheet(
         LanWebRemoteSheet(
             server = app.lanWebRemoteServer,
             onDismiss = { showLanWebRemote = false }
+        )
+    }
+
+    if (showDlnaCast && app != null) {
+        DlnaCastSheet(
+            service = app.dlnaCastService,
+            currentTrack = track,
+            currentPositionSec = state.positionMs / 1000.0,
+            resolveStreamUrlForTrack = { target ->
+                when {
+                    target.sourceId == "direct_url" || target.sourceId == "remote" -> target.id
+                    target.sourceId == PodcastRadioService.SOURCE_ID -> PodcastRadioService.extractStreamUrl(target)
+                    else -> app.repository.resolveMedia(target, state.preferredQuality)?.url
+                }
+            },
+            onNotify = onNotify,
+            onDismiss = { showDlnaCast = false }
+        )
+    }
+
+    if (showSyncRoom && app != null) {
+        SyncRoomSheet(
+            service = app.syncRoomService,
+            currentTrack = track,
+            currentPositionSec = state.positionMs / 1000.0,
+            isPlaying = state.isPlaying,
+            onNotify = onNotify,
+            onDismiss = { showSyncRoom = false }
+        )
+    }
+
+    if (showLosslessSpectrogram) {
+        val localAudioFile = remember(track.stableKey, showLosslessSpectrogram) {
+            resolveLocalFileForCurrentTrack()
+        }
+        val localAudioUri = remember(track.stableKey, showLosslessSpectrogram) {
+            track.takeIf { it.sourceId == "local" && it.id.contains("://") }?.id?.let(android.net.Uri::parse)
+        }
+        LosslessSpectrogramSheet(
+            track = track,
+            audioFile = localAudioFile,
+            audioUri = localAudioUri,
+            onDismiss = { showLosslessSpectrogram = false }
+        )
+    }
+
+    if (showClipExport) {
+        val localAudioFile = remember(track.stableKey, showClipExport) {
+            resolveLocalFileForCurrentTrack()
+        }
+        val localAudioUri = remember(track.stableKey, showClipExport) {
+            track.takeIf { it.sourceId == "local" && it.id.contains("://") }?.id?.let(android.net.Uri::parse)
+        }
+        ClipExportSheet(
+            track = track,
+            sourceFile = localAudioFile,
+            sourceUri = localAudioUri,
+            totalDurationMs = state.durationMs.takeIf { it > 0L }
+                ?: (((track.durationSec ?: 180.0) * 1000.0).toLong().coerceAtLeast(15_000L)),
+            onPreviewFromMs = { ms -> onSeek(ms) },
+            onDismiss = { showClipExport = false }
+        )
+    }
+
+    if (showKaraokeSingAlong && app != null) {
+        KaraokeSingAlongSheet(
+            engine = app.karaokeSingAlongEngine,
+            track = track,
+            lyrics = doc,
+            currentPositionMs = state.positionMs,
+            isBackingPlaying = state.isPlaying,
+            onToggleBackingPlayPause = onTogglePlay,
+            onDismiss = { showKaraokeSingAlong = false }
+        )
+    }
+
+    if (showSongRecognition && app != null) {
+        val indexableTracks = remember(showSongRecognition) {
+            buildList {
+                app.libraryStore.cachedTracks.value.forEach { entry ->
+                    val f = File(entry.localPath)
+                    if (f.exists()) add(entry.track to f)
+                }
+                app.libraryStore.localTracks.value.forEach { lt ->
+                    if (!lt.id.contains("://")) {
+                        val f = File(lt.id)
+                        if (f.exists()) add(lt to f)
+                    }
+                }
+            }
+        }
+        SongRecognitionSheet(
+            service = app.songRecognitionService,
+            indexableLocalTracks = indexableTracks,
+            onPlayTracks = { tracks ->
+                if (tracks.isNotEmpty()) {
+                    app.playerController.playTracks(tracks, 0)
+                    showSongRecognition = false
+                }
+            },
+            onSearchQuery = { query ->
+                showSongRecognition = false
+                onNotify("已识别曲目：$query")
+            },
+            onDismiss = { showSongRecognition = false }
         )
     }
 
@@ -3054,6 +3197,7 @@ private fun LyricToolsExpandableSheet(
     onOpenFloatingLyrics: () -> Unit,
     onOpenPiPLyrics: () -> Unit,
     onOpenSharePoster: () -> Unit,
+    onOpenLyricSourcePicker: () -> Unit,
     onRefreshLyrics: () -> Unit,
     onOpenCustomLrc: () -> Unit,
     onDismiss: () -> Unit
@@ -3156,6 +3300,7 @@ private fun LyricToolsExpandableSheet(
                 Triple(Icons.Default.Subtitles, "桌面悬浮歌词", "系统级悬浮窗样式") to onOpenFloatingLyrics,
                 Triple(Icons.Default.PictureInPictureAlt, "画中画小窗歌词", "PiP 伴随模式") to onOpenPiPLyrics,
                 Triple(Icons.Default.Share, "分享歌词海报", if (hasLyrics) "生成高颜值卡片" else "暂无可用歌词") to onOpenSharePoster,
+                Triple(Icons.Default.Lyrics, "手动切换词源", "AMLL / 多源检索覆盖") to onOpenLyricSourcePicker,
                 Triple(Icons.Default.Refresh, "重新匹配歌词", "AMLL TTML / 词库重搜") to onRefreshLyrics,
                 Triple(Icons.Default.NightlightRound, "粘贴自定义 LRC", "手动覆盖当前歌词") to onOpenCustomLrc
             )

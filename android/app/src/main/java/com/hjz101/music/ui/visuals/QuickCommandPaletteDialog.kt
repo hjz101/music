@@ -29,17 +29,25 @@ import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Radio
@@ -113,7 +121,20 @@ enum class QuickCommandId {
     PLAYLIST_FOLDERS,
     STORAGE_CLEANER,
     LISTENING_HEATMAP_RECAP,
-    TOGGLE_OFFLINE_MODE
+    TOGGLE_OFFLINE_MODE,
+    LOSSLESS_SPECTROGRAM,
+    KARAOKE_SING_ALONG,
+    AUDIO_CLIP_EXPORT,
+    SONG_RECOGNITION,
+    LOCAL_SCRAPER_CUE,
+    SMART_PROMPT_PLAYLIST,
+    WRAPPED_STORY,
+    LYRIC_SOURCE_PICKER,
+    UI_LAYOUT_CUSTOMIZATION,
+    SCROBBLE_SETTINGS,
+    SYNC_ROOM,
+    PODCAST_RADIO,
+    DLNA_CAST
 }
 
 @Immutable
@@ -346,6 +367,97 @@ object QuickCommandCatalog {
             subtitle = "仅展示本地与已离线缓存曲目，零流量播放",
             category = "曲库与定时工具",
             keywords = listOf("offline", "local", "airplane", "离线", "本地", "省流量")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.LOSSLESS_SPECTROGRAM,
+            title = "无损频谱验真（FFT Spectrogram）",
+            subtitle = "检测真无损频响截止频率、伪无损升频与热力声谱图",
+            category = "音频与声学 DSP",
+            keywords = listOf("spectrogram", "fft", "lossless", "flac", "频谱", "验真", "真无损")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.KARAOKE_SING_ALONG,
+            title = "K 歌实时耳返与音高跟唱",
+            subtitle = "麦克风混响耳返、实时音高曲线与跟唱录音回放",
+            category = "音频与声学 DSP",
+            keywords = listOf("karaoke", "sing", "mic", "ktv", "k歌", "耳返", "跟唱", "录音")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.AUDIO_CLIP_EXPORT,
+            title = "高潮片段剪辑与铃声导出",
+            subtitle = "可视化选段、淡入淡出与高潮片段 / 铃声导出",
+            category = "音频与声学 DSP",
+            keywords = listOf("clip", "cut", "ringtone", "trim", "剪辑", "铃声", "片段", "高潮")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.SONG_RECOGNITION,
+            title = "听歌识曲（麦克风 / 声纹）",
+            subtitle = "本地离线声纹指纹库与 AudD 云端听歌识曲",
+            category = "曲库与定时工具",
+            keywords = listOf("shazam", "audd", "recognize", "mic", "听歌识曲", "识曲", "声纹")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.LOCAL_SCRAPER_CUE,
+            title = "CUE 分轨与本地元数据刮削",
+            subtitle = "解析 UTF-8/GB18030 CUE 分轨并批量刮削封面和标签",
+            category = "曲库与定时工具",
+            keywords = listOf("cue", "scrape", "scraper", "tag", "分轨", "刮削", "元数据")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.SMART_PROMPT_PLAYLIST,
+            title = "AI 提示词场景歌单生成器",
+            subtitle = "输入心情、速度或场景描述一键策展并保存歌单",
+            category = "曲库与定时工具",
+            keywords = listOf("prompt", "ai", "smart", "playlist", "提示词", "场景歌单", "智能生成")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.WRAPPED_STORY,
+            title = "年度音乐故事（Wrapped）",
+            subtitle = "全屏互动故事卡片回顾听歌时长、常听歌手与热曲",
+            category = "曲库与定时工具",
+            keywords = listOf("wrapped", "story", "annual", "year", "年度报告", "音乐故事", "总结")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.LYRIC_SOURCE_PICKER,
+            title = "手动切换歌词源（AMLL / 多源）",
+            subtitle = "跨源检索逐字/逐行歌词并立即覆盖当前播放歌曲",
+            category = "外观与歌词舞台",
+            keywords = listOf("lyric", "amll", "ttml", "lrc", "词源", "换词", "歌词源")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.UI_LAYOUT_CUSTOMIZATION,
+            title = "界面布局与组件定制",
+            subtitle = "自定义启动页、迷你播放器样式、封面圆角与发现模块",
+            category = "外观与歌词舞台",
+            keywords = listOf("layout", "ui", "miniplayer", "tab", "布局", "定制", "圆角", "迷你播放器")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.SCROBBLE_SETTINGS,
+            title = "听歌打卡（ListenBrainz / Last.fm）",
+            subtitle = "配置自动 Scrobble 上报、离线补传队列与打卡历史",
+            category = "音源与跨端同步",
+            keywords = listOf("scrobble", "listenbrainz", "lastfm", "打卡", "听歌记录", "上报")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.SYNC_ROOM,
+            title = "多人一起听同步房间（Sync Room）",
+            subtitle = "局域网 SSE 或 WebSocket 同步进度、切歌与聊天弹幕",
+            category = "音源与跨端同步",
+            keywords = listOf("syncroom", "together", "room", "party", "一起听", "房间", "同步")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.PODCAST_RADIO,
+            title = "播客 RSS 与全球网络电台",
+            subtitle = "订阅播客 RSS 单集并畅听全球无损网络广播电台",
+            category = "音源与跨端同步",
+            keywords = listOf("rss", "podcast", "radio", "fm", "播客", "电台", "广播", "直播")
+        ),
+        QuickCommandItem(
+            id = QuickCommandId.DLNA_CAST,
+            title = "DLNA / UPnP 局域网投屏",
+            subtitle = "SSDP 发现局域网音箱/电视并投送音频与远程调音",
+            category = "音源与跨端同步",
+            keywords = listOf("dlna", "upnp", "cast", "ssdp", "投屏", "音箱", "电视")
         )
     )
 
@@ -418,6 +530,19 @@ private fun iconForCommand(id: QuickCommandId): ImageVector = when (id) {
     QuickCommandId.STORAGE_CLEANER -> Icons.Default.CleaningServices
     QuickCommandId.LISTENING_HEATMAP_RECAP -> Icons.Default.History
     QuickCommandId.TOGGLE_OFFLINE_MODE -> Icons.Default.AirplanemodeActive
+    QuickCommandId.LOSSLESS_SPECTROGRAM -> Icons.Default.GraphicEq
+    QuickCommandId.KARAOKE_SING_ALONG -> Icons.Default.Mic
+    QuickCommandId.AUDIO_CLIP_EXPORT -> Icons.Default.ContentCut
+    QuickCommandId.SONG_RECOGNITION -> Icons.Default.Mic
+    QuickCommandId.LOCAL_SCRAPER_CUE -> Icons.Default.Description
+    QuickCommandId.SMART_PROMPT_PLAYLIST -> Icons.Default.AutoAwesome
+    QuickCommandId.WRAPPED_STORY -> Icons.Default.LocalFireDepartment
+    QuickCommandId.LYRIC_SOURCE_PICKER -> Icons.Default.Lyrics
+    QuickCommandId.UI_LAYOUT_CUSTOMIZATION -> Icons.Default.DashboardCustomize
+    QuickCommandId.SCROBBLE_SETTINGS -> Icons.Default.CloudUpload
+    QuickCommandId.SYNC_ROOM -> Icons.Default.Group
+    QuickCommandId.PODCAST_RADIO -> Icons.Default.Podcasts
+    QuickCommandId.DLNA_CAST -> Icons.Default.Cast
 }
 
 /**

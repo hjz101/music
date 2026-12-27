@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FilterNone
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -111,7 +113,10 @@ fun LibraryScreen(
     onOpenAutoPipeline: () -> Unit,
     onOpenCarDapExport: () -> Unit,
     onOpenMaintenance: () -> Unit,
-    onOpenArtist: (String) -> Unit
+    onOpenArtist: (String) -> Unit,
+    onOpenSmartPromptPlaylist: () -> Unit = {},
+    onOpenWrappedStory: () -> Unit = {},
+    onOpenLocalScraperAndCue: () -> Unit = {}
 ) {
     val colors = LocalXinranColors.current
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -347,6 +352,9 @@ fun LibraryScreen(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                LibraryToolPill("AI 提示词歌单", Icons.Default.AutoAwesome, Color(0xFF7C3AED), onOpenSmartPromptPlaylist)
+                LibraryToolPill("年度音乐故事", Icons.Default.LocalFireDepartment, Color(0xFFF59E0B), onOpenWrappedStory)
+                LibraryToolPill("CUE 分轨与刮削", Icons.Default.Description, Color(0xFF0EA5E9), onOpenLocalScraperAndCue)
                 LibraryToolPill("扫描本机音频", Icons.Default.FolderOpen, Color(0xFF2563EB), onScanLocalMusic)
                 LibraryToolPill("曲库去重", Icons.Default.FilterNone, Color(0xFFEC4899), onOpenDeduplicator)
                 LibraryToolPill("存储体检", Icons.Default.CleaningServices, Color(0xFFF59E0B), onOpenStorageHealth)

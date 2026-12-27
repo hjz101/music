@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
@@ -112,7 +113,9 @@ fun SourcesHubScreen(
     onOpenRemoteTranscodeSync: () -> Unit,
     onOpenWiFiTransfer: () -> Unit,
     onOpenCommandPalette: () -> Unit,
-    onNotify: (String) -> Unit
+    onNotify: (String) -> Unit,
+    subscriptionCount: Int = 0,
+    onOpenPluginSubscriptionHub: () -> Unit = {}
 ) {
     val colors = LocalXinranColors.current
     var activeTile by remember { mutableStateOf<PlatformHubTile?>(null) }
@@ -410,7 +413,41 @@ fun SourcesHubScreen(
             }
         }
 
-        // 4. Installed JS Plugins Section
+        // 4. Installed JS Plugins + Plugin Subscription Hub Section
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(colors.surfacePill)
+                    .border(0.75.dp, colors.borderHairline, RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenPluginSubscriptionHub)
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Default.RssFeed, contentDescription = null, tint = Color(0xFF6366F1))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "插件订阅中心（Subscription Hub）",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = if (subscriptionCount > 0) {
+                            "已管理 $subscriptionCount 个远程订阅源 · 支持一键全部刷新"
+                        } else {
+                            "统一管理多个 JS 音源订阅链接，自动校验更新"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+                Text("管理", style = MaterialTheme.typography.labelMedium, color = colors.accentPrimary, fontWeight = FontWeight.Bold)
+            }
+        }
+
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),

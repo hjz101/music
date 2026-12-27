@@ -31,20 +31,24 @@ import androidx.compose.material.icons.filled.AccessAlarm
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NightlightRound
@@ -114,6 +118,9 @@ internal enum class NowPlayingToolDestination {
     PITCH_AB_REPEAT,
     STEMS_MIXER,
     HIRES_DSD_INSPECTOR,
+    LOSSLESS_SPECTROGRAM,
+    CLIP_EXPORT,
+    KARAOKE_SING_ALONG,
     SYSTEM_EQ,
     SMART_DJ_CROSSFADE,
     AUTO_QUEUE_RADIO,
@@ -123,6 +130,9 @@ internal enum class NowPlayingToolDestination {
     AMBIENT_MIXER,
     BEDSIDE_CLOCK,
     ALARM_AND_SLEEP,
+    DLNA_CAST,
+    SYNC_ROOM,
+    SONG_RECOGNITION,
     LAN_HANDOFF,
     LAN_WEB_REMOTE,
     CREDITS_COMMENTS_MV,
@@ -1308,6 +1318,9 @@ internal fun NowPlayingMoreToolsSheet(
                 ToolGridItem(NowPlayingToolDestination.PITCH_AB_REPEAT, "升降调与 A-B 复读", "半音微调 / 练歌循环", Icons.Default.Speed, Color(0xFF8B5CF6)),
                 ToolGridItem(NowPlayingToolDestination.STEMS_MIXER, "AI 四轨分轨混音", "人声 / 鼓点 / 贝斯 / 伴奏", Icons.Default.Layers, Color(0xFFEC4899)),
                 ToolGridItem(NowPlayingToolDestination.HIRES_DSD_INSPECTOR, "Hi-Res / DSD 解析", "DSD64-256 / 码率检测", Icons.Default.HighQuality, Color(0xFFF59E0B)),
+                ToolGridItem(NowPlayingToolDestination.LOSSLESS_SPECTROGRAM, "无损频谱验真", "FFT 声谱热图 / 真假无损", Icons.Default.GraphicEq, Color(0xFF10B981)),
+                ToolGridItem(NowPlayingToolDestination.CLIP_EXPORT, "高潮片段剪辑", "铃声制作 / 淡入淡出导出", Icons.Default.ContentCut, Color(0xFFF97316)),
+                ToolGridItem(NowPlayingToolDestination.KARAOKE_SING_ALONG, "K 歌实时跟唱", "耳返混响 / 音高轨录制", Icons.Default.Mic, Color(0xFFF43F5E)),
                 ToolGridItem(NowPlayingToolDestination.SYSTEM_EQ, "系统原生均衡器", "快捷 5 段硬件 EQ", Icons.Default.GraphicEq, secondaryColor)
             ),
             "智能播放与听书" to listOf(
@@ -1316,7 +1329,10 @@ internal fun NowPlayingMoreToolsSheet(
                 ToolGridItem(NowPlayingToolDestination.AUDIOBOOK_PODCAST, "有声书与播客模式", "章节跳转 / 专属倍速", Icons.Default.Podcasts, Color(0xFF3B82F6)),
                 ToolGridItem(NowPlayingToolDestination.BOOKMARKS, "长音频断点书签", "记录灵感与时间点", Icons.Default.Bookmark, Color(0xFFF97316))
             ),
-            "硬件、助眠与接力" to listOf(
+            "硬件、投屏、助眠与接力" to listOf(
+                ToolGridItem(NowPlayingToolDestination.DLNA_CAST, "DLNA 局域网投屏", "音箱 / 电视投屏与遥控", Icons.Default.Cast, Color(0xFFF59E0B)),
+                ToolGridItem(NowPlayingToolDestination.SYNC_ROOM, "一起听同步房间", "实时同步进度与弹幕", Icons.Default.Group, Color(0xFFEC4899)),
+                ToolGridItem(NowPlayingToolDestination.SONG_RECOGNITION, "听歌识曲", "麦克风声纹 / AudD 识曲", Icons.Default.Mic, Color(0xFF6366F1)),
                 ToolGridItem(NowPlayingToolDestination.BEAT_HAPTICS, "节拍触觉反馈", "随低频律动细腻震动", Icons.Default.Vibration, Color(0xFFEC4899)),
                 ToolGridItem(NowPlayingToolDestination.AMBIENT_MIXER, "五层白噪音混音", "雨声 / 篝火 / 咖啡馆", Icons.Default.Spa, Color(0xFF14B8A6)),
                 ToolGridItem(NowPlayingToolDestination.BEDSIDE_CLOCK, "床头黑胶时钟", "极暗护眼旋转唱盘", Icons.Default.NightlightRound, Color(0xFFF59E0B)),

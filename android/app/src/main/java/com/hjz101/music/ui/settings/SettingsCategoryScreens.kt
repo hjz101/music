@@ -28,10 +28,14 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Equalizer
@@ -42,7 +46,9 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Podcasts
@@ -103,6 +109,9 @@ data class SettingsNavigationActions(
     val onOpenAiStemsMixer: () -> Unit = {},
     val onOpenAudiobookPodcastPro: () -> Unit = {},
     val onOpenLosslessTranscode: () -> Unit = {},
+    val onOpenLosslessSpectrogram: () -> Unit = {},
+    val onOpenKaraokeSingAlong: () -> Unit = {},
+    val onOpenClipExport: () -> Unit = {},
 
     // Category 2: Sources & Cloud Storage
     val onOpenPlatformAccounts: () -> Unit = {},
@@ -120,6 +129,8 @@ data class SettingsNavigationActions(
     val onOpenNowPlayingArchitecture: () -> Unit = {},
     val onOpenAgslShaderStage: () -> Unit = {},
     val onOpenFontAndLyricStyle: () -> Unit = {},
+    val onOpenUiLayoutCustomization: () -> Unit = {},
+    val onOpenLyricSourcePicker: () -> Unit = {},
     val onOpenLyricPhonetics: () -> Unit = {},
     val onOpenSpeechToLyrics: () -> Unit = {},
     val onOpenCreativeVisualHub: () -> Unit = {},
@@ -131,7 +142,10 @@ data class SettingsNavigationActions(
     val onOpenLibraryMaintenance: () -> Unit = {},
     val onOpenPlaylistFolders: () -> Unit = {},
     val onOpenSmartPlaylists: () -> Unit = {},
+    val onOpenSmartPromptPlaylist: () -> Unit = {},
     val onOpenListeningHeatmap: () -> Unit = {},
+    val onOpenWrappedStory: () -> Unit = {},
+    val onOpenLocalScraperAndCue: () -> Unit = {},
     val onOpenScrobble: () -> Unit = {},
 
     // Category 5: Hardware & Lab Tools
@@ -139,7 +153,9 @@ data class SettingsNavigationActions(
     val onOpenBedsideVinylClock: () -> Unit = {},
     val onOpenLanHandoff: () -> Unit = {},
     val onOpenWebRemote: () -> Unit = {},
+    val onOpenDlnaCast: () -> Unit = {},
     val onOpenSyncRoom: () -> Unit = {},
+    val onOpenSongRecognition: () -> Unit = {},
     val onOpenAmbientMixer: () -> Unit = {},
     val onOpenMusicAlarm: () -> Unit = {},
     val onOpenAutoQueueRadio: () -> Unit = {},
@@ -458,6 +474,27 @@ fun AudioCategoryScreen(
                     onClick = actions.onOpenAudiobookPodcastPro
                 )
                 SettingsGroupedRow(
+                    icon = Icons.Default.GraphicEq,
+                    tint = MintTint,
+                    title = "无损频谱验真（FFT Spectrogram）",
+                    subtitle = "检测真无损频响截止频率、伪无损升频与声谱热图",
+                    onClick = actions.onOpenLosslessSpectrogram
+                )
+                SettingsGroupedRow(
+                    icon = Icons.Default.Mic,
+                    tint = RoseTint,
+                    title = "K 歌实时耳返与音高跟唱",
+                    subtitle = "人声实时混响监听、音高曲线与伴奏跟唱录制",
+                    onClick = actions.onOpenKaraokeSingAlong
+                )
+                SettingsGroupedRow(
+                    icon = Icons.Default.ContentCut,
+                    tint = AmberTint,
+                    title = "高潮片段剪辑与铃声导出",
+                    subtitle = "可视化选段、淡入淡出与本地音频/铃声一键导出",
+                    onClick = actions.onOpenClipExport
+                )
+                SettingsGroupedRow(
                     icon = Icons.Default.Transform,
                     tint = LavenderTint,
                     title = "本地无损音频转码",
@@ -720,6 +757,26 @@ fun AppearanceCategoryScreen(
                 }
             )
         }
+
+        item {
+            SettingsGroupedSection(tint = LavenderTint) {
+                SettingsGroupedRow(
+                    icon = Icons.Default.DashboardCustomize,
+                    tint = IndigoTint,
+                    title = "界面布局与组件定制",
+                    subtitle = "启动页、迷你播放器样式、封面圆角与发现页模块开关",
+                    onClick = actions.onOpenUiLayoutCustomization
+                )
+                SettingsGroupedRow(
+                    icon = Icons.Default.Lyrics,
+                    tint = MintTint,
+                    title = "手动切换歌词源（AMLL / 多源）",
+                    subtitle = "按歌名微调搜索逐字 / 逐行歌词并一键覆盖",
+                    onClick = actions.onOpenLyricSourcePicker,
+                    showDivider = false
+                )
+            }
+        }
     }
 }
 
@@ -799,9 +856,30 @@ fun LibraryBackupCategoryScreen(
                 SettingsGroupedRow(
                     icon = Icons.Default.AutoAwesome,
                     tint = IndigoTint,
-                    title = "智能规则歌单与 AI 场景歌单",
+                    title = "智能规则歌单",
                     subtitle = "按年份、流派、播放次数动态筛选曲库",
                     onClick = actions.onOpenSmartPlaylists
+                )
+                SettingsGroupedRow(
+                    icon = Icons.Default.AutoAwesome,
+                    tint = LavenderTint,
+                    title = "AI 提示词场景歌单生成器",
+                    subtitle = "输入自然语言心情或场景，一键策展并保存歌单",
+                    onClick = actions.onOpenSmartPromptPlaylist
+                )
+                SettingsGroupedRow(
+                    icon = Icons.Default.LocalFireDepartment,
+                    tint = AmberTint,
+                    title = "年度音乐故事（Wrapped）",
+                    subtitle = "沉浸式听歌年度总结、常听歌手忠诚度与海报分享",
+                    onClick = actions.onOpenWrappedStory
+                )
+                SettingsGroupedRow(
+                    icon = Icons.Default.Description,
+                    tint = MintTint,
+                    title = "CUE 分轨与本地元数据刮削",
+                    subtitle = "UTF-8/GB18030 分轨定位与批量封面/歌手刮削",
+                    onClick = actions.onOpenLocalScraperAndCue
                 )
                 SettingsGroupedRow(
                     icon = Icons.Default.Backup,
@@ -923,9 +1001,23 @@ fun HardwareToolsCategoryScreen(
             CollapsibleSettingsDrawer(
                 icon = Icons.Default.Devices,
                 tint = SkyTint,
-                title = "多端快捷入口与无限电台",
-                pillText = "4 项"
+                title = "多端快捷入口、投屏与识曲",
+                pillText = "6 项"
             ) {
+                SettingsGroupedRow(
+                    icon = Icons.Default.Cast,
+                    tint = AmberTint,
+                    title = "DLNA / UPnP 局域网投屏",
+                    subtitle = "SSDP 发现智能音箱/电视并投送无损音频流与遥控",
+                    onClick = actions.onOpenDlnaCast
+                )
+                SettingsGroupedRow(
+                    icon = Icons.Default.Mic,
+                    tint = RoseTint,
+                    title = "听歌识曲（麦克风 / 离线声纹）",
+                    subtitle = "本地声纹指纹库与 AudD 云端听歌识曲",
+                    onClick = actions.onOpenSongRecognition
+                )
                 SettingsGroupedRow(
                     icon = Icons.Default.Devices,
                     tint = IndigoTint,

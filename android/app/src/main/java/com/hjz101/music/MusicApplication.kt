@@ -7,10 +7,16 @@ import androidx.media3.common.util.UnstableApi
 import com.hjz101.music.account.OfficialAccountService
 import com.hjz101.music.account.PlatformAccountStore
 import com.hjz101.music.account.PlatformPlaylistImporter
+import com.hjz101.music.audiocraft.AudioClipExporter
+import com.hjz101.music.audiocraft.KaraokeSingAlongEngine
+import com.hjz101.music.audiocraft.LocalScraperAndCueService
+import com.hjz101.music.audiocraft.LosslessSpectrogramAnalyzer
+import com.hjz101.music.audiocraft.SongRecognitionService
 import com.hjz101.music.audiophile.DemucsHttpClient
 import com.hjz101.music.audiophile.FourTrackStemMixer
 import com.hjz101.music.audiophile.InstantDspStemsSeparator
 import com.hjz101.music.audiophile.NativeDsdSoftDecoder
+import com.hjz101.music.cast.DlnaCastService
 import com.hjz101.music.catalog.CatalogService
 import com.hjz101.music.curation.LocalLibraryAutoPipeline
 import com.hjz101.music.curation.OfflineBundleExporter
@@ -43,12 +49,14 @@ import com.hjz101.music.offline.OfflineDownloadManager
 import com.hjz101.music.offline.StreamCacheManager
 import com.hjz101.music.playback.MusicPlayerController
 import com.hjz101.music.playback.ShakeToSkipManager
+import com.hjz101.music.podcast.PodcastRadioService
 import com.hjz101.music.remote.NetworkProxyRoutingStore
 import com.hjz101.music.remote.OpenListConfigStore
 import com.hjz101.music.remote.RemoteLibraryManager
 import com.hjz101.music.remote.RemoteTranscodePolicyStore
 import com.hjz101.music.remote.SmbLocalStreamProxy
 import com.hjz101.music.remote.SmbShareConfigStore
+import com.hjz101.music.scrobble.ScrobbleService
 import com.hjz101.music.smartplay.AudiobookPodcastProService
 import com.hjz101.music.smartplay.AutoQueueRadioEngine
 import com.hjz101.music.smartplay.AutoQueueRadioStore
@@ -69,7 +77,11 @@ import com.hjz101.music.sync.LanDeviceHandoffService
 import com.hjz101.music.sync.LanWebRemoteServer
 import com.hjz101.music.sync.WebRemoteAction
 import com.hjz101.music.sync.WebRemotePlaybackSnapshot
+import com.hjz101.music.syncroom.SyncRoomService
 import com.hjz101.music.transfer.WiFiTransferServer
+import com.hjz101.music.ui.extras.PluginSubscriptionHubStore
+import com.hjz101.music.ui.extras.SmartPromptPlaylistEngine
+import com.hjz101.music.ui.extras.UiLayoutCustomizationStore
 import com.hjz101.music.ui.library.PlaylistFolderStore
 import com.hjz101.music.ui.screens.LongAudioBookmarkStore
 import com.hjz101.music.ui.theme.CustomThemeStore
@@ -285,6 +297,41 @@ class MusicApplication : Application() {
     lateinit var playlistFolderStore: PlaylistFolderStore
         private set
 
+    // ==================== Wave 3: Full iOS Parity Services & Stores ====================
+
+    lateinit var scrobbleService: ScrobbleService
+        private set
+
+    lateinit var syncRoomService: SyncRoomService
+        private set
+
+    lateinit var podcastRadioService: PodcastRadioService
+        private set
+
+    lateinit var dlnaCastService: DlnaCastService
+        private set
+
+    val losslessSpectrogramAnalyzer: LosslessSpectrogramAnalyzer = LosslessSpectrogramAnalyzer
+
+    lateinit var localScraperAndCueService: LocalScraperAndCueService
+        private set
+
+    val audioClipExporter: AudioClipExporter = AudioClipExporter
+
+    lateinit var karaokeSingAlongEngine: KaraokeSingAlongEngine
+        private set
+
+    lateinit var songRecognitionService: SongRecognitionService
+        private set
+
+    val smartPromptPlaylistEngine: SmartPromptPlaylistEngine = SmartPromptPlaylistEngine
+
+    lateinit var pluginSubscriptionHubStore: PluginSubscriptionHubStore
+        private set
+
+    lateinit var uiLayoutCustomizationStore: UiLayoutCustomizationStore
+        private set
+
     override fun onCreate() {
         super.onCreate()
         val rootDir = File(filesDir, "music_android").apply { mkdirs() }
@@ -385,7 +432,28 @@ class MusicApplication : Application() {
         customThemeStore = CustomThemeStore(rootDir)
         playlistFolderStore = PlaylistFolderStore(rootDir)
 
-        // Player Controller (wired with all Wave 1 playback/DSP/lyrics/smartplay services)
+        // Wave 3: Full iOS Parity Services & Stores
+        val deviceLabel = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Xinran Android"
+        scrobbleService = ScrobbleService(rootDir)
+        syncRoomService = SyncRoomService(initialDisplayName = deviceLabel)
+        podcastRadioService = PodcastRadioService(rootDir)
+        dlnaCastService = DlnaCastService(rootDir)
+        localScraperAndCueService = LocalScraperAndCueService(
+            metadataOverrideStore = metadataOverrideStore,
+            catalogService = catalogService
+        )
+        karaokeSingAlongEngine = KaraokeSingAlongEngine(
+            context = this,
+            audioProcessor = xinranAudioProcessor
+        )
+        songRecognitionService = SongRecognitionService(
+            context = this,
+            catalogService = catalogService
+        )
+        pluginSubscriptionHubStore = PluginSubscriptionHubStore(rootDir)
+        uiLayoutCustomizationStore = UiLayoutCustomizationStore(rootDir)
+
+        // Player Controller (wired with all Wave 1 + Wave 3 playback/DSP/lyrics/smartplay/scrobble/syncroom services)
         playerController = MusicPlayerController(
             context = this,
             repository = repository,
@@ -409,15 +477,47 @@ class MusicApplication : Application() {
             bpmAnalysisCache = bpmAnalysisCache,
             lyricSyncOffsetStore = lyricSyncOffsetStore,
             lyricOverrideStore = lyricOverrideStore,
-            musicAlarmAndSleepService = musicAlarmAndSleepService
+            musicAlarmAndSleepService = musicAlarmAndSleepService,
+            scrobbleService = scrobbleService,
+            syncRoomService = syncRoomService
         )
+        playerController.setPureOfflineMode(customThemeStore.experience.value.pureOfflineMode)
+
+        // Connect SyncRoom remote playback & drift provider to PlayerController
+        syncRoomService.localPositionProvider = {
+            playerController.state.value.positionMs / 1000.0
+        }
+        syncRoomService.onApplyRemotePlayback = { remoteTrack, remotePlaying, targetPosSec, shouldSeek ->
+            appScope.launch {
+                val current = playerController.state.value
+                val targetMs = (targetPosSec * 1000.0).toLong().coerceAtLeast(0L)
+                when {
+                    remoteTrack != null && current.currentTrack?.stableKey != remoteTrack.stableKey -> {
+                        playerController.playTrackAtPosition(
+                            track = remoteTrack,
+                            positionMs = targetMs,
+                            autoplay = remotePlaying
+                        )
+                    }
+                    else -> {
+                        if (shouldSeek) {
+                            playerController.seekTo(targetMs)
+                        }
+                        if (remotePlaying && !current.isPlaying) {
+                            playerController.togglePlayPause()
+                        } else if (!remotePlaying && current.isPlaying) {
+                            playerController.pause()
+                        }
+                    }
+                }
+            }
+        }
 
         musicAlarmAndSleepService.onSleepTimerExpired = {
             appScope.launch { playerController.pause() }
         }
 
         // LAN Handoff & Web Remote wired to PlayerController
-        val deviceLabel = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Xinran Android"
         lanHandoffService = LanDeviceHandoffService(
             context = this,
             deviceId = cloudSyncEngine.config.value.deviceId,

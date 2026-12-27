@@ -46,6 +46,8 @@ import com.hjz101.music.model.Track
 import com.hjz101.music.offline.OfflineDownloadManager
 import com.hjz101.music.offline.StreamCacheManager
 import com.hjz101.music.plugin.LogRedactor
+import com.hjz101.music.podcast.PodcastRadioService
+import com.hjz101.music.scrobble.ScrobbleService
 import com.hjz101.music.smartplay.AudiobookPodcastProService
 import com.hjz101.music.smartplay.AutoQueueRadioEngine
 import com.hjz101.music.smartplay.AutoQueueRadioStore
@@ -53,6 +55,7 @@ import com.hjz101.music.smartplay.BpmAnalysisCache
 import com.hjz101.music.smartplay.ShowPlaybackProfile
 import com.hjz101.music.storage.LibraryStore
 import com.hjz101.music.storage.PluginRepository
+import com.hjz101.music.syncroom.SyncRoomService
 import com.hjz101.music.ui.theme.CustomThemeStore
 import com.hjz101.music.widget.XinranWidgetProvider
 import kotlinx.coroutines.CancellationException
@@ -105,6 +108,7 @@ data class PlaybackUiState(
     val pitchSemitones: Float = 0f,
     val allowMultiAppAudio: Boolean = false,
     val cacheWhileListening: Boolean = true,
+    val pureOfflineMode: Boolean = false,
     val audioTelemetry: AudioTelemetry = AudioTelemetry(),
     val abLoopActive: Boolean = false
 ) {
@@ -135,7 +139,9 @@ class MusicPlayerController(
     private val bpmAnalysisCache: BpmAnalysisCache? = null,
     private val lyricSyncOffsetStore: LyricSyncOffsetStore? = null,
     private val lyricOverrideStore: LyricOverrideStore? = null,
-    private val musicAlarmAndSleepService: MusicAlarmAndSleepService? = null
+    private val musicAlarmAndSleepService: MusicAlarmAndSleepService? = null,
+    private val scrobbleService: ScrobbleService? = null,
+    private val syncRoomService: SyncRoomService? = null
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -190,6 +196,8 @@ class MusicPlayerController(
         customThemeStore?.experience?.value?.allowMultiAppAudio ?: false
     private val initialCacheWhileListening: Boolean =
         customThemeStore?.experience?.value?.cacheWhileListening ?: true
+    private val initialPureOfflineMode: Boolean =
+        customThemeStore?.experience?.value?.pureOfflineMode ?: false
     private val initialPitchSemitones: Float =
         playbackPrecisionStore?.pitchShift?.value?.totalSemitones?.toFloat() ?: 0f
 
@@ -225,7 +233,8 @@ class MusicPlayerController(
         PlaybackUiState(
             pitchSemitones = initialPitchSemitones,
             allowMultiAppAudio = initialAllowMultiApp,
-            cacheWhileListening = initialCacheWhileListening
+            cacheWhileListening = initialCacheWhileListening,
+            pureOfflineMode = initialPureOfflineMode
         )
     )
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -240,6 +249,8 @@ class MusicPlayerController(
     private var sleepTimerJob: Job? = null
     private var lastFloatingLyricKey: String? = null
     private var lastEpisodeProgressSaveMs: Long = 0L
+    private var lastScrobbleReportMs: Long = 0L
+    private var scrobbleJob: Job? = null
 
     @Volatile
     var currentVolume: Float = 1.0f
@@ -256,6 +267,15 @@ class MusicPlayerController(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
                 XinranWidgetProvider.updateAllWidgets(appContext, isPlayingOverride = isPlaying)
+                val cur = _state.value
+                if (syncRoomService?.state?.value?.isActive == true) {
+                    val posSec = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000.0
+                    scope.launch {
+                        runCatching {
+                            syncRoomService.broadcastPlaybackState(cur.currentTrack, isPlaying, posSec)
+                        }
+                    }
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -388,6 +408,29 @@ class MusicPlayerController(
                             }
                         }
                     }
+
+                    // 5. ListenBrainz / Last.fm automatic NowPlaying & 50%/4-min Scrobble threshold
+                    if (track != null && scrobbleService != null && !_state.value.pureOfflineMode) {
+                        val scState = scrobbleService.state.value
+                        if (scState.listenBrainzEnabled || scState.lastFmEnabled) {
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastScrobbleReportMs >= 1_000L && scrobbleJob?.isActive != true) {
+                                lastScrobbleReportMs = nowMs
+                                val posSec = pos / 1000.0
+                                val durSec = (dur.takeIf { it > 0L }?.div(1000.0)) ?: (track.durationSec ?: 0.0)
+                                scrobbleJob = scope.launch {
+                                    runCatching {
+                                        scrobbleService.onPlaybackProgress(
+                                            track = track,
+                                            positionSeconds = posSec,
+                                            durationSeconds = durSec,
+                                            isPlaying = true
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else if (_state.value.abLoopActive != abActive) {
                     _state.update { it.copy(abLoopActive = abActive) }
                 }
@@ -462,6 +505,14 @@ class MusicPlayerController(
         val target = positionMs.coerceAtLeast(0L)
         exoPlayer.seekTo(target)
         _state.update { it.copy(positionMs = target) }
+        val cur = _state.value
+        if (syncRoomService?.state?.value?.isActive == true) {
+            scope.launch {
+                runCatching {
+                    syncRoomService.broadcastPlaybackState(cur.currentTrack, cur.isPlaying, target / 1000.0)
+                }
+            }
+        }
     }
 
     fun next() = advance(manual = true)
@@ -502,6 +553,10 @@ class MusicPlayerController(
         customThemeStore?.let { store ->
             store.updateExperience(store.experience.value.copy(cacheWhileListening = enabled))
         }
+    }
+
+    fun setPureOfflineMode(enabled: Boolean) {
+        _state.update { it.copy(pureOfflineMode = enabled) }
     }
 
     fun setPlaybackSpeedAndPitch(speed: Float, pitchSemitones: Float) {
@@ -576,6 +631,11 @@ class MusicPlayerController(
     fun refreshLyrics(onComplete: (Boolean) -> Unit = {}) {
         val track = _state.value.currentTrack ?: return
         val gen = loadGeneration.get()
+        if (_state.value.pureOfflineMode) {
+            refreshActiveLyrics()
+            onComplete(_state.value.lyrics != null)
+            return
+        }
         scope.launch {
             val doc = runCatching { repository.fetchLyrics(track, preferBestMatch = true) }.getOrNull()
             if (loadGeneration.get() == gen && _state.value.currentTrack?.stableKey == track.stableKey) {
@@ -584,6 +644,25 @@ class MusicPlayerController(
                 }
                 onComplete(doc != null)
             }
+        }
+    }
+
+    /**
+     * Immediately reloads active track lyrics from [LyricOverrideStore] (e.g. after picking a manual
+     * lyric source in `LyricSourcePickerSheet`), or falls back to re-fetching if the override was cleared.
+     */
+    fun refreshActiveLyrics() {
+        val track = _state.value.currentTrack ?: return
+        lastFloatingLyricKey = null
+        val overridden = lyricOverrideStore?.resolveDocument(track.stableKey, null)
+        if (overridden != null) {
+            _state.update { it.copy(lyrics = overridden) }
+            return
+        }
+        if (_state.value.pureOfflineMode) {
+            _state.update { it.copy(lyrics = null) }
+        } else {
+            refreshLyrics()
         }
     }
 
@@ -768,11 +847,17 @@ class MusicPlayerController(
         }
 
         loadJob = scope.launch {
+            val isOfflineMode = _state.value.pureOfflineMode
             val sourceOverride = _state.value.preferredSourceOverride
             val isRemoteTrack = track.sourceId == "remote" ||
                 track.platformCode == "smb" ||
                 track.id.startsWith("http://127.0.0.1:")
             val isDirectUrlTrack = track.sourceId == "direct_url"
+            val podcastRadioStreamUrl = if (track.sourceId == PodcastRadioService.SOURCE_ID) {
+                PodcastRadioService.extractStreamUrl(track)
+            } else {
+                null
+            }
 
             // 1. Direct local MediaStore track, permanent offline download, library cache, or LRU stream cache
             val offlineFile = offlineDownloadManager?.completedFile(track.stableKey)
@@ -783,18 +868,34 @@ class MusicPlayerController(
                 localFile == null &&
                 track.sourceId != "local" &&
                 !isRemoteTrack &&
-                !isDirectUrlTrack
+                !isDirectUrlTrack &&
+                podcastRadioStreamUrl == null
             ) {
                 streamCacheManager?.completeCachedFile(track, _state.value.preferredQuality)
             } else {
                 null
             }
+
+            // Pure offline mode guard: block all remote/online streams unless local or cached offline
+            val isStrictlyLocalOrCached = track.sourceId == "local" || localFile != null || streamHit != null
+            if (isOfflineMode && !isStrictlyLocalOrCached) {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        isPlaying = false,
+                        errorMessage = "纯离线模式已开启：仅可播放本地音频或已离线缓存曲目，请关闭纯离线模式后再播放在线歌曲"
+                    )
+                }
+                return@launch
+            }
+
             val directUri: Uri? = when {
                 track.sourceId == "local" -> Uri.parse(track.id)
-                isDirectUrlTrack -> Uri.parse(track.id)
-                isRemoteTrack -> Uri.parse(track.id)
                 localFile != null -> Uri.fromFile(localFile)
                 streamHit != null -> Uri.fromFile(streamHit.first)
+                podcastRadioStreamUrl != null -> Uri.parse(podcastRadioStreamUrl)
+                isDirectUrlTrack -> Uri.parse(track.id)
+                isRemoteTrack -> Uri.parse(track.id)
                 else -> null
             }
 
@@ -810,17 +911,22 @@ class MusicPlayerController(
                 val hdrs = if (isRemoteTrack) remoteHeaderResolver(track.id) else emptyMap()
                 applyStreamHeaders(hdrs)
                 targetUri = directUri
+                if (podcastRadioStreamUrl != null && podcastRadioStreamUrl.contains(".m3u8", ignoreCase = true)) {
+                    explicitMimeType = MimeTypes.APPLICATION_M3U8
+                }
                 resolvedQuality = streamHit?.second ?: AudioQuality.FLAC
                 val hitKey = streamHit?.let { streamCacheManager?.cacheKey(track, it.second) }
                 activeStreamCacheKey = hitKey
                 streamCacheManager?.activeKey = hitKey
                 channelLabel = when {
+                    podcastRadioStreamUrl != null -> if (track.platformCode == "radio") "全球网络电台" else "播客 RSS"
                     isDirectUrlTrack -> "外部直链"
                     isRemoteTrack -> "远端曲库"
                     track.sourceId == "local" -> "本地文件"
                     else -> "本地缓存"
                 }
                 resolverDisplayName = when {
+                    podcastRadioStreamUrl != null -> if (track.platformCode == "radio") "网络电台" else "播客"
                     isDirectUrlTrack -> "直链"
                     isRemoteTrack -> "远端曲库"
                     track.sourceId == "local" -> "本地曲库"
@@ -1044,7 +1150,39 @@ class MusicPlayerController(
                 runCatching { libraryStore?.recordPlay(track) }
             }
 
-            val lyricDoc = runCatching { lyricFetcher(track) }.getOrNull()
+            // Report NowPlaying to ScrobbleService and broadcast to SyncRoom on track change
+            if (!isOfflineMode && scrobbleService != null) {
+                lastScrobbleReportMs = System.currentTimeMillis()
+                val startSec = (effectiveSeekMs ?: 0L) / 1000.0
+                val durSec = track.durationSec ?: 0.0
+                scope.launch {
+                    runCatching {
+                        scrobbleService.onPlaybackProgress(
+                            track = track,
+                            positionSeconds = startSec,
+                            durationSeconds = durSec,
+                            isPlaying = autoplay
+                        )
+                    }
+                }
+            }
+            if (syncRoomService?.state?.value?.isActive == true) {
+                scope.launch {
+                    runCatching {
+                        syncRoomService.broadcastPlaybackState(
+                            track = track,
+                            isPlaying = autoplay,
+                            positionSeconds = (effectiveSeekMs ?: 0L) / 1000.0
+                        )
+                    }
+                }
+            }
+
+            val lyricDoc = if (isOfflineMode) {
+                lyricOverrideStore?.resolveDocument(track.stableKey, null)
+            } else {
+                runCatching { lyricFetcher(track) }.getOrNull()
+            }
             ensureActive()
             if (loadGeneration.get() == gen && _state.value.currentTrack?.stableKey == track.stableKey) {
                 _state.update { it.copy(lyrics = lyricDoc) }

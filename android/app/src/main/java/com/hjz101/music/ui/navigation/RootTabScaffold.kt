@@ -64,12 +64,18 @@ import androidx.compose.ui.window.DialogProperties
 import com.hjz101.music.MusicApplication
 import com.hjz101.music.account.PlatformAccountHubSheet
 import com.hjz101.music.account.PlaylistImportSheet
+import com.hjz101.music.audiocraft.ClipExportSheet
+import com.hjz101.music.audiocraft.KaraokeSingAlongSheet
+import com.hjz101.music.audiocraft.LocalScraperAndCueSheet
+import com.hjz101.music.audiocraft.LosslessSpectrogramSheet
+import com.hjz101.music.audiocraft.SongRecognitionSheet
 import com.hjz101.music.audiophile.DsdDecodeOptions
 import com.hjz101.music.audiophile.HiResAndDsdInspectorSheet
 import com.hjz101.music.audiophile.HiResAudioInspection
 import com.hjz101.music.audiophile.HiResFormatInspector
 import com.hjz101.music.audiophile.StemsBackendMode
 import com.hjz101.music.audiophile.StemsMixerLabSheet
+import com.hjz101.music.cast.DlnaCastSheet
 import com.hjz101.music.curation.BundleTrackItem
 import com.hjz101.music.curation.CarDapBundleExportSheet
 import com.hjz101.music.curation.LibraryDeduplicatorSheet
@@ -102,11 +108,14 @@ import com.hjz101.music.model.LyricDocument
 import com.hjz101.music.model.Track
 import com.hjz101.music.playback.PlaybackUiState
 import com.hjz101.music.plugin.LogRedactor
+import com.hjz101.music.podcast.PodcastRadioService
+import com.hjz101.music.podcast.PodcastRadioSheet
 import com.hjz101.music.remote.NetworkProxyRoutingSheet
 import com.hjz101.music.remote.OpenListAndSmbBrowserSheet
 import com.hjz101.music.remote.RemoteOfflineSyncFlushSummary
 import com.hjz101.music.remote.RemoteOfflineSyncQueueStore
 import com.hjz101.music.remote.RemoteTranscodeAndSyncSheet
+import com.hjz101.music.scrobble.ScrobbleSettingsSheet
 import com.hjz101.music.smartplay.AudiobookPodcastProSheet
 import com.hjz101.music.smartplay.AutoQueueRadioSheet
 import com.hjz101.music.smartplay.SmartDjCrossfadeConfig
@@ -115,10 +124,17 @@ import com.hjz101.music.sync.EncryptedBackupSheet
 import com.hjz101.music.sync.IncrementalCloudSyncSheet
 import com.hjz101.music.sync.LanDeviceHandoffSheet
 import com.hjz101.music.sync.LanWebRemoteSheet
+import com.hjz101.music.syncroom.SyncRoomSheet
 import com.hjz101.music.ui.components.ArtworkBox
 import com.hjz101.music.ui.components.LiquidGlassCapsule
 import com.hjz101.music.ui.components.LiquidGlassCard
 import com.hjz101.music.ui.components.LocalHazeState
+import com.hjz101.music.ui.extras.ListeningWrappedStoryDialog
+import com.hjz101.music.ui.extras.LyricSourcePickerSheet
+import com.hjz101.music.ui.extras.MiniPlayerStyle
+import com.hjz101.music.ui.extras.PluginSubscriptionHubSheet
+import com.hjz101.music.ui.extras.SmartPromptPlaylistSheet
+import com.hjz101.music.ui.extras.UiLayoutCustomizationSheet
 import com.hjz101.music.ui.library.ArtistAllTracksDialog
 import com.hjz101.music.ui.library.ListeningRecapPosterDialog
 import com.hjz101.music.ui.library.PlaylistFoldersDialog
@@ -217,7 +233,23 @@ private enum class ActiveToolSheet {
     NFC_URL_AUTOMATION,
     CUSTOM_GESTURES,
     TRACK_CREDITS_SOCIAL,
-    SLEEP_TIMER
+    SLEEP_TIMER,
+
+    // Wave 3: Full iOS Parity Modules
+    SCROBBLE,
+    SYNC_ROOM,
+    PODCAST_RADIO,
+    DLNA_CAST,
+    LOSSLESS_SPECTROGRAM,
+    LOCAL_SCRAPER_CUE,
+    CLIP_EXPORT,
+    KARAOKE_SING_ALONG,
+    SONG_RECOGNITION,
+    SMART_PROMPT_PLAYLIST,
+    WRAPPED_STORY,
+    LYRIC_SOURCE_PICKER,
+    PLUGIN_SUBSCRIPTION_HUB,
+    UI_LAYOUT_CUSTOMIZATION
 }
 
 @Composable
@@ -259,6 +291,8 @@ fun RootTabScaffold(
     val lufsScanProgress by app.batchLoudnessScanner.progress.collectAsState()
     val activeAudioRoute by app.audioDeviceAutoSwitchHelper.activeRoute.collectAsState()
     val autoQueuePrefs by app.autoQueueRadioStore.prefs.collectAsState()
+    val uiLayoutPrefs by app.uiLayoutCustomizationStore.preferences.collectAsState()
+    val pluginHubState by app.pluginSubscriptionHubStore.state.collectAsState()
 
     val favoriteKeys = remember(favorites) { favorites.map { it.stableKey }.toSet() }
     val cachedKeys = remember(cachedTracks) { cachedTracks.map { it.track.stableKey }.toSet() }
@@ -269,7 +303,9 @@ fun RootTabScaffold(
         RemoteOfflineSyncQueueStore(app.storageRootDir)
     }
 
-    var selectedTab by remember { mutableIntStateOf(RootTab.DISCOVER.index) }
+    var selectedTab by remember {
+        mutableIntStateOf(app.uiLayoutCustomizationStore.preferences.value.defaultStartupTab)
+    }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showSearchOverlay by remember { mutableStateOf(false) }
     var showSettingsOverlay by remember { mutableStateOf(false) }
@@ -407,10 +443,7 @@ fun RootTabScaffold(
             QuickCommandId.SPEECH_TO_LYRICS -> activeToolSheet = ActiveToolSheet.SPEECH_TO_LYRICS
             QuickCommandId.PLATFORM_ACCOUNTS -> activeToolSheet = ActiveToolSheet.PLATFORM_ACCOUNTS
             QuickCommandId.ADD_REMOTE_SOURCE -> activeToolSheet = ActiveToolSheet.REMOTE_LIBRARY
-            QuickCommandId.PLUGIN_SUBSCRIPTION_HUB -> {
-                showSettingsOverlay = false
-                selectedTab = RootTab.SOURCES.index
-            }
+            QuickCommandId.PLUGIN_SUBSCRIPTION_HUB -> activeToolSheet = ActiveToolSheet.PLUGIN_SUBSCRIPTION_HUB
             QuickCommandId.WIFI_TRANSFER -> activeToolSheet = ActiveToolSheet.WIFI_TRANSFER
             QuickCommandId.INCREMENTAL_CLOUD_SYNC -> activeToolSheet = ActiveToolSheet.CLOUD_SYNC
             QuickCommandId.LAN_HANDOFF -> activeToolSheet = ActiveToolSheet.LAN_HANDOFF
@@ -422,6 +455,19 @@ fun RootTabScaffold(
             QuickCommandId.STORAGE_CLEANER -> activeToolSheet = ActiveToolSheet.STORAGE_HEALTH_CLEANER
             QuickCommandId.LISTENING_HEATMAP_RECAP -> activeToolSheet = ActiveToolSheet.LISTENING_RECAP_POSTER
             QuickCommandId.TOGGLE_OFFLINE_MODE -> setPureOfflineMode(!experience.pureOfflineMode)
+            QuickCommandId.LOSSLESS_SPECTROGRAM -> activeToolSheet = ActiveToolSheet.LOSSLESS_SPECTROGRAM
+            QuickCommandId.KARAOKE_SING_ALONG -> activeToolSheet = ActiveToolSheet.KARAOKE_SING_ALONG
+            QuickCommandId.AUDIO_CLIP_EXPORT -> activeToolSheet = ActiveToolSheet.CLIP_EXPORT
+            QuickCommandId.SONG_RECOGNITION -> activeToolSheet = ActiveToolSheet.SONG_RECOGNITION
+            QuickCommandId.LOCAL_SCRAPER_CUE -> activeToolSheet = ActiveToolSheet.LOCAL_SCRAPER_CUE
+            QuickCommandId.SMART_PROMPT_PLAYLIST -> activeToolSheet = ActiveToolSheet.SMART_PROMPT_PLAYLIST
+            QuickCommandId.WRAPPED_STORY -> activeToolSheet = ActiveToolSheet.WRAPPED_STORY
+            QuickCommandId.LYRIC_SOURCE_PICKER -> activeToolSheet = ActiveToolSheet.LYRIC_SOURCE_PICKER
+            QuickCommandId.UI_LAYOUT_CUSTOMIZATION -> activeToolSheet = ActiveToolSheet.UI_LAYOUT_CUSTOMIZATION
+            QuickCommandId.SCROBBLE_SETTINGS -> activeToolSheet = ActiveToolSheet.SCROBBLE
+            QuickCommandId.SYNC_ROOM -> activeToolSheet = ActiveToolSheet.SYNC_ROOM
+            QuickCommandId.PODCAST_RADIO -> activeToolSheet = ActiveToolSheet.PODCAST_RADIO
+            QuickCommandId.DLNA_CAST -> activeToolSheet = ActiveToolSheet.DLNA_CAST
         }
     }
 
@@ -587,17 +633,17 @@ fun RootTabScaffold(
             onOpenAiStemsMixer = { activeToolSheet = ActiveToolSheet.AI_STEMS_MIXER },
             onOpenAudiobookPodcastPro = { activeToolSheet = ActiveToolSheet.AUDIOBOOK_PODCAST_PRO },
             onOpenLosslessTranscode = { activeToolSheet = ActiveToolSheet.LOSSLESS_TRANSCODE },
+            onOpenLosslessSpectrogram = { activeToolSheet = ActiveToolSheet.LOSSLESS_SPECTROGRAM },
+            onOpenKaraokeSingAlong = { activeToolSheet = ActiveToolSheet.KARAOKE_SING_ALONG },
+            onOpenClipExport = { activeToolSheet = ActiveToolSheet.CLIP_EXPORT },
             // Category 2: Sources & Cloud Storage
             onOpenPlatformAccounts = { activeToolSheet = ActiveToolSheet.PLATFORM_ACCOUNTS },
-            onOpenPluginSubscriptionHub = {
-                showSettingsOverlay = false
-                selectedTab = RootTab.SOURCES.index
-            },
+            onOpenPluginSubscriptionHub = { activeToolSheet = ActiveToolSheet.PLUGIN_SUBSCRIPTION_HUB },
             onOpenPluginStudio = { activeToolSheet = ActiveToolSheet.PLUGIN_STUDIO },
             onImportPluginFile = onPickJsPluginFile,
             onImportPluginUrl = { showUrlImportDialog = true },
             onOpenRemoteLibrary = { activeToolSheet = ActiveToolSheet.REMOTE_LIBRARY },
-            onOpenPodcastRadio = { activeToolSheet = ActiveToolSheet.AUDIOBOOK_PODCAST_PRO },
+            onOpenPodcastRadio = { activeToolSheet = ActiveToolSheet.PODCAST_RADIO },
             onOpenWiFiTransfer = { activeToolSheet = ActiveToolSheet.WIFI_TRANSFER },
             // Category 3: Appearance & Lyrics
             onAppearanceModeChange = onAppearanceChange,
@@ -605,6 +651,8 @@ fun RootTabScaffold(
             onOpenNowPlayingArchitecture = { activeToolSheet = ActiveToolSheet.NOW_PLAYING_ARCHITECTURE },
             onOpenAgslShaderStage = { activeToolSheet = ActiveToolSheet.AGSL_SHADER_STAGE },
             onOpenFontAndLyricStyle = { activeToolSheet = ActiveToolSheet.FONT_AND_LYRIC_STYLE },
+            onOpenUiLayoutCustomization = { activeToolSheet = ActiveToolSheet.UI_LAYOUT_CUSTOMIZATION },
+            onOpenLyricSourcePicker = { activeToolSheet = ActiveToolSheet.LYRIC_SOURCE_PICKER },
             onOpenLyricPhonetics = { activeToolSheet = ActiveToolSheet.LYRIC_PHONETICS },
             onOpenSpeechToLyrics = { activeToolSheet = ActiveToolSheet.SPEECH_TO_LYRICS },
             onOpenCreativeVisualHub = {
@@ -618,14 +666,19 @@ fun RootTabScaffold(
             onOpenLibraryMaintenance = { activeToolSheet = ActiveToolSheet.LIBRARY_MAINTENANCE },
             onOpenPlaylistFolders = { activeToolSheet = ActiveToolSheet.PLAYLIST_FOLDERS },
             onOpenSmartPlaylists = { activeToolSheet = ActiveToolSheet.SMART_RULE_PLAYLISTS },
+            onOpenSmartPromptPlaylist = { activeToolSheet = ActiveToolSheet.SMART_PROMPT_PLAYLIST },
             onOpenListeningHeatmap = { activeToolSheet = ActiveToolSheet.LISTENING_RECAP_POSTER },
-            onOpenScrobble = { activeToolSheet = ActiveToolSheet.CLOUD_SYNC },
+            onOpenWrappedStory = { activeToolSheet = ActiveToolSheet.WRAPPED_STORY },
+            onOpenLocalScraperAndCue = { activeToolSheet = ActiveToolSheet.LOCAL_SCRAPER_CUE },
+            onOpenScrobble = { activeToolSheet = ActiveToolSheet.SCROBBLE },
             // Category 5: Hardware & Lab Tools
             onOpenSleepTimer = { activeToolSheet = ActiveToolSheet.SLEEP_TIMER },
             onOpenBedsideVinylClock = { activeToolSheet = ActiveToolSheet.BEDSIDE_VINYL_CLOCK },
             onOpenLanHandoff = { activeToolSheet = ActiveToolSheet.LAN_HANDOFF },
             onOpenWebRemote = { activeToolSheet = ActiveToolSheet.LAN_WEB_REMOTE },
-            onOpenSyncRoom = { activeToolSheet = ActiveToolSheet.LAN_HANDOFF },
+            onOpenDlnaCast = { activeToolSheet = ActiveToolSheet.DLNA_CAST },
+            onOpenSyncRoom = { activeToolSheet = ActiveToolSheet.SYNC_ROOM },
+            onOpenSongRecognition = { activeToolSheet = ActiveToolSheet.SONG_RECOGNITION },
             onOpenAmbientMixer = { activeToolSheet = ActiveToolSheet.AMBIENT_MIXER },
             onOpenMusicAlarm = { activeToolSheet = ActiveToolSheet.MUSIC_ALARM_SLEEP },
             onOpenAutoQueueRadio = { activeToolSheet = ActiveToolSheet.AUTO_QUEUE_RADIO },
@@ -680,7 +733,9 @@ fun RootTabScaffold(
                         onOpenPlatformAccounts = { activeToolSheet = ActiveToolSheet.PLATFORM_ACCOUNTS },
                         onOpenArtist = { artist -> openArtist(artist) },
                         onDisablePureOffline = { setPureOfflineMode(false) },
-                        onNotify = { msg -> localNotice = msg }
+                        onNotify = { msg -> localNotice = msg },
+                        discoverSections = uiLayoutPrefs.discoverSections,
+                        onOpenSongRecognition = { activeToolSheet = ActiveToolSheet.SONG_RECOGNITION }
                     )
 
                     RootTab.PLAZA.index -> PlazaScreen(
@@ -701,7 +756,10 @@ fun RootTabScaffold(
                         onOpenAudiobookPodcast = { activeToolSheet = ActiveToolSheet.AUDIOBOOK_PODCAST_PRO },
                         onOpenAutoQueueRadio = { activeToolSheet = ActiveToolSheet.AUTO_QUEUE_RADIO },
                         onOpenAgslShader = { activeToolSheet = ActiveToolSheet.AGSL_SHADER_STAGE },
-                        onOpenTrackCredits = { activeToolSheet = ActiveToolSheet.TRACK_CREDITS_SOCIAL }
+                        onOpenTrackCredits = { activeToolSheet = ActiveToolSheet.TRACK_CREDITS_SOCIAL },
+                        onOpenPodcastRadio = { activeToolSheet = ActiveToolSheet.PODCAST_RADIO },
+                        onOpenSongRecognition = { activeToolSheet = ActiveToolSheet.SONG_RECOGNITION },
+                        onOpenWrappedStory = { activeToolSheet = ActiveToolSheet.WRAPPED_STORY }
                     )
 
                     RootTab.SOURCES.index -> SourcesHubScreen(
@@ -728,7 +786,9 @@ fun RootTabScaffold(
                         onOpenRemoteTranscodeSync = { activeToolSheet = ActiveToolSheet.REMOTE_TRANSCODE_SYNC },
                         onOpenWiFiTransfer = { activeToolSheet = ActiveToolSheet.WIFI_TRANSFER },
                         onOpenCommandPalette = { showCommandPalette = true },
-                        onNotify = { msg -> localNotice = msg }
+                        onNotify = { msg -> localNotice = msg },
+                        subscriptionCount = pluginHubState.entries.size,
+                        onOpenPluginSubscriptionHub = { activeToolSheet = ActiveToolSheet.PLUGIN_SUBSCRIPTION_HUB }
                     )
 
                     else -> LibraryScreen(
@@ -763,7 +823,10 @@ fun RootTabScaffold(
                         onOpenAutoPipeline = { activeToolSheet = ActiveToolSheet.LOCAL_AUTO_PIPELINE },
                         onOpenCarDapExport = { activeToolSheet = ActiveToolSheet.CAR_DAP_EXPORT },
                         onOpenMaintenance = { activeToolSheet = ActiveToolSheet.LIBRARY_MAINTENANCE },
-                        onOpenArtist = { artist -> openArtist(artist) }
+                        onOpenArtist = { artist -> openArtist(artist) },
+                        onOpenSmartPromptPlaylist = { activeToolSheet = ActiveToolSheet.SMART_PROMPT_PLAYLIST },
+                        onOpenWrappedStory = { activeToolSheet = ActiveToolSheet.WRAPPED_STORY },
+                        onOpenLocalScraperAndCue = { activeToolSheet = ActiveToolSheet.LOCAL_SCRAPER_CUE }
                     )
                 }
             }
@@ -855,7 +918,10 @@ fun RootTabScaffold(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(
+                        horizontal = if (uiLayoutPrefs.miniPlayerStyle == MiniPlayerStyle.DOCKED_BAR) 6.dp else 14.dp,
+                        vertical = 10.dp
+                    ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 AnimatedVisibility(
@@ -865,6 +931,8 @@ fun RootTabScaffold(
                 ) {
                     LiquidMiniPlayerBar(
                         state = playback,
+                        miniPlayerStyle = uiLayoutPrefs.miniPlayerStyle,
+                        artworkCornerRadiusDp = uiLayoutPrefs.artworkCornerRadiusDp,
                         onOpen = { showNowPlaying = true },
                         onTogglePlay = { playerController.togglePlayPause() },
                         onNext = { playerController.next() }
@@ -873,6 +941,7 @@ fun RootTabScaffold(
 
                 LiquidGlassBottomDock(
                     selectedTab = selectedTab,
+                    showLabels = uiLayoutPrefs.showTabBarLabels,
                     onSelectTab = { selectedTab = it }
                 )
             }
@@ -1733,6 +1802,207 @@ fun RootTabScaffold(
             },
             onDismiss = { activeToolSheet = null }
         )
+
+        // ==================== Wave 3: Full iOS Parity Sheets ====================
+
+        ActiveToolSheet.SCROBBLE -> ScrobbleSettingsSheet(
+            service = app.scrobbleService,
+            onNotify = { msg -> localNotice = msg },
+            onDismiss = { activeToolSheet = null }
+        )
+
+        ActiveToolSheet.SYNC_ROOM -> SyncRoomSheet(
+            service = app.syncRoomService,
+            currentTrack = playback.currentTrack,
+            currentPositionSec = playback.positionMs / 1000.0,
+            isPlaying = playback.isPlaying,
+            onNotify = { msg -> localNotice = msg },
+            onDismiss = { activeToolSheet = null }
+        )
+
+        ActiveToolSheet.PODCAST_RADIO -> PodcastRadioSheet(
+            service = app.podcastRadioService,
+            onPlayTracks = { list, idx ->
+                playerController.playTracks(list, idx)
+                activeToolSheet = null
+            },
+            onNotify = { msg -> localNotice = msg },
+            onDismiss = { activeToolSheet = null }
+        )
+
+        ActiveToolSheet.DLNA_CAST -> DlnaCastSheet(
+            service = app.dlnaCastService,
+            currentTrack = playback.currentTrack,
+            currentPositionSec = playback.positionMs / 1000.0,
+            resolveStreamUrlForTrack = { target ->
+                when {
+                    target.sourceId == "direct_url" || target.sourceId == "remote" -> target.id
+                    target.sourceId == PodcastRadioService.SOURCE_ID -> PodcastRadioService.extractStreamUrl(target)
+                    else -> repository.resolveMedia(target, playback.preferredQuality)?.url
+                }
+            },
+            onNotify = { msg -> localNotice = msg },
+            onDismiss = { activeToolSheet = null }
+        )
+
+        ActiveToolSheet.LOSSLESS_SPECTROGRAM -> {
+            val target = activeTrackOrFallback
+            val localFile = target?.let { t ->
+                app.offlineDownloadManager.completedFile(t.stableKey)
+                    ?: libraryStore.localCachedFile(t.stableKey)
+                    ?: app.streamCacheManager.completeCachedFile(t, playback.preferredQuality)?.first
+                    ?: t.takeIf { it.sourceId == "local" && !it.id.contains("://") }?.id?.let(::File)?.takeIf { it.exists() }
+            }
+            val localUri = target?.takeIf { it.sourceId == "local" && it.id.contains("://") }?.id?.let(android.net.Uri::parse)
+            LosslessSpectrogramSheet(
+                track = target,
+                audioFile = localFile,
+                audioUri = localUri,
+                onDismiss = { activeToolSheet = null }
+            )
+        }
+
+        ActiveToolSheet.LOCAL_SCRAPER_CUE -> LocalScraperAndCueSheet(
+            service = app.localScraperAndCueService,
+            localTracks = localTracks,
+            onPlayCueSegment = { linkedTrack, cueEntry ->
+                playerController.playTrackAtPosition(linkedTrack, cueEntry.startMs, autoplay = true)
+                localNotice = "正在播放 CUE 分轨：${cueEntry.title}"
+            },
+            onOverridesApplied = { updated ->
+                localNotice = "已更新 ${updated.size} 首本地曲目元数据"
+            },
+            onDismiss = { activeToolSheet = null }
+        )
+
+        ActiveToolSheet.CLIP_EXPORT -> {
+            val target = activeTrackOrFallback ?: Track(
+                id = "clip-demo",
+                sourceId = "local",
+                title = "未在播放歌曲",
+                artist = "欣然音乐"
+            )
+            val localFile = app.offlineDownloadManager.completedFile(target.stableKey)
+                ?: libraryStore.localCachedFile(target.stableKey)
+                ?: app.streamCacheManager.completeCachedFile(target, playback.preferredQuality)?.first
+                ?: target.takeIf { it.sourceId == "local" && !it.id.contains("://") }?.id?.let(::File)?.takeIf { it.exists() }
+            val localUri = target.takeIf { it.sourceId == "local" && it.id.contains("://") }?.id?.let(android.net.Uri::parse)
+            ClipExportSheet(
+                track = target,
+                sourceFile = localFile,
+                sourceUri = localUri,
+                totalDurationMs = playback.durationMs.takeIf { playback.currentTrack?.stableKey == target.stableKey && it > 0L }
+                    ?: (((target.durationSec ?: 180.0) * 1000.0).toLong().coerceAtLeast(15_000L)),
+                onPreviewFromMs = { ms ->
+                    if (playback.currentTrack?.stableKey == target.stableKey) {
+                        playerController.seekTo(ms)
+                    } else {
+                        playerController.playTrackAtPosition(target, ms, autoplay = true)
+                    }
+                },
+                onDismiss = { activeToolSheet = null }
+            )
+        }
+
+        ActiveToolSheet.KARAOKE_SING_ALONG -> KaraokeSingAlongSheet(
+            engine = app.karaokeSingAlongEngine,
+            track = playback.currentTrack,
+            lyrics = playback.lyrics,
+            currentPositionMs = playback.positionMs,
+            isBackingPlaying = playback.isPlaying,
+            onToggleBackingPlayPause = { playerController.togglePlayPause() },
+            onDismiss = { activeToolSheet = null }
+        )
+
+        ActiveToolSheet.SONG_RECOGNITION -> {
+            val indexableTracks = remember(localTracks, cachedTracks) {
+                buildList {
+                    cachedTracks.forEach { entry ->
+                        val f = File(entry.localPath)
+                        if (f.exists()) add(entry.track to f)
+                    }
+                    localTracks.forEach { lt ->
+                        if (!lt.id.contains("://")) {
+                            val f = File(lt.id)
+                            if (f.exists()) add(lt to f)
+                        }
+                    }
+                }
+            }
+            SongRecognitionSheet(
+                service = app.songRecognitionService,
+                indexableLocalTracks = indexableTracks,
+                onPlayTracks = { tracks ->
+                    if (tracks.isNotEmpty()) {
+                        playerController.playTracks(tracks, 0)
+                        activeToolSheet = null
+                    }
+                },
+                onSearchQuery = { q ->
+                    activeToolSheet = null
+                    showSettingsOverlay = false
+                    showSearchOverlay = true
+                    triggerSearch(q)
+                },
+                onDismiss = { activeToolSheet = null }
+            )
+        }
+
+        ActiveToolSheet.SMART_PROMPT_PLAYLIST -> SmartPromptPlaylistSheet(
+            libraryStore = libraryStore,
+            pluginRepository = repository,
+            catalogService = catalogService,
+            trackTagStore = app.trackTagStore,
+            allowRemoteSearch = !experience.pureOfflineMode,
+            onPlayTracks = { list, idx ->
+                playerController.playTracks(list, idx)
+                activeToolSheet = null
+            },
+            onDismiss = { activeToolSheet = null }
+        )
+
+        ActiveToolSheet.WRAPPED_STORY -> ListeningWrappedStoryDialog(
+            history = history,
+            favorites = favorites,
+            playlists = playlists,
+            onPlayTrack = { t ->
+                playerController.playTracks(listOf(t), 0)
+                activeToolSheet = null
+            },
+            onDismiss = { activeToolSheet = null }
+        )
+
+        ActiveToolSheet.LYRIC_SOURCE_PICKER -> {
+            val target = activeTrackOrFallback ?: Track(
+                id = "lyric-demo",
+                sourceId = "local",
+                title = "未在播放歌曲",
+                artist = "欣然音乐"
+            )
+            LyricSourcePickerSheet(
+                track = target,
+                lyricOverrideStore = app.lyricOverrideStore,
+                catalogService = catalogService,
+                pluginRepository = repository,
+                playerController = playerController,
+                onApplied = {
+                    playerController.refreshActiveLyrics()
+                    localNotice = "已更新「${target.title}」的歌词源"
+                },
+                onDismiss = { activeToolSheet = null }
+            )
+        }
+
+        ActiveToolSheet.PLUGIN_SUBSCRIPTION_HUB -> PluginSubscriptionHubSheet(
+            store = app.pluginSubscriptionHubStore,
+            pluginRepository = repository,
+            onDismiss = { activeToolSheet = null }
+        )
+
+        ActiveToolSheet.UI_LAYOUT_CUSTOMIZATION -> UiLayoutCustomizationSheet(
+            store = app.uiLayoutCustomizationStore,
+            onDismiss = { activeToolSheet = null }
+        )
     }
 
     // ==================== Artist All-Tracks Dialog ====================
@@ -1756,6 +2026,8 @@ fun RootTabScaffold(
 @Composable
 private fun LiquidMiniPlayerBar(
     state: PlaybackUiState,
+    miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.FLOATING_CAPSULE,
+    artworkCornerRadiusDp: Int = 20,
     onOpen: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit
@@ -1763,12 +2035,7 @@ private fun LiquidMiniPlayerBar(
     val track = state.currentTrack ?: return
     val colors = LocalXinranColors.current
     val palette = rememberArtworkPalette(track.artworkUrl)
-    LiquidGlassCapsule(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen),
-        strong = true
-    ) {
+    val content: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1789,7 +2056,11 @@ private fun LiquidMiniPlayerBar(
                 .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ArtworkBox(url = track.artworkUrl, sizeDp = 42, cornerRadiusDp = 21)
+            ArtworkBox(
+                url = track.artworkUrl,
+                sizeDp = 42,
+                cornerRadiusDp = artworkCornerRadiusDp.coerceIn(8, 21)
+            )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1824,11 +2095,33 @@ private fun LiquidMiniPlayerBar(
             }
         }
     }
+
+    if (miniPlayerStyle == MiniPlayerStyle.DOCKED_BAR) {
+        LiquidGlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpen),
+            cornerRadius = 16.dp,
+            strong = true
+        ) {
+            content()
+        }
+    } else {
+        LiquidGlassCapsule(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpen),
+            strong = true
+        ) {
+            content()
+        }
+    }
 }
 
 @Composable
 private fun LiquidGlassBottomDock(
     selectedTab: Int,
+    showLabels: Boolean = true,
     onSelectTab: (Int) -> Unit
 ) {
     val colors = LocalXinranColors.current
@@ -1857,7 +2150,7 @@ private fun LiquidGlassBottomDock(
                             }
                         )
                         .clickable { onSelectTab(tab.index) }
-                        .padding(vertical = 7.dp),
+                        .padding(vertical = if (showLabels) 7.dp else 11.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
@@ -1866,13 +2159,15 @@ private fun LiquidGlassBottomDock(
                         tint = if (isSelected) colors.accentPrimary else colors.textSecondary,
                         modifier = Modifier.size(21.dp)
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) colors.accentPrimary else colors.textSecondary
-                    )
+                    if (showLabels) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) colors.accentPrimary else colors.textSecondary
+                        )
+                    }
                 }
             }
         }
