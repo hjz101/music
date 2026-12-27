@@ -2,6 +2,8 @@ package com.hjz101.music.ui
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,16 +40,43 @@ fun MusicAppScreen(
         mutableStateOf(initial)
     }
 
-    XinranTheme(appearanceMode = appearanceMode) {
+    val customTheme by app.customThemeStore.themeConfig.collectAsState()
+    val experience by app.customThemeStore.experience.collectAsState()
+    val deepLinkEvent by app.deepLinkEvent.collectAsState()
+
+    val effectiveAppearanceMode = if (experience.autoFollowSystemTheme) {
+        AppearanceMode.SYSTEM
+    } else {
+        appearanceMode
+    }
+
+    LaunchedEffect(experience.allowMultiAppAudio) {
+        app.playerController.setAllowMultiAppAudio(experience.allowMultiAppAudio)
+    }
+
+    LaunchedEffect(experience.cacheWhileListening) {
+        app.playerController.setCacheWhileListening(experience.cacheWhileListening)
+    }
+
+    XinranTheme(
+        appearanceMode = effectiveAppearanceMode,
+        customTheme = customTheme,
+        fontFamilyOption = experience.globalFontFamily
+    ) {
         RootTabScaffold(
             app = app,
-            appearanceMode = appearanceMode,
+            appearanceMode = effectiveAppearanceMode,
             shakeToSkipEnabled = shakeToSkipEnabled,
             requestedTabIndex = requestedTabIndex,
             onClearRequestedTab = onClearRequestedTab,
+            deepLinkEvent = deepLinkEvent,
+            onClearDeepLink = { app.clearDeepLinkEvent() },
             onAppearanceChange = { next ->
                 appearanceMode = next
                 prefs.edit().putString(KEY_APPEARANCE_MODE, next.key).apply()
+                app.customThemeStore.updateExperience(
+                    experience.copy(autoFollowSystemTheme = next == AppearanceMode.SYSTEM)
+                )
             },
             onToggleShakeToSkip = { enabled ->
                 shakeToSkipEnabled = enabled

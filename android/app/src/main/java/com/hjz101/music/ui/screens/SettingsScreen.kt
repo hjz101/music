@@ -1,37 +1,38 @@
 package com.hjz101.music.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,326 +44,321 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.hjz101.music.model.InstalledPlugin
-import com.hjz101.music.ui.components.LiquidGlassCapabilities
-import com.hjz101.music.ui.components.LiquidGlassCard
+import com.hjz101.music.MusicApplication
+import com.hjz101.music.ui.settings.AppearanceCategoryScreen
+import com.hjz101.music.ui.settings.AudioCategoryScreen
+import com.hjz101.music.ui.settings.HardwareToolsCategoryScreen
+import com.hjz101.music.ui.settings.LibraryBackupCategoryScreen
+import com.hjz101.music.ui.settings.SettingsCategory
+import com.hjz101.music.ui.settings.SettingsNavigationActions
+import com.hjz101.music.ui.settings.SettingsOverviewState
+import com.hjz101.music.ui.settings.SettingsPlanDHomeHub
+import com.hjz101.music.ui.settings.SourcesCategoryScreen
 import com.hjz101.music.ui.theme.AppearanceMode
+import com.hjz101.music.ui.theme.CustomThemeConfig
 import com.hjz101.music.ui.theme.LocalXinranColors
-import java.io.File
+import java.util.Locale
+
+data class SettingsExtraShortcuts(
+    val onOpenFloatingLyrics: () -> Unit = {},
+    val onOpenLyricTimelineEditor: () -> Unit = {},
+    val onOpenOpenListSmb: () -> Unit = {},
+    val onOpenProxyRouting: () -> Unit = {},
+    val onOpenRemoteTranscodeSync: () -> Unit = {},
+    val onOpenBeatHaptics: () -> Unit = {},
+    val onOpenNfcUrlAutomation: () -> Unit = {},
+    val onOpenCustomGestures: () -> Unit = {},
+    val onOpenDeduplicator: () -> Unit = {},
+    val onOpenCarDapExport: () -> Unit = {},
+    val onOpenLocalAutoPipeline: () -> Unit = {},
+    val onOpenTrackCredits: () -> Unit = {},
+    val onOpenPitchAbRepeat: () -> Unit = {},
+    val onOpenPlaylistImport: () -> Unit = {}
+)
 
 @Composable
 fun SettingsScreen(
-    plugins: List<InstalledPlugin>,
+    app: MusicApplication,
     appearanceMode: AppearanceMode,
     shakeToSkipEnabled: Boolean,
-    pluginConfigDir: File,
-    bottomPadding: Dp,
-    onAppearanceChange: (AppearanceMode) -> Unit,
-    onToggleShakeToSkip: (Boolean) -> Unit,
-    onOpenRemoteLibrary: () -> Unit,
-    onOpenWiFiTransfer: () -> Unit,
-    onOpenLibraryMaintenance: () -> Unit,
-    onOpenLosslessTranscode: () -> Unit,
-    onPickJsPluginFile: () -> Unit,
-    onImportPluginUrl: (String) -> Unit,
-    onDeletePlugin: (String) -> Unit,
-    onNotify: (String) -> Unit
+    actions: SettingsNavigationActions,
+    extraShortcuts: SettingsExtraShortcuts = SettingsExtraShortcuts(),
+    bottomPadding: Dp = 120.dp,
+    onCloseSettings: (() -> Unit)? = null
 ) {
     val colors = LocalXinranColors.current
-    var showUrlDialog by remember { mutableStateOf(false) }
-    var urlInput by remember { mutableStateOf("") }
-    var editingPlugin by remember { mutableStateOf<InstalledPlugin?>(null) }
+    var activeCategory by remember { mutableStateOf<SettingsCategory?>(null) }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 14.dp,
-            bottom = bottomPadding
-        ),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item {
-            Column(Modifier.padding(horizontal = 4.dp)) {
+    val playback by app.playerController.state.collectAsState()
+    val dspConfig by app.xinranAudioProcessor.config.collectAsState()
+    val plugins by app.repository.plugins.collectAsState()
+    val remoteSources by app.remoteLibraryManager.sources.collectAsState()
+    val openListConfigs by app.openListStore.configs.collectAsState()
+    val smbShares by app.smbConfigStore.shares.collectAsState()
+    val accountSessions by app.accountStore.sessions.collectAsState()
+    val customTheme by app.customThemeStore.themeConfig.collectAsState()
+    val experience by app.customThemeStore.experience.collectAsState()
+    val alarmConfig by app.musicAlarmAndSleepService.alarm.collectAsState()
+    val handoffState by app.lanHandoffService.state.collectAsState()
+    val webRemoteState by app.lanWebRemoteServer.state.collectAsState()
+
+    val cacheBytes = remember(playback.currentTrack?.stableKey) {
+        app.streamCacheManager.currentUsageBytes()
+    }
+    val storageRatio = remember(cacheBytes) {
+        val capBytes = 2L * 1024L * 1024L * 1024L
+        (cacheBytes.toFloat() / capBytes.toFloat()).coerceIn(0.04f, 1f)
+    }
+    val storagePill = remember(cacheBytes) {
+        if (cacheBytes <= 0L) {
+            "空间健康"
+        } else {
+            val mb = cacheBytes / (1024.0 * 1024.0)
+            if (mb >= 1024.0) String.format(Locale.US, "%.1f GB", mb / 1024.0)
+            else String.format(Locale.US, "%.0f MB", mb)
+        }
+    }
+
+    val eqGains = remember(dspConfig) {
+        val raw = dspConfig.bands.map { it.gainDb }
+        if (raw.size >= 6) raw.take(6) else listOf(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    val eqSummaryPill = remember(dspConfig, playback.preferredQuality) {
+        val eqTag = if (dspConfig.eqEnabled) "10段 · ${dspConfig.eqPreset.displayName}" else "10段 · 直通"
+        "$eqTag · ${playback.preferredQuality.displayName}"
+    }
+
+    val multiDeviceBadge = remember(handoffState.isRunning, webRemoteState.isRunning) {
+        when {
+            handoffState.isRunning && webRemoteState.isRunning -> "接力+遥控运行中"
+            handoffState.isRunning -> "局域网接力开启"
+            webRemoteState.isRunning -> "网页遥控开启"
+            else -> null
+        }
+    }
+
+    val primaryColor = remember(customTheme, colors.accentPrimary) {
+        if (customTheme.isEnabled) {
+            CustomThemeConfig.parseHexColor(customTheme.primaryHex, colors.accentPrimary)
+        } else {
+            colors.accentPrimary
+        }
+    }
+    val secondaryColor = remember(customTheme, colors.accentSecondary) {
+        if (customTheme.isEnabled) {
+            CustomThemeConfig.parseHexColor(customTheme.secondaryHex, colors.accentSecondary)
+        } else {
+            colors.accentSecondary
+        }
+    }
+
+    val overviewState = SettingsOverviewState(
+        eqGainsDb = eqGains,
+        eqActive = dspConfig.eqEnabled,
+        eqSummaryPill = eqSummaryPill,
+        preferredQuality = playback.preferredQuality,
+        allowMultiAppAudio = experience.allowMultiAppAudio,
+        cacheWhileListening = experience.cacheWhileListening,
+        gaplessPlayback = true,
+        enabledPluginCount = plugins.count { it.isEnabled },
+        remoteSourceCount = remoteSources.size + openListConfigs.size + smbShares.size,
+        loggedInPlatformCount = accountSessions.size,
+        appearanceMode = appearanceMode,
+        activeThemeName = if (customTheme.isEnabled) customTheme.name else "晴空极光",
+        themePrimaryColor = primaryColor,
+        themeSecondaryColor = secondaryColor,
+        nowPlayingArchitecture = customTheme.layoutArchitecture,
+        agslShaderPreset = experience.agslShaderPreset,
+        storageUsageRatio = storageRatio,
+        storageSummaryPill = storagePill,
+        scrobblePill = if (app.cloudSyncEngine.config.value.serverBaseUrl.isNotBlank() ||
+            app.cloudSyncEngine.config.value.webDavBaseUrl.isNotBlank()
+        ) "云同步已配置" else "未配置",
+        activeAlarmCount = if (alarmConfig.enabled) 1 else 0,
+        shakeToSkipEnabled = shakeToSkipEnabled,
+        pureOfflineMode = experience.pureOfflineMode,
+        multiDeviceBadge = multiDeviceBadge
+    )
+
+    val wiredActions = remember(actions) {
+        actions.copy(
+            onBack = { activeCategory = null },
+            onOpenCategory = { cat -> activeCategory = cat }
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Optional overlay top bar when presented from Tab 3 gear button (only on Home Hub level)
+        if (onCloseSettings != null && activeCategory == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onCloseSettings,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfacePill)
+                        .border(0.75.dp, colors.borderHairline, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "返回我的",
+                        tint = colors.textPrimary
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "SETTINGS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.accentPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "设置与扩展能力",
-                    style = MaterialTheme.typography.headlineMedium,
+                    text = "控制与设置 · Plan D",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = actions.onOpenQuickCommandPalette,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfacePill)
+                        .border(0.75.dp, colors.borderHairline, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Terminal,
+                        contentDescription = "快捷指令",
+                        tint = colors.accentPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                IconButton(
+                    onClick = onCloseSettings,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfacePill)
+                        .border(0.75.dp, colors.borderHairline, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "关闭设置",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Quick-access zero-Haze horizontal strip for specialized lab tools
+            SettingsExtraToolsStrip(extraShortcuts = extraShortcuts)
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            AnimatedContent(
+                targetState = activeCategory,
+                transitionSpec = {
+                    if (targetState != null) {
+                        (slideInHorizontally { it / 4 } + fadeIn()) togetherWith
+                            (slideOutHorizontally { -it / 6 } + fadeOut())
+                    } else {
+                        (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith
+                            (slideOutHorizontally { it / 6 } + fadeOut())
+                    }
+                },
+                label = "settings_plan_d_transition"
+            ) { category ->
+                when (category) {
+                    null -> SettingsPlanDHomeHub(
+                        state = overviewState,
+                        actions = wiredActions,
+                        bottomPadding = bottomPadding
+                    )
+
+                    SettingsCategory.AUDIO -> AudioCategoryScreen(
+                        state = overviewState,
+                        actions = wiredActions,
+                        bottomPadding = bottomPadding
+                    )
+
+                    SettingsCategory.SOURCES -> SourcesCategoryScreen(
+                        state = overviewState,
+                        actions = wiredActions,
+                        bottomPadding = bottomPadding
+                    )
+
+                    SettingsCategory.APPEARANCE -> AppearanceCategoryScreen(
+                        state = overviewState,
+                        actions = wiredActions,
+                        bottomPadding = bottomPadding
+                    )
+
+                    SettingsCategory.LIBRARY_BACKUP -> LibraryBackupCategoryScreen(
+                        state = overviewState,
+                        actions = wiredActions,
+                        bottomPadding = bottomPadding
+                    )
+
+                    SettingsCategory.HARDWARE_TOOLS -> HardwareToolsCategoryScreen(
+                        state = overviewState,
+                        actions = wiredActions,
+                        bottomPadding = bottomPadding
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsExtraToolsStrip(
+    extraShortcuts: SettingsExtraShortcuts
+) {
+    val colors = LocalXinranColors.current
+    val items = remember(extraShortcuts) {
+        listOf(
+            "桌面悬浮歌词" to extraShortcuts.onOpenFloatingLyrics,
+            "歌词时间轴编辑" to extraShortcuts.onOpenLyricTimelineEditor,
+            "升降调 / A-B 复读" to extraShortcuts.onOpenPitchAbRepeat,
+            "OpenList / SMB2" to extraShortcuts.onOpenOpenListSmb,
+            "代理镜像路由" to extraShortcuts.onOpenProxyRouting,
+            "远端转码同步" to extraShortcuts.onOpenRemoteTranscodeSync,
+            "多平台导歌单" to extraShortcuts.onOpenPlaylistImport,
+            "节拍触感引擎" to extraShortcuts.onOpenBeatHaptics,
+            "NFC 黑胶 / URL" to extraShortcuts.onOpenNfcUrlAutomation,
+            "自定义手势" to extraShortcuts.onOpenCustomGestures,
+            "曲库去重" to extraShortcuts.onOpenDeduplicator,
+            "车载/DAP 导出" to extraShortcuts.onOpenCarDapExport,
+            "自动整理流水线" to extraShortcuts.onOpenLocalAutoPipeline,
+            "制作人员与热评" to extraShortcuts.onOpenTrackCredits
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items.forEach { (label, onClick) ->
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.surfacePill)
+                    .border(0.75.dp, colors.borderHairline, CircleShape)
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary
                 )
             }
         }
-
-        // Appearance & Liquid Glass engine card
-        item {
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                strong = false
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(
-                        text = "外观与液态玻璃材质",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = LiquidGlassCapabilities.tierSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AppearanceMode.entries.forEach { mode ->
-                            val selected = appearanceMode == mode
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(if (selected) colors.accentInk else colors.surfacePill)
-                                    .border(
-                                        0.75.dp,
-                                        if (selected) Color.Transparent else colors.borderHairline,
-                                        CircleShape
-                                    )
-                                    .clickable { onAppearanceChange(mode) }
-                                    .padding(vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (selected) colors.accentInkForeground else colors.textPrimary
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "摇一摇切歌",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "轻晃手机立即切到下一首（防误触冷却 1.8 秒）",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                        Switch(
-                            checked = shakeToSkipEnabled,
-                            onCheckedChange = onToggleShakeToSkip
-                        )
-                    }
-                }
-            }
-        }
-
-        // Cloud, LAN Transfer, Backup & Lossless Tools
-        item {
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "云端曲库、传歌与工具箱",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = onOpenRemoteLibrary,
-                            modifier = Modifier.weight(1f),
-                            shape = CircleShape
-                        ) { Text("WebDAV / NAS", color = colors.textPrimary, maxLines = 1) }
-                        OutlinedButton(
-                            onClick = onOpenWiFiTransfer,
-                            modifier = Modifier.weight(1f),
-                            shape = CircleShape
-                        ) { Text("Wi-Fi 传歌", color = colors.textPrimary, maxLines = 1) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = onOpenLibraryMaintenance,
-                            modifier = Modifier.weight(1f),
-                            shape = CircleShape
-                        ) { Text("M3U / 备份维护", color = colors.textPrimary, maxLines = 1) }
-                        OutlinedButton(
-                            onClick = onOpenLosslessTranscode,
-                            modifier = Modifier.weight(1f),
-                            shape = CircleShape
-                        ) { Text("无损 WAV 转码", color = colors.textPrimary, maxLines = 1) }
-                    }
-                }
-            }
-        }
-
-        // Plugin import actions
-        item {
-            LiquidGlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(
-                        text = "外部音源插件（QuickJS 共享运行时）",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "支持 MusicFree / LX / QT 单个 .js，或 MusicFree plugins.json 订阅链接一键批量导入",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onPickJsPluginFile,
-                            modifier = Modifier.weight(1f),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.accentInk,
-                                contentColor = colors.accentInkForeground
-                            )
-                        ) {
-                            Text("导入本地 .js")
-                        }
-                        OutlinedButton(
-                            onClick = { showUrlDialog = true },
-                            modifier = Modifier.weight(1f),
-                            shape = CircleShape
-                        ) {
-                            Text("URL / 订阅导入", color = colors.textPrimary)
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Text(
-                text = "已安装插件（${plugins.size}）",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-        }
-
-        if (plugins.isEmpty()) {
-            item {
-                LiquidGlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
-                    Text(
-                        text = "暂未安装任何音源插件，点击上方按钮即可导入。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(18.dp)
-                    )
-                }
-            }
-        } else {
-            items(plugins, key = { it.id }) { plugin ->
-                val shape = RoundedCornerShape(18.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(shape)
-                        .background(colors.surfacePill)
-                        .border(0.75.dp, colors.borderHairline, shape)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = plugin.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textPrimary
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        val cleanVer = plugin.version.trim().trimStart('v', 'V').ifBlank { "1.0.0" }
-                        Text(
-                            text = "${plugin.protocol.name} · v$cleanVer",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
-                    }
-                    IconButton(onClick = { editingPlugin = plugin }) {
-                        Icon(Icons.Default.Tune, contentDescription = "配置插件", tint = colors.accentPrimary)
-                    }
-                    IconButton(onClick = { onDeletePlugin(plugin.id) }) {
-                        Icon(Icons.Default.Delete, contentDescription = "删除插件", tint = colors.textSecondary)
-                    }
-                }
-            }
-        }
-    }
-
-    if (showUrlDialog) {
-        AlertDialog(
-            onDismissRequest = { showUrlDialog = false },
-            title = { Text("URL 导入音源插件") },
-            text = {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    singleLine = true,
-                    placeholder = { Text("https://example.com/plugin.js") }
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val trimmed = urlInput.trim()
-                        showUrlDialog = false
-                        urlInput = ""
-                        if (trimmed.isNotEmpty()) {
-                            onImportPluginUrl(trimmed)
-                        }
-                    }
-                ) { Text("导入") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUrlDialog = false }) { Text("取消") }
-            }
-        )
-    }
-
-    editingPlugin?.let { plugin ->
-        PluginConfigDialog(
-            plugin = plugin,
-            configDir = pluginConfigDir,
-            onSaved = onNotify,
-            onDismiss = { editingPlugin = null }
-        )
     }
 }
