@@ -17,10 +17,13 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -50,6 +53,7 @@ class FloatingLyricsOverlayController(
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
     private val configFile = File(storageDir, "floating_lyrics_config.json")
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _config = MutableStateFlow(FloatingLyricsConfig())
     val config: StateFlow<FloatingLyricsConfig> = _config.asStateFlow()
@@ -193,8 +197,9 @@ class FloatingLyricsOverlayController(
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        _config.value = _config.value.copy(yOffsetPx = params.y)
-                        persistConfigSync(_config.value)
+                        val updated = _config.value.copy(yOffsetPx = params.y)
+                        _config.value = updated
+                        ioScope.launch { persistConfigSync(updated) }
                         true
                     }
                     else -> false

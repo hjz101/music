@@ -266,6 +266,10 @@ class AccountsLyricsCurationTest {
         assertEquals(2, krcDoc.lines[0].words.size)
         assertEquals(5.8, krcDoc.lines[0].words[1].startSec, 0.01)
 
+        // Decompression-bomb guard: >4 MiB inflated KRC must be safely rejected as null
+        val oversizedPlain = "A".repeat(4 * 1024 * 1024 + 4096)
+        assertNull(YrcAndKrcParser.decodeKrcBase64(encodeTestKrc(oversizedPlain)))
+
         // AMLL provider mirror fallback: first mirror 404, second mirror returns TTML
         val sampleTtml = """<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:01.000" end="00:03.000"><span begin="00:01.000" end="00:03.000">AMLL</span></p></div></body></tt>"""
         val mockHttp = object : HttpBridgeClient {

@@ -216,12 +216,14 @@ class PlatformPlaylistImporter(
             val host = url.host.lowercase()
             if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false
             return runCatching {
-                val addr = InetAddress.getByName(host)
-                !addr.isAnyLocalAddress &&
-                    !addr.isLoopbackAddress &&
-                    !addr.isLinkLocalAddress &&
-                    !addr.isSiteLocalAddress &&
-                    !addr.isMulticastAddress
+                val addrs = InetAddress.getAllByName(host)
+                addrs.isNotEmpty() && addrs.all { addr ->
+                    !addr.isAnyLocalAddress &&
+                        !addr.isLoopbackAddress &&
+                        !addr.isLinkLocalAddress &&
+                        !addr.isSiteLocalAddress &&
+                        !addr.isMulticastAddress
+                }
             }.getOrDefault(false)
         }
 

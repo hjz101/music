@@ -598,11 +598,13 @@ fun PlatformWebLoginDialog(
                                     }
                                 }
                             }
+                            tag = selectedUrl
                             loadUrl(selectedUrl)
                         }
                     },
                     update = { webView ->
-                        if (webView.url != selectedUrl) {
+                        if (webView.tag != selectedUrl) {
+                            webView.tag = selectedUrl
                             webView.loadUrl(selectedUrl)
                         }
                     }

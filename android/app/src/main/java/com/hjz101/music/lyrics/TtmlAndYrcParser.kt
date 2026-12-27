@@ -650,6 +650,8 @@ object YrcAndKrcParser {
         }
     }
 
+    private const val MAX_KRC_DECOMPRESSED_BYTES = 4 * 1024 * 1024 // 4 MiB cap against zip bombs
+
     private fun inflateZlib(input: ByteArray): ByteArray? {
         if (input.isEmpty()) return null
         val inflater = Inflater()
@@ -657,9 +659,14 @@ object YrcAndKrcParser {
             inflater.setInput(input)
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
+            var totalWritten = 0
             while (!inflater.finished()) {
                 val n = inflater.inflate(buf)
                 if (n > 0) {
+                    totalWritten += n
+                    if (totalWritten > MAX_KRC_DECOMPRESSED_BYTES) {
+                        return null
+                    }
                     out.write(buf, 0, n)
                 } else if (inflater.needsInput() || inflater.needsDictionary()) {
                     break
