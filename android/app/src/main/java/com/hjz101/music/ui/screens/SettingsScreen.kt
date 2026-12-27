@@ -32,8 +32,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,6 +59,10 @@ import com.hjz101.music.ui.settings.SourcesCategoryScreen
 import com.hjz101.music.ui.theme.AppearanceMode
 import com.hjz101.music.ui.theme.CustomThemeConfig
 import com.hjz101.music.ui.theme.LocalXinranColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 data class SettingsExtraShortcuts(
@@ -89,7 +95,16 @@ fun SettingsScreen(
     val colors = LocalXinranColors.current
     var activeCategory by remember { mutableStateOf<SettingsCategory?>(null) }
 
-    val playback by app.playerController.state.collectAsState()
+    val playbackHeader by remember(app) {
+        app.playerController.state
+            .map { it.currentTrack?.stableKey to it.preferredQuality }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = app.playerController.state.value.let { it.currentTrack?.stableKey to it.preferredQuality }
+    )
+    val currentTrackKey = playbackHeader.first
+    val preferredQuality = playbackHeader.second
+
     val dspConfig by app.xinranAudioProcessor.config.collectAsState()
     val plugins by app.repository.plugins.collectAsState()
     val remoteSources by app.remoteLibraryManager.sources.collectAsState()
@@ -101,9 +116,13 @@ fun SettingsScreen(
     val alarmConfig by app.musicAlarmAndSleepService.alarm.collectAsState()
     val handoffState by app.lanHandoffService.state.collectAsState()
     val webRemoteState by app.lanWebRemoteServer.state.collectAsState()
+    val cloudSyncConfig by app.cloudSyncEngine.config.collectAsState()
 
-    val cacheBytes = remember(playback.currentTrack?.stableKey) {
-        app.streamCacheManager.currentUsageBytes()
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(currentTrackKey) {
+        cacheBytes = withContext(Dispatchers.IO) {
+            app.streamCacheManager.currentUsageBytes()
+        }
     }
     val storageRatio = remember(cacheBytes) {
         val capBytes = 2L * 1024L * 1024L * 1024L
@@ -123,9 +142,9 @@ fun SettingsScreen(
         val raw = dspConfig.bands.map { it.gainDb }
         if (raw.size >= 6) raw.take(6) else listOf(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     }
-    val eqSummaryPill = remember(dspConfig, playback.preferredQuality) {
+    val eqSummaryPill = remember(dspConfig, preferredQuality) {
         val eqTag = if (dspConfig.eqEnabled) "10段 · ${dspConfig.eqPreset.displayName}" else "10段 · 直通"
-        "$eqTag · ${playback.preferredQuality.displayName}"
+        "$eqTag · ${preferredQuality.displayName}"
     }
 
     val multiDeviceBadge = remember(handoffState.isRunning, webRemoteState.isRunning) {
@@ -156,7 +175,7 @@ fun SettingsScreen(
         eqGainsDb = eqGains,
         eqActive = dspConfig.eqEnabled,
         eqSummaryPill = eqSummaryPill,
-        preferredQuality = playback.preferredQuality,
+        preferredQuality = preferredQuality,
         allowMultiAppAudio = experience.allowMultiAppAudio,
         cacheWhileListening = experience.cacheWhileListening,
         gaplessPlayback = true,
@@ -171,8 +190,8 @@ fun SettingsScreen(
         agslShaderPreset = experience.agslShaderPreset,
         storageUsageRatio = storageRatio,
         storageSummaryPill = storagePill,
-        scrobblePill = if (app.cloudSyncEngine.config.value.serverBaseUrl.isNotBlank() ||
-            app.cloudSyncEngine.config.value.webDavBaseUrl.isNotBlank()
+        scrobblePill = if (cloudSyncConfig.serverBaseUrl.isNotBlank() ||
+            cloudSyncConfig.webDavBaseUrl.isNotBlank()
         ) "云同步已配置" else "未配置",
         activeAlarmCount = if (alarmConfig.enabled) 1 else 0,
         shakeToSkipEnabled = shakeToSkipEnabled,

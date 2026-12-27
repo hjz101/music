@@ -295,7 +295,7 @@ fun RootTabScaffold(
     var stemsBackendMode by remember { mutableStateOf(StemsBackendMode.INSTANT_ON_DEVICE_DSP) }
     var stemsProgress by remember { mutableFloatStateOf(0f) }
     var isSeparatingStems by remember { mutableStateOf(false) }
-    var demucsServerUrl by remember { mutableStateOf("http://127.0.0.1:8787") }
+    var demucsServerUrl by remember { mutableStateOf("http://127.0.0.1:8765") }
     var demucsStatusText by remember { mutableStateOf<String?>(null) }
 
     val libraryPool = remember(favorites, history, localTracks, cachedTracks, playlists) {
