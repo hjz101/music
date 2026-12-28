@@ -316,15 +316,30 @@ class RemoteLibraryManager(storageDir: File) {
             val bPort = if (base.port > 0) base.port else if (bScheme == "https") 443 else 80
             if (cPort != bPort) return false
 
-            val cPath = normalizePathForBoundary(candidate.rawPath)
-            val bPath = normalizePathForBoundary(base.rawPath)
+            val cPath = normalizePathForBoundary(candidate.rawPath) ?: return false
+            val bPath = normalizePathForBoundary(base.rawPath) ?: return false
             if (bPath == "/") return true
             return cPath == bPath || cPath.startsWith("$bPath/")
         }
 
-        private fun normalizePathForBoundary(rawPath: String?): String {
-            val segments = rawPath.orEmpty().split('/').filter { it.isNotEmpty() }
-            return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
+        private fun normalizePathForBoundary(rawPath: String?): String? {
+            val raw = rawPath.orEmpty()
+            if (raw.contains('\u0000') || raw.contains('\\')) return null
+            val rawSegments = raw.split('/').filter { it.isNotEmpty() }
+            val normalized = mutableListOf<String>()
+            for (seg in rawSegments) {
+                if (seg == "." || seg == "..") return null
+                val decoded = runCatching {
+                    URLDecoder.decode(seg.replace("+", "%2B"), "UTF-8")
+                }.getOrNull() ?: return null
+                if (decoded == "." || decoded == ".." ||
+                    decoded.contains('/') || decoded.contains('\\') || decoded.contains('\u0000')
+                ) {
+                    return null
+                }
+                normalized.add(decoded)
+            }
+            return if (normalized.isEmpty()) "/" else "/" + normalized.joinToString("/")
         }
 
         fun parseWebDavXml(
@@ -352,6 +367,10 @@ class RemoteLibraryManager(storageDir: File) {
                     continue
                 }
                 val hrefPath = runCatching { URI(rawHref).rawPath ?: rawHref }.getOrDefault(rawHref)
+                val resolvedUrl = if (isAbsoluteHref) rawHref else baseOrigin + hrefPath
+                if (!matchesBaseUrl(resolvedUrl, source.baseUrl)) {
+                    continue
+                }
                 val decodedPath = runCatching { URLDecoder.decode(hrefPath, "UTF-8") }.getOrDefault(hrefPath)
                 if (decodedPath.trimEnd('/') == normalizedCurrent) continue
 
@@ -362,12 +381,7 @@ class RemoteLibraryManager(storageDir: File) {
                 } else {
                     val ext = name.substringAfterLast('.', "").lowercase()
                     if (ext in AUDIO_EXTS) {
-                        val streamUrl = if (isAbsoluteHref) {
-                            rawHref
-                        } else {
-                            baseOrigin + hrefPath
-                        }
-                        if (!matchesBaseUrl(streamUrl, source.baseUrl)) continue
+                        val streamUrl = resolvedUrl
                         val cleanTitle = name.substringBeforeLast('.')
                         val track = Track(
                             id = streamUrl,

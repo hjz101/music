@@ -929,18 +929,23 @@ class SyncRemoteHardwareTest {
             // Exact host + normalized port + path boundary allowed
             assertTrue(mgr.resolveRemoteHeaders("https://NAS.LOCAL:443/dav/albums/track.flac").containsKey("Authorization"))
 
-            // Prefix collisions MUST be rejected
+            // Prefix collisions and dot-segment traversals MUST be rejected
             assertTrue(mgr.resolveRemoteHeaders("https://nas.local.evil.com/dav/track.flac").isEmpty())
             assertTrue(mgr.resolveRemoteHeaders("https://nas.local/dav2/track.flac").isEmpty())
             assertTrue(mgr.resolveRemoteHeaders("http://nas.local/dav/track.flac").isEmpty())
             assertTrue(mgr.resolveRemoteHeaders("https://nas.local:8443/dav/track.flac").isEmpty())
+            assertTrue(mgr.resolveRemoteHeaders("https://nas.local/dav/../secret/track.flac").isEmpty())
+            assertTrue(mgr.resolveRemoteHeaders("https://nas.local/dav/%2e%2e/secret/track.flac").isEmpty())
+            assertTrue(mgr.resolveRemoteHeaders("https://nas.local/dav/%2e%2e%2fsecret/track.flac").isEmpty())
 
-            // parseWebDavXml MUST reject cross-origin and prefix-colliding absolute hrefs
+            // parseWebDavXml MUST reject cross-origin, prefix-colliding, and dot-segment traversal hrefs
             val xml = """
                 <D:multistatus xmlns:D="DAV:">
                   <D:response><D:href>https://nas.local/dav/good.flac</D:href></D:response>
                   <D:response><D:href>https://nas.local.evil.com/dav/steal.flac</D:href></D:response>
                   <D:response><D:href>https://nas.local/dav2/sibling.flac</D:href></D:response>
+                  <D:response><D:href>/dav/../secret/escape.flac</D:href></D:response>
+                  <D:response><D:href>/dav/%2e%2e/secret/escape2.flac</D:href></D:response>
                 </D:multistatus>
             """.trimIndent()
             val entries = RemoteLibraryManager.parseWebDavXml(xml, dav, "/dav", mgr.authHeadersFor(dav))
