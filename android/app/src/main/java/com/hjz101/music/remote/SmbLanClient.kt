@@ -2,6 +2,7 @@ package com.hjz101.music.remote
 
 import com.hjz101.music.model.Track
 import com.hjz101.music.plugin.LogRedactor
+import com.hjz101.music.security.CredentialVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -720,7 +721,7 @@ class SmbLanClient(
         ioMutex.withLock {
             withContext(Dispatchers.IO) {
                 ensureConnectedLocked()
-                val smbPath = normalizeSmbRelativePath(relativePath)
+                val smbPath = normalizeSmbRelativePath(relativePath, endpoint.baseSubpath)
                 val dirFile = createLocked(smbPath, isDirectory = true)
                 try {
                     val all = mutableListOf<Smb2DirectoryEntry>()
@@ -743,7 +744,7 @@ class SmbLanClient(
     suspend fun openFile(relativePath: String): Smb2OpenFile = ioMutex.withLock {
         withContext(Dispatchers.IO) {
             ensureConnectedLocked()
-            val smbPath = normalizeSmbRelativePath(relativePath)
+            val smbPath = normalizeSmbRelativePath(relativePath, endpoint.baseSubpath)
             if (smbPath.isEmpty()) throw Smb2Exception.InvalidPath()
             createLocked(smbPath, isDirectory = false)
         }
@@ -759,7 +760,7 @@ class SmbLanClient(
     suspend fun readFileRange(relativePath: String, offset: Long, length: Int): ByteArray = ioMutex.withLock {
         withContext(Dispatchers.IO) {
             ensureConnectedLocked()
-            val smbPath = normalizeSmbRelativePath(relativePath)
+            val smbPath = normalizeSmbRelativePath(relativePath, endpoint.baseSubpath)
             if (smbPath.isEmpty()) throw Smb2Exception.InvalidPath()
             val opened = createLocked(smbPath, isDirectory = false)
             try {
@@ -1058,9 +1059,28 @@ class SmbLanClient(
         const val SESSION_FLAG_ENCRYPT_DATA = 0x0004
         const val SHARE_FLAG_ENCRYPT_DATA = 0x0000_0080L
 
-        fun normalizeSmbRelativePath(raw: String): String {
-            val parts = raw.replace('\\', '/').trim().split('/').filter { it.isNotEmpty() }
-            return parts.joinToString("\\")
+        fun normalizeSmbRelativePath(raw: String, baseSubpath: String = ""): String {
+            if (raw.contains('\u0000') || baseSubpath.contains('\u0000')) {
+                throw Smb2Exception.InvalidPath()
+            }
+            val rawParts = raw.replace('\\', '/').trim().split('/').filter { it.isNotEmpty() }
+            if (rawParts.any { it == "." || it == ".." }) {
+                throw Smb2Exception.InvalidPath()
+            }
+            val baseParts = baseSubpath.replace('\\', '/').trim().split('/').filter { it.isNotEmpty() }
+            if (baseParts.any { it == "." || it == ".." }) {
+                throw Smb2Exception.InvalidPath()
+            }
+            if (baseParts.isEmpty()) {
+                return rawParts.joinToString("\\")
+            }
+            if (rawParts.isEmpty()) {
+                return baseParts.joinToString("\\")
+            }
+            if (rawParts.size < baseParts.size || rawParts.subList(0, baseParts.size) != baseParts) {
+                throw Smb2Exception.InvalidPath()
+            }
+            return rawParts.joinToString("\\")
         }
     }
 }
@@ -1122,14 +1142,39 @@ class SmbLocalStreamProxy {
         return "http://127.0.0.1:$port/smb/stream?token=$sessionToken&share=$encodedShare&path=$encodedPath"
     }
 
+    /**
+     * Resolves a tokenless logical SMB track ID (`smb://<shareId>/<relPath>`) into a
+     * freshly minted per-session loopback streaming URL for playback.
+     */
+    fun resolvePlaybackUrl(trackId: String): String? {
+        if (!trackId.startsWith(LOGICAL_ID_PREFIX)) return null
+        val remainder = trackId.removePrefix(LOGICAL_ID_PREFIX)
+        val slash = remainder.indexOf('/')
+        if (slash <= 0 || slash >= remainder.lastIndex) return null
+        val shareId = remainder.substring(0, slash)
+        val relPath = remainder.substring(slash + 1)
+        val shareConfig = configs[shareId] ?: return null
+        val endpoint = runCatching { Smb2Endpoint.parse(shareConfig.smbUrl, shareConfig.basePath) }.getOrNull()
+            ?: return null
+        val normalized = runCatching {
+            SmbLanClient.normalizeSmbRelativePath(relPath, endpoint.baseSubpath)
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        return buildStreamUrl(shareId, normalized.replace('\\', '/'))
+    }
+
     fun makeTrack(config: SmbShareConfig, relativePath: String, entry: Smb2DirectoryEntry): Track? {
         val ext = entry.name.substringAfterLast('.', "").lowercase()
         if (ext !in OpenListProvider.SUPPORTED_AUDIO_EXTENSIONS) return null
+        val endpoint = runCatching { Smb2Endpoint.parse(config.smbUrl, config.basePath) }.getOrNull() ?: return null
+        val normalized = runCatching {
+            SmbLanClient.normalizeSmbRelativePath(relativePath, endpoint.baseSubpath)
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        val cleanRel = normalized.replace('\\', '/')
         registerShare(config)
-        val streamUrl = buildStreamUrl(config.id, relativePath)
-        val parent = relativePath.substringBeforeLast('/', "").substringAfterLast('/').ifBlank { config.name }
+        val logicalId = buildLogicalTrackId(config.id, cleanRel)
+        val parent = cleanRel.substringBeforeLast('/', "").substringAfterLast('/').ifBlank { config.name }
         return Track(
-            id = streamUrl,
+            id = logicalId,
             sourceId = config.id,
             platformCode = "smb",
             title = entry.name.substringBeforeLast('.', entry.name),
@@ -1176,18 +1221,32 @@ class SmbLocalStreamProxy {
                 if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
             }
 
+            val endpoint = runCatching { Smb2Endpoint.parse(shareConfig.smbUrl, shareConfig.basePath) }.getOrNull()
+            if (endpoint == null) {
+                writeSimpleResponse(output, 400, "Bad Request", "Invalid SMB endpoint")
+                return
+            }
+            val safePath = runCatching {
+                SmbLanClient.normalizeSmbRelativePath(relPath, endpoint.baseSubpath)
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+            if (safePath == null) {
+                writeSimpleResponse(output, 403, "Forbidden", "Invalid SMB path")
+                return
+            }
+
             val smbClient = SmbLanClient(
-                endpoint = Smb2Endpoint.parse(shareConfig.smbUrl, shareConfig.basePath),
+                endpoint = endpoint,
                 username = shareConfig.username,
                 password = shareConfig.password
             )
+            var headersSent = false
             try {
                 smbClient.connect()
-                val opened = smbClient.openFile(relPath)
+                val opened = smbClient.openFile(safePath)
                 try {
                     val totalSize = opened.fileSize
                     val range = parseByteRange(headers["range"], totalSize)
-                    val mime = guessAudioMime(relPath)
+                    val mime = guessAudioMime(safePath)
 
                     if (range == null) {
                         val head = "HTTP/1.1 200 OK\r\n" +
@@ -1195,6 +1254,7 @@ class SmbLocalStreamProxy {
                             "Accept-Ranges: bytes\r\n" +
                             "Content-Length: $totalSize\r\n" +
                             "Connection: close\r\n\r\n"
+                        headersSent = true
                         output.write(head.toByteArray(Charsets.ISO_8859_1))
                         if (method == "GET") {
                             streamSmbRange(smbClient, opened.fileId, 0L, totalSize, output)
@@ -1208,6 +1268,7 @@ class SmbLocalStreamProxy {
                             "Content-Range: bytes $start-$end/$totalSize\r\n" +
                             "Content-Length: $contentLen\r\n" +
                             "Connection: close\r\n\r\n"
+                        headersSent = true
                         output.write(head.toByteArray(Charsets.ISO_8859_1))
                         if (method == "GET") {
                             streamSmbRange(smbClient, opened.fileId, start, contentLen, output)
@@ -1218,7 +1279,9 @@ class SmbLocalStreamProxy {
                     smbClient.closeFile(opened.fileId)
                 }
             } catch (err: Exception) {
-                runCatching { writeSimpleResponse(output, 502, "Bad Gateway", LogRedactor.redact(err.message ?: "SMB error")) }
+                if (!headersSent) {
+                    runCatching { writeSimpleResponse(output, 502, "Bad Gateway", LogRedactor.redact(err.message ?: "SMB error")) }
+                }
             } finally {
                 smbClient.disconnect()
             }
@@ -1272,6 +1335,13 @@ class SmbLocalStreamProxy {
     }
 
     companion object {
+        const val LOGICAL_ID_PREFIX = "smb://"
+
+        fun buildLogicalTrackId(shareId: String, relativePath: String): String {
+            val cleanRel = relativePath.replace('\\', '/').trimStart('/')
+            return "$LOGICAL_ID_PREFIX$shareId/$cleanRel"
+        }
+
         fun parseByteRange(rangeHeader: String?, totalSize: Long): Pair<Long, Long>? {
             if (rangeHeader.isNullOrBlank() || totalSize <= 0L) return null
             val spec = rangeHeader.trim().removePrefix("bytes=").substringBefore(',').trim()
@@ -1316,6 +1386,7 @@ class SmbLocalStreamProxy {
 
 class SmbShareConfigStore(storageDir: File) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val credentialVault = CredentialVault(storageDir)
     private val file = File(storageDir, "smb_shares.json")
     private val _shares = MutableStateFlow<List<SmbShareConfig>>(emptyList())
     val shares: StateFlow<List<SmbShareConfig>> = _shares.asStateFlow()
@@ -1323,7 +1394,17 @@ class SmbShareConfigStore(storageDir: File) {
     init {
         storageDir.mkdirs()
         if (file.exists()) {
-            runCatching { _shares.value = json.decodeFromString(file.readText()) }
+            runCatching {
+                val rawList = json.decodeFromString<List<SmbShareConfig>>(file.readText(Charsets.UTF_8))
+                val needsMigration = rawList.any { it.password.isNotEmpty() && !credentialVault.isEncrypted(it.password) }
+                val decrypted = rawList.map { cfg ->
+                    cfg.copy(password = credentialVault.decryptSecret(cfg.password))
+                }
+                _shares.value = decrypted
+                if (needsMigration) {
+                    persist(decrypted)
+                }
+            }
         }
     }
 
@@ -1345,11 +1426,9 @@ class SmbShareConfigStore(storageDir: File) {
     }
 
     private fun persist(list: List<SmbShareConfig>) {
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(json.encodeToString(list))
-        if (!tmp.renameTo(file)) {
-            file.writeText(tmp.readText())
-            tmp.delete()
+        val encrypted = list.map { cfg ->
+            cfg.copy(password = credentialVault.encryptSecret(cfg.password))
         }
+        CredentialVault.writeAtomicOwnerOnlyText(file, json.encodeToString(encrypted))
     }
 }

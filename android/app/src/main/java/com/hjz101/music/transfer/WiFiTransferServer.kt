@@ -1,6 +1,7 @@
 package com.hjz101.music.transfer
 
 import com.hjz101.music.model.Track
+import com.hjz101.music.sync.LanDeviceHandoffProtocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,6 +11,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -18,6 +21,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.Semaphore
 
 data class WiFiTransferState(
     val isRunning: Boolean = false,
@@ -35,11 +39,14 @@ class WiFiTransferServer(
     private val onAudioImported: suspend (Track) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val clientSemaphore = Semaphore(MAX_CONCURRENT_CLIENTS)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
     private val _state = MutableStateFlow(WiFiTransferState())
     val state: StateFlow<WiFiTransferState> = _state.asStateFlow()
+
+    val boundPort: Int? get() = serverSocket?.localPort?.takeIf { it > 0 }
 
     fun start(port: Int = 8088) {
         if (_state.value.isRunning) return
@@ -47,16 +54,27 @@ class WiFiTransferServer(
         runCatching {
             val socket = ServerSocket(port)
             serverSocket = socket
+            val actualPort = socket.localPort
             val ip = detectLocalIpAddress() ?: "127.0.0.1"
             _state.value = WiFiTransferState(
                 isRunning = true,
-                serverUrl = "http://$ip:$port",
+                serverUrl = "http://$ip:$actualPort",
                 receivedFiles = _state.value.receivedFiles
             )
             acceptJob = scope.launch {
                 while (isActive && !socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
-                    launch { handleClient(client) }
+                    if (!clientSemaphore.tryAcquire()) {
+                        runCatching { client.close() }
+                        continue
+                    }
+                    launch {
+                        try {
+                            handleClient(client)
+                        } finally {
+                            clientSemaphore.release()
+                        }
+                    }
                 }
             }
         }.onFailure { err ->
@@ -94,12 +112,24 @@ class WiFiTransferServer(
                 }
             }
 
+            // DNS-rebinding defense: reject missing, empty, or non-private Host headers
+            val rawHost = headers["host"].orEmpty()
+            val hostOnly = LanDeviceHandoffProtocol.extractHostFromHeader(rawHost)
+            if (hostOnly.isEmpty() || !LanDeviceHandoffProtocol.isPrivateLanHost(hostOnly)) {
+                writeHttpResponse(output, 403, "text/plain; charset=utf-8", "Forbidden Host".toByteArray())
+                return
+            }
+
             when {
                 method == "GET" && (rawPath == "/" || rawPath.startsWith("/?")) -> {
                     writeHttpResponse(output, 200, "text/html; charset=utf-8", uploadPageHtml().toByteArray(Charsets.UTF_8))
                 }
 
                 method == "POST" && rawPath.startsWith("/upload") -> {
+                    if (!LanDeviceHandoffProtocol.isAllowedSameOrigin(headers["origin"], rawHost)) {
+                        writeHttpResponse(output, 403, "text/plain; charset=utf-8", "Cross-Origin Forbidden".toByteArray())
+                        return
+                    }
                     val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
                     if (contentLength <= 0L || contentLength > 200L * 1024 * 1024) {
                         writeHttpResponse(output, 400, "text/plain; charset=utf-8", "无效文件大小（上限 200MB）".toByteArray())
@@ -108,9 +138,19 @@ class WiFiTransferServer(
                     val rawName = rawPath.substringAfter("name=", "track_${System.currentTimeMillis()}.mp3")
                         .substringBefore("&")
                         .let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
-                    val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "upload_${System.currentTimeMillis()}.mp3" }
-                    val targetFile = File(importDir, safeName)
-                    targetFile.outputStream().use { fos ->
+                    val safeName = sanitizeUploadFileName(rawName)
+                    if (safeName == null) {
+                        writeHttpResponse(output, 400, "text/plain; charset=utf-8", "非法文件名".toByteArray())
+                        return
+                    }
+                    val canonicalRoot = importDir.canonicalFile
+                    val targetFile = File(canonicalRoot, safeName)
+                    val canonicalTarget = targetFile.canonicalFile
+                    if (canonicalTarget.parentFile != canonicalRoot) {
+                        writeHttpResponse(output, 400, "text/plain; charset=utf-8", "非法文件路径".toByteArray())
+                        return
+                    }
+                    canonicalTarget.outputStream().use { fos ->
                         val buf = ByteArray(16 * 1024)
                         var remaining = contentLength
                         while (remaining > 0) {
@@ -122,8 +162,12 @@ class WiFiTransferServer(
                         }
                     }
 
+                    val trackUri = runCatching { android.net.Uri.fromFile(canonicalTarget).toString() }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: canonicalTarget.toURI().toString()
                     val track = Track(
-                        id = android.net.Uri.fromFile(targetFile).toString(),
+                        id = trackUri,
                         sourceId = "local",
                         platformCode = "local",
                         title = safeName.substringBeforeLast('.'),
@@ -134,7 +178,11 @@ class WiFiTransferServer(
                     _state.value = _state.value.copy(
                         receivedFiles = listOf(safeName) + _state.value.receivedFiles
                     )
-                    writeHttpResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"file":"$safeName"}""".toByteArray())
+                    val respJson = buildJsonObject {
+                        put("ok", true)
+                        put("file", safeName)
+                    }.toString()
+                    writeHttpResponse(output, 200, "application/json; charset=utf-8", respJson.toByteArray(Charsets.UTF_8))
                 }
 
                 else -> {
@@ -167,6 +215,7 @@ class WiFiTransferServer(
         val statusText = when (status) {
             200 -> "OK"
             400 -> "Bad Request"
+            403 -> "Forbidden"
             else -> "Not Found"
         }
         val head = "HTTP/1.1 $status $statusText\r\n" +
@@ -233,4 +282,21 @@ class WiFiTransferServer(
         </body>
         </html>
     """.trimIndent()
+
+    companion object {
+        private const val MAX_CONCURRENT_CLIENTS = 8
+
+        fun sanitizeUploadFileName(rawName: String): String? {
+            val trimmed = rawName.trim()
+            if (trimmed.isEmpty()) return "upload_${System.currentTimeMillis()}.mp3"
+            if (trimmed.contains('\u0000') || trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\')) {
+                return null
+            }
+            val cleaned = trimmed.replace(Regex("[\\\\/:*?\"<>|\\r\\n\\t]"), "_").trim()
+            if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || cleaned.contains("..")) {
+                return null
+            }
+            return cleaned.take(180)
+        }
+    }
 }

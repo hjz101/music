@@ -7,6 +7,7 @@ import com.hjz101.music.plugin.BridgeHttpRequest
 import com.hjz101.music.plugin.HttpBridgeClient
 import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.plugin.OkHttpBridgeClient
+import com.hjz101.music.security.CredentialVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,7 +80,7 @@ data class OpenListSearchPage(
  */
 class OpenListProvider(
     val config: OpenListConfig,
-    private val httpClient: HttpBridgeClient = OkHttpBridgeClient()
+    private val httpClient: HttpBridgeClient = OkHttpBridgeClient(allowPrivateHosts = true)
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val tokenMutex = Mutex()
@@ -494,6 +495,7 @@ class OpenListProvider(
  */
 class OpenListConfigStore(storageDir: File) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val credentialVault = CredentialVault(storageDir)
     private val file = File(storageDir, "openlist_sources.json")
     private val _configs = MutableStateFlow<List<OpenListConfig>>(emptyList())
     val configs: StateFlow<List<OpenListConfig>> = _configs.asStateFlow()
@@ -501,7 +503,17 @@ class OpenListConfigStore(storageDir: File) {
     init {
         storageDir.mkdirs()
         if (file.exists()) {
-            runCatching { _configs.value = json.decodeFromString(file.readText()) }
+            runCatching {
+                val rawList = json.decodeFromString<List<OpenListConfig>>(file.readText(Charsets.UTF_8))
+                val needsMigration = rawList.any { it.password.isNotEmpty() && !credentialVault.isEncrypted(it.password) }
+                val decrypted = rawList.map { cfg ->
+                    cfg.copy(password = credentialVault.decryptSecret(cfg.password))
+                }
+                _configs.value = decrypted
+                if (needsMigration) {
+                    persist(decrypted)
+                }
+            }
         }
     }
 
@@ -523,11 +535,9 @@ class OpenListConfigStore(storageDir: File) {
     }
 
     private fun persist(list: List<OpenListConfig>) {
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(json.encodeToString(list))
-        if (!tmp.renameTo(file)) {
-            file.writeText(tmp.readText())
-            tmp.delete()
+        val encrypted = list.map { cfg ->
+            cfg.copy(password = credentialVault.encryptSecret(cfg.password))
         }
+        CredentialVault.writeAtomicOwnerOnlyText(file, json.encodeToString(encrypted))
     }
 }

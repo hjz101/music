@@ -2,6 +2,7 @@ package com.hjz101.music.account
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.webkit.CookieManager
 import com.hjz101.music.model.PlatformCode
 import com.hjz101.music.plugin.LogRedactor
 import kotlinx.coroutines.Dispatchers
@@ -330,6 +331,9 @@ class PlatformAccountStore(
     private val _syncLikesBack = MutableStateFlow(false)
     val syncLikesBack: StateFlow<Boolean> = _syncLikesBack.asStateFlow()
 
+    private val _keystoreLoadError = MutableStateFlow<String?>(null)
+    val keystoreLoadError: StateFlow<String?> = _keystoreLoadError.asStateFlow()
+
     init {
         storageDir.mkdirs()
         loadInitialState()
@@ -358,6 +362,7 @@ class PlatformAccountStore(
         )
         vault.setCookie(code, cleanedCookie)
         _sessions.update { it + (code to normalizedSession) }
+        _keystoreLoadError.value = null
         persistLocked()
     }
 
@@ -365,12 +370,15 @@ class PlatformAccountStore(
         val code = PlatformCode.normalize(platformCode) ?: return@withLock
         vault.setCookie(code, null)
         _sessions.update { it - code }
+        clearWebViewCookiesForPlatform(OfficialPlatform.fromCode(code))
         persistLocked()
     }
 
     suspend fun clearAll() = mutex.withLock {
         vault.removeAll()
         _sessions.value = emptyMap()
+        _keystoreLoadError.value = null
+        clearAllWebViewCookies()
         withContext(Dispatchers.IO) {
             if (encryptedCookiesFile.exists()) encryptedCookiesFile.delete()
             persistMetadataOnlyLocked()
@@ -407,36 +415,88 @@ class PlatformAccountStore(
         }
 
     fun redactedStatusSummary(): String {
+        val loadErr = _keystoreLoadError.value
         val statuses = redactedStatuses()
         val logged = statuses.filter { it.isLoggedIn }
-        val rawSummary = if (logged.isEmpty()) {
-            "平台账号：未登录（0/6）"
-        } else {
-            val detail = logged.joinToString(", ") { st ->
-                "${st.platformCode}:${st.nickname.orEmpty()}[vip=${st.vipType},keys=${st.redactedCookieKeys}]"
+        val rawSummary = when {
+            !loadErr.isNullOrBlank() -> "平台账号：$loadErr"
+            logged.isEmpty() -> "平台账号：未登录（0/6）"
+            else -> {
+                val detail = logged.joinToString(", ") { st ->
+                    "${st.platformCode}:${st.nickname.orEmpty()}[vip=${st.vipType},keys=${st.redactedCookieKeys}]"
+                }
+                "平台账号：已登录 ${logged.size}/6 ($detail)"
             }
-            "平台账号：已登录 ${logged.size}/6 ($detail)"
         }
         return LogRedactor.redact(rawSummary)
     }
 
     private fun loadInitialState() {
+        var loadedSessions: Map<String, PlatformAccountSession> = emptyMap()
         if (metadataFile.exists()) {
             runCatching {
                 val payload = json.decodeFromString<AccountMetadataPayload>(metadataFile.readText(Charsets.UTF_8))
-                _sessions.value = payload.sessions
+                loadedSessions = payload.sessions
                 _preferOfficialPlayback.value = payload.preferOfficialAccountPlayback
                 _syncLikesBack.value = payload.syncLikesBackToOfficialAccount
             }
         }
         if (encryptedCookiesFile.exists()) {
-            runCatching {
+            val decryptedResult = runCatching {
                 val plain = cipher.decrypt(encryptedCookiesFile.readBytes())
-                val cookieMap = json.decodeFromString<Map<String, String>>(plain.toString(Charsets.UTF_8))
+                json.decodeFromString<Map<String, String>>(plain.toString(Charsets.UTF_8))
+            }
+            decryptedResult.onSuccess { cookieMap ->
                 cookieMap.forEach { (code, cookie) ->
                     vault.setCookie(code, cookie)
                 }
+                _sessions.value = loadedSessions.filterKeys { vault.hasCookie(it) }
+                _keystoreLoadError.value = null
+            }.onFailure {
+                // Surface keystore/decryption failure and do NOT keep stale logged-in sessions without valid cookies.
+                vault.removeAll()
+                _sessions.value = emptyMap()
+                _keystoreLoadError.value = "密钥库解密失败，已重置过期会话，请重新登录平台账号"
             }
+        } else {
+            // No encrypted cookie file exists; clear any stale metadata-only sessions.
+            _sessions.value = emptyMap()
+            if (loadedSessions.isNotEmpty()) {
+                _keystoreLoadError.value = "未找到加密凭证文件，请重新登录平台账号"
+            }
+        }
+    }
+
+    private fun clearWebViewCookiesForPlatform(platform: OfficialPlatform?) {
+        runCatching {
+            val cm = CookieManager.getInstance() ?: return
+            if (platform == null) {
+                cm.removeAllCookies(null)
+                cm.flush()
+                return
+            }
+            for (domain in platform.cookieDomains) {
+                val url = "https://$domain"
+                val existing = cm.getCookie(url).orEmpty()
+                if (existing.isNotBlank()) {
+                    for (pair in existing.split(';')) {
+                        val name = pair.substringBefore('=').trim()
+                        if (name.isNotEmpty()) {
+                            cm.setCookie(url, "$name=; Max-Age=0; Path=/")
+                            cm.setCookie(url, "$name=; Max-Age=0; Domain=.$domain; Path=/")
+                        }
+                    }
+                }
+            }
+            cm.flush()
+        }
+    }
+
+    private fun clearAllWebViewCookies() {
+        runCatching {
+            val cm = CookieManager.getInstance() ?: return
+            cm.removeAllCookies(null)
+            cm.flush()
         }
     }
 

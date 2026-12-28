@@ -315,4 +315,58 @@ struct BatchU_RadioURLHandoffTests {
         #expect(ExternalURLSchemeRouter.streamID(url) == "url-a70ac8746d8453d1da1427c759b4b74a5de059b2ce6c27be58ead9ef1670ccee")
         #expect(ExternalURLSchemeRouter.streamID(url) != ExternalURLSchemeRouter.streamID(url.deletingLastPathComponent()))
     }
+
+    @Test("LANDeviceHandoffProtocol decodes Android senderRole and fractional-second ISO-8601 timestamps")
+    func lanHandoffDecodesAndroidRoleAndFractionalSeconds() throws {
+        #expect(HandoffDeviceRole.android.displayName == "Android")
+        #expect(HandoffDeviceRole.android.systemImage == "smartphone")
+
+        let androidPayload = """
+        {
+          "version": 1,
+          "senderDeviceId": "pixel-9-pro",
+          "senderName": "Pixel 9 Pro",
+          "senderRole": "android",
+          "pairCode": "7391",
+          "timestamp": "2026-12-28T03:45:12.345Z",
+          "command": {
+            "handoffPlay": {
+              "track": {
+                "id": "track-android-1",
+                "sourceId": "plugin.tx",
+                "sourceKind": "plugin",
+                "platformCode": "tx",
+                "title": "兰亭序",
+                "artist": "周杰伦",
+                "album": "魔杰座",
+                "artworkURL": "https://cdn.example.com/cover.jpg",
+                "duration": 253.5
+              },
+              "positionSeconds": 64.25,
+              "autoplay": true
+            }
+          }
+        }
+        """
+
+        let decoded = try LANDeviceHandoffProtocol.decodeEnvelope(from: Data(androidPayload.utf8))
+        #expect(decoded.senderDeviceId == "pixel-9-pro")
+        #expect(decoded.senderName == "Pixel 9 Pro")
+        #expect(decoded.senderRole == .android)
+        #expect(decoded.pairCode == "7391")
+        #expect(abs(decoded.timestamp.timeIntervalSince1970 - 1_798_429_512.345) < 0.01)
+
+        if case let .handoffPlay(track, pos, autoplay) = decoded.command {
+            #expect(track.id == "track-android-1")
+            #expect(track.sourceKind == .plugin)
+            #expect(track.platformCode == .tx)
+            #expect(track.title == "兰亭序")
+            #expect(track.artworkURL?.absoluteString == "https://cdn.example.com/cover.jpg")
+            #expect(track.duration == 253.5)
+            #expect(pos == 64.25)
+            #expect(autoplay == true)
+        } else {
+            Issue.record("Expected handoffPlay command")
+        }
+    }
 }

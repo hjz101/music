@@ -35,9 +35,12 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.security.SecureRandom
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
+import java.util.concurrent.Semaphore
 
 // MARK: - Protocol Models (wire-compatible with iOS/macOS LANDeviceHandoffProtocol.swift)
 
@@ -97,7 +100,7 @@ data class HandoffEnvelope(
     val senderName: String,
     val senderRole: HandoffDeviceRole = HandoffDeviceRole.ANDROID,
     val pairCode: String? = null,
-    val timestamp: String = Instant.now().toString(),
+    val timestamp: String = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(),
     val command: HandoffCommand
 ) {
     fun verifyPairCode(expected: String?): Boolean {
@@ -154,7 +157,8 @@ object LanDeviceHandoffProtocol {
         val senderName = (root["senderName"] as? JsonPrimitive)?.contentOrNull ?: "Unknown Device"
         val senderRole = HandoffDeviceRole.fromWire((root["senderRole"] as? JsonPrimitive)?.contentOrNull)
         val pairCode = (root["pairCode"] as? JsonPrimitive)?.contentOrNull
-        val timestamp = (root["timestamp"] as? JsonPrimitive)?.contentOrNull ?: Instant.now().toString()
+        val timestamp = (root["timestamp"] as? JsonPrimitive)?.contentOrNull
+            ?: Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
         val cmdObj = root["command"]?.jsonObject ?: throw IllegalArgumentException("Missing command")
         val command = decodeCommandJson(cmdObj)
         return HandoffEnvelope(version, senderDeviceId, senderName, senderRole, pairCode, timestamp, command)
@@ -184,7 +188,7 @@ object LanDeviceHandoffProtocol {
             put(
                 "handoffPlay",
                 buildJsonObject {
-                    put("track", json.parseToJsonElement(json.encodeToString(command.track.copy(rawPayloadJson = null))))
+                    put("track", WireTrackSerializer.toJsonObject(command.track.copy(rawPayloadJson = null)))
                     put("positionSeconds", command.positionSeconds)
                     put("autoplay", command.autoplay)
                 }
@@ -212,8 +216,8 @@ object LanDeviceHandoffProtocol {
         }
         "handoffPlay" in obj -> {
             val inner = obj["handoffPlay"]?.jsonObject ?: throw IllegalArgumentException("Invalid handoffPlay")
-            val trackEl = inner["track"] ?: throw IllegalArgumentException("Missing track in handoffPlay")
-            val track = json.decodeFromString<Track>(trackEl.toString())
+            val trackObj = inner["track"]?.jsonObject ?: throw IllegalArgumentException("Missing track in handoffPlay")
+            val track = WireTrackSerializer.fromJsonObject(trackObj)
             val pos = (inner["positionSeconds"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
             val autoplay = (inner["autoplay"] as? JsonPrimitive)?.booleanOrNull ?: true
             HandoffCommand.HandoffPlay(track, pos, autoplay)
@@ -251,6 +255,49 @@ object LanDeviceHandoffProtocol {
         } else {
             trimmed.substringBefore(':')
         }
+    }
+
+    /**
+     * CSRF / cross-origin defense for embedded LAN HTTP servers:
+     * - Absent `Origin` header is allowed (native apps / non-browser clients).
+     * - Present `Origin` must be `http`/`https` with a private LAN host matching the request's `Host` (host + port).
+     */
+    fun isAllowedSameOrigin(originHeader: String?, hostHeader: String?): Boolean {
+        val rawOrigin = originHeader?.trim().orEmpty()
+        if (rawOrigin.isEmpty()) return true
+        if (rawOrigin.equals("null", ignoreCase = true)) return false
+        val originUri = runCatching { URI(rawOrigin) }.getOrNull() ?: return false
+        val scheme = originUri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val originHost = originUri.host?.trim()?.lowercase()?.removePrefix("[")?.removeSuffix("]")
+            ?.takeIf { it.isNotEmpty() } ?: return false
+        if (!isPrivateLanHost(originHost)) return false
+
+        val rawHost = hostHeader?.trim().orEmpty()
+        if (rawHost.isEmpty()) return false
+        val reqHost = extractHostFromHeader(rawHost).lowercase()
+        if (reqHost != originHost) return false
+
+        val reqPort = extractPortFromHostHeader(rawHost) ?: if (scheme == "https") 443 else 80
+        val originPort = if (originUri.port > 0) originUri.port else if (scheme == "https") 443 else 80
+        return reqPort == originPort
+    }
+
+    private fun extractPortFromHostHeader(rawHost: String): Int? {
+        val trimmed = rawHost.trim()
+        return if (trimmed.startsWith("[")) {
+            val rest = trimmed.substringAfter(']', "")
+            if (rest.startsWith(":")) rest.substring(1).toIntOrNull() else null
+        } else if (trimmed.contains(':')) {
+            trimmed.substringAfter(':').toIntOrNull()
+        } else {
+            null
+        }
+    }
+
+    fun isJsonContentType(contentTypeHeader: String?): Boolean {
+        val raw = contentTypeHeader?.trim()?.lowercase().orEmpty()
+        return raw == "application/json" || raw.startsWith("application/json;")
     }
 
     fun isPrivateLanHost(host: String): Boolean {
@@ -344,7 +391,7 @@ data class LanHandoffServiceState(
     val localHost: String? = null,
     val boundPort: Int? = null,
     val pairCode: String = "",
-    val requirePairCode: Boolean = false,
+    val requirePairCode: Boolean = true,
     val peers: List<HandoffDeviceInfo> = emptyList(),
     val lastEvent: String? = null,
     val lastError: String? = null
@@ -356,6 +403,10 @@ class LanDeviceHandoffService(
     val deviceName: String = "Xinran Android"
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val clientSemaphore = Semaphore(MAX_CONCURRENT_CLIENTS)
+    private val authLock = Any()
+    private var consecutiveAuthFailures = 0
+    private var authLockedUntilMs = 0L
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var nsdManager: NsdManager? = null
@@ -383,10 +434,18 @@ class LanDeviceHandoffService(
     var onCommandReceived: suspend (HandoffEnvelope) -> HandoffStatusResponse = { statusProvider() }
 
     fun setRequirePairCode(required: Boolean) {
+        synchronized(authLock) {
+            consecutiveAuthFailures = 0
+            authLockedUntilMs = 0L
+        }
         _state.value = _state.value.copy(requirePairCode = required)
     }
 
     fun regeneratePairCode() {
+        synchronized(authLock) {
+            consecutiveAuthFailures = 0
+            authLockedUntilMs = 0L
+        }
         _state.value = _state.value.copy(pairCode = LanDeviceHandoffProtocol.generatePairCode())
     }
 
@@ -406,7 +465,17 @@ class LanDeviceHandoffService(
             acceptJob = scope.launch {
                 while (isActive && !socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
-                    launch { handleClient(client) }
+                    if (!clientSemaphore.tryAcquire()) {
+                        runCatching { client.close() }
+                        continue
+                    }
+                    launch {
+                        try {
+                            handleClient(client)
+                        } finally {
+                            clientSemaphore.release()
+                        }
+                    }
                 }
             }
             registerNsdService(port)
@@ -456,13 +525,57 @@ class LanDeviceHandoffService(
             out.write(body)
             out.flush()
 
-            val respBytes = sock.getInputStream().readBytes()
+            val respBytes = readBoundedBytes(sock.getInputStream(), MAX_RESPONSE_BYTES)
             val sep = "\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
             val bodyStart = indexOfBytes(respBytes, sep)
             if (bodyStart < 0) throw IllegalStateException("对端返回无效 HTTP 响应")
             val jsonBody = respBytes.copyOfRange(bodyStart + sep.size, respBytes.size)
             LanDeviceHandoffProtocol.decodeResponse(jsonBody)
         }
+    }
+
+    private fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) {
+                throw IllegalStateException("对端响应超过体积上限")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private sealed interface PairCodeCheckResult {
+        data object Valid : PairCodeCheckResult
+        data object Invalid : PairCodeCheckResult
+        data class Locked(val retryAfterSeconds: Int) : PairCodeCheckResult
+    }
+
+    private fun verifyPairCodeWithLockout(envelope: HandoffEnvelope): PairCodeCheckResult = synchronized(authLock) {
+        val st = _state.value
+        if (!st.requirePairCode) return PairCodeCheckResult.Valid
+        val now = System.currentTimeMillis()
+        if (authLockedUntilMs > now) {
+            val remaining = ((authLockedUntilMs - now + 999L) / 1000L).toInt().coerceAtLeast(1)
+            return PairCodeCheckResult.Locked(remaining)
+        }
+        if (envelope.verifyPairCode(st.pairCode)) {
+            consecutiveAuthFailures = 0
+            authLockedUntilMs = 0L
+            return PairCodeCheckResult.Valid
+        }
+        consecutiveAuthFailures++
+        if (consecutiveAuthFailures >= MAX_PAIR_FAILURES) {
+            authLockedUntilMs = now + PAIR_LOCKOUT_MS
+            consecutiveAuthFailures = 0
+            return PairCodeCheckResult.Locked((PAIR_LOCKOUT_MS / 1000L).toInt())
+        }
+        PairCodeCheckResult.Invalid
     }
 
     private suspend fun handleClient(socket: Socket) {
@@ -485,9 +598,10 @@ class LanDeviceHandoffService(
                 if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
             }
 
-            // DNS-rebinding defense: reject non-private Host headers
-            val hostOnly = LanDeviceHandoffProtocol.extractHostFromHeader(headers["host"].orEmpty())
-            if (hostOnly.isNotEmpty() && !LanDeviceHandoffProtocol.isPrivateLanHost(hostOnly)) {
+            // DNS-rebinding defense: reject missing, empty, or non-private Host headers
+            val rawHost = headers["host"].orEmpty()
+            val hostOnly = LanDeviceHandoffProtocol.extractHostFromHeader(rawHost)
+            if (hostOnly.isEmpty() || !LanDeviceHandoffProtocol.isPrivateLanHost(hostOnly)) {
                 writeJsonResponse(output, 403, "Forbidden", HandoffStatusResponse(false, "Forbidden Host"))
                 return
             }
@@ -499,6 +613,16 @@ class LanDeviceHandoffService(
 
             if (method != "POST" || path != LanDeviceHandoffProtocol.API_PATH) {
                 writeJsonResponse(output, 404, "Not Found", HandoffStatusResponse(false, "Not Found"))
+                return
+            }
+
+            // Cross-origin CSRF & Content-Type defense on POST
+            if (!LanDeviceHandoffProtocol.isAllowedSameOrigin(headers["origin"], rawHost)) {
+                writeJsonResponse(output, 403, "Forbidden", HandoffStatusResponse(false, "Cross-Origin Forbidden"))
+                return
+            }
+            if (!LanDeviceHandoffProtocol.isJsonContentType(headers["content-type"])) {
+                writeJsonResponse(output, 415, "Unsupported Media Type", HandoffStatusResponse(false, "Content-Type must be application/json"))
                 return
             }
 
@@ -522,10 +646,21 @@ class LanDeviceHandoffService(
                     return
                 }
 
-            val expectedPin = if (_state.value.requirePairCode) _state.value.pairCode else null
-            if (!envelope.verifyPairCode(expectedPin)) {
-                writeJsonResponse(output, 403, "Forbidden", HandoffStatusResponse(false, "配对码校验失败"))
-                return
+            when (val auth = verifyPairCodeWithLockout(envelope)) {
+                PairCodeCheckResult.Valid -> Unit
+                PairCodeCheckResult.Invalid -> {
+                    writeJsonResponse(output, 403, "Forbidden", HandoffStatusResponse(false, "配对码校验失败"))
+                    return
+                }
+                is PairCodeCheckResult.Locked -> {
+                    writeJsonResponse(
+                        output,
+                        429,
+                        "Too Many Requests",
+                        HandoffStatusResponse(false, "配对码错误次数过多，请 ${auth.retryAfterSeconds} 秒后重试")
+                    )
+                    return
+                }
             }
 
             _state.value = _state.value.copy(
@@ -657,5 +792,12 @@ class LanDeviceHandoffService(
             return i
         }
         return -1
+    }
+
+    companion object {
+        private const val MAX_CONCURRENT_CLIENTS = 16
+        private const val MAX_RESPONSE_BYTES = LanDeviceHandoffProtocol.MAX_PAYLOAD_BYTES + 16_384
+        private const val MAX_PAIR_FAILURES = 5
+        private const val PAIR_LOCKOUT_MS = 30_000L
     }
 }

@@ -15,11 +15,16 @@ import com.hjz101.music.scrobble.PendingScrobbleEntry
 import com.hjz101.music.scrobble.ScrobbleProtocol
 import com.hjz101.music.scrobble.ScrobbleService
 import com.hjz101.music.sync.CloudSyncConfig
+import com.hjz101.music.sync.HandoffCommand
+import com.hjz101.music.sync.HandoffEnvelope
 import com.hjz101.music.sync.IncrementalCloudSyncClient
 import com.hjz101.music.sync.IncrementalCloudSyncStore
 import com.hjz101.music.sync.IncrementalSyncException
 import com.hjz101.music.sync.IncrementalSyncSettingKey
 import com.hjz101.music.sync.IncrementalSyncState
+import com.hjz101.music.sync.LanDeviceHandoffProtocol
+import com.hjz101.music.sync.LanDeviceHandoffService
+import com.hjz101.music.sync.LanWebRemoteServer
 import com.hjz101.music.sync.LwwKeyValueEntry
 import com.hjz101.music.sync.LwwPlaylistEntry
 import com.hjz101.music.sync.SyncTransportMode
@@ -30,6 +35,7 @@ import com.hjz101.music.syncroom.SyncRoomPlaybackState
 import com.hjz101.music.syncroom.SyncRoomProtocol
 import com.hjz101.music.syncroom.SyncRoomService
 import com.hjz101.music.syncroom.SyncRoomSnapshot
+import com.hjz101.music.transfer.WiFiTransferServer
 import com.hjz101.music.ui.library.PlaylistFolder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -48,6 +54,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
+import java.net.Socket
 import java.nio.file.Files
 import java.security.MessageDigest
 
@@ -678,5 +685,223 @@ class Wave3SocialCastSyncTest {
         }
         firstJob.await()
         assertFalse(healthyStore.isSyncing.value)
+    }
+
+    // ==================== 6. Wave 4A Concurrency & LAN Server Security Regressions ====================
+
+    @Test
+    fun scrobbleConcurrentFlushPreservesNewlyAppendedEntries(): Unit = runBlocking {
+        val dir = tempDir("xinran-scrobble-race")
+        var mode = "fail_all"
+        val flushEntered = CompletableDeferred<Unit>()
+        val allowFlushContinue = CompletableDeferred<Unit>()
+        val mockHttp = object : HttpBridgeClient {
+            override suspend fun send(request: BridgeHttpRequest): BridgeHttpResponse {
+                return when (mode) {
+                    "fail_all" -> BridgeHttpResponse(503, emptyMap(), "offline")
+                    "flush_paused" -> {
+                        if (request.body.orEmpty().contains("FirstTrack")) {
+                            flushEntered.complete(Unit)
+                            allowFlushContinue.await()
+                            BridgeHttpResponse(200, emptyMap(), """{"status":"ok"}""")
+                        } else {
+                            BridgeHttpResponse(503, emptyMap(), "offline")
+                        }
+                    }
+                    else -> BridgeHttpResponse(200, emptyMap(), """{"status":"ok"}""")
+                }
+            }
+        }
+
+        val service = ScrobbleService(dir, mockHttp)
+        service.saveListenBrainzToken("tok-race")
+        assertFalse(service.submitScrobble(sampleTrack("1", "FirstTrack"), startedAtEpochSec = 1700000001L))
+        assertEquals(1, service.state.value.pendingEntries.size)
+
+        mode = "flush_paused"
+        val flushJob = async { service.flushPendingQueue() }
+        flushEntered.await()
+
+        // Concurrent second flush is single-flight no-op
+        assertEquals(0, service.flushPendingQueue())
+
+        // Append a new offline scrobble WHILE first flush is in-flight over network
+        assertFalse(service.submitScrobble(sampleTrack("2", "SecondTrackDuringFlush"), startedAtEpochSec = 1700000002L))
+        allowFlushContinue.complete(Unit)
+
+        val flushedCount = flushJob.await()
+        assertEquals(1, flushedCount)
+        // Newly appended entry MUST NOT be lost when flush merges!
+        assertEquals(1, service.state.value.pendingEntries.size)
+        assertEquals("SecondTrackDuringFlush", service.state.value.pendingEntries.first().title)
+    }
+
+    @Test
+    fun cloudSyncDoesNotCommitAliasMapsWhenApplyFailsAndCapturesProvidersAfterGet(): Unit = runBlocking {
+        val dir = tempDir("xinran-sync-atomic")
+        val remoteState = IncrementalSyncState(
+            deviceId = "ios-1",
+            deviceName = "iPhone",
+            playlists = mapOf(
+                "canon-remote" to LwwPlaylistEntry("canon-remote", "远端歌单", listOf(sampleTrack("r1", "远端曲")), false, "2026-12-28T03:00:00Z", "ios-1")
+            )
+        )
+        val localFavs = mutableListOf(sampleTrack("f1", "初始收藏"))
+        val fakeClient = object : IncrementalCloudSyncClient() {
+            override suspend fun fetchStateFromServer(serverBaseUrl: String, bearerToken: String, passphrase: String?): IncrementalSyncState? {
+                // Mutate local favorites DURING slow network GET
+                localFavs.add(sampleTrack("f2", "拉取期间新增收藏"))
+                return remoteState
+            }
+
+            override suspend fun pushStateToServer(state: IncrementalSyncState, serverBaseUrl: String, bearerToken: String, passphrase: String?) = Unit
+        }
+
+        val store = IncrementalCloudSyncStore(dir, fakeClient)
+        store.updateConfig(CloudSyncConfig(serverBaseUrl = "https://sync.example.com", bearerToken = "tok-1"))
+        store.seedAliasMaps(playlistAliases = mapOf("old-alias" to "local-old"))
+
+        // 1. If onApplyCollections throws, playlistIdMap MUST remain unchanged
+        try {
+            store.syncNow(
+                localFavoritesProvider = { localFavs.toList() },
+                onApplyCollections = { error("DB write failed") },
+                now = "2026-12-28T03:10:00Z"
+            )
+            fail("Expected failure from onApplyCollections")
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+        assertEquals(mapOf("old-alias" to "local-old"), store.playlistIdMapSnapshot)
+
+        // 2. When onApplyCollections succeeds, post-GET provider changes ARE captured
+        val res = store.syncNow(
+            localFavoritesProvider = { localFavs.toList() },
+            onApplyCollections = { /* succeed */ },
+            now = "2026-12-28T03:11:00Z"
+        )
+        assertTrue(res.merged.favorites.containsKey(sampleTrack("f2", "拉取期间新增收藏").stableKey))
+    }
+
+    @Test
+    fun lanServersRejectEmptyHostCrossOriginCsrfAndPathTraversal(): Unit = runBlocking {
+        fun rawHttpExchange(port: Int, rawRequest: String): String {
+            Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 5_000
+                sock.getOutputStream().write(rawRequest.toByteArray(Charsets.ISO_8859_1))
+                sock.getOutputStream().flush()
+                return sock.getInputStream().readBytes().toString(Charsets.UTF_8)
+            }
+        }
+
+        // 1. LanDeviceHandoffService: default requirePairCode=true, empty Host 403, CSRF 403, lockout 429
+        val handoff = LanDeviceHandoffService()
+        assertTrue(handoff.state.value.requirePairCode)
+        handoff.start(preferredPort = 0)
+        try {
+            val port = handoff.state.value.boundPort!!
+            assertTrue(rawHttpExchange(port, "GET /api/status HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 403"))
+            val body = LanDeviceHandoffProtocol.encodeEnvelope(
+                HandoffEnvelope(senderDeviceId = "s", senderName = "n", pairCode = "0000", command = HandoffCommand.Ping)
+            ).toString(Charsets.UTF_8)
+            val csrfResp = rawHttpExchange(
+                port,
+                "POST /api/handoff HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nOrigin: https://evil.example.com\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\n\r\n$body"
+            )
+            assertTrue(csrfResp.startsWith("HTTP/1.1 403"))
+            val ctResp = rawHttpExchange(
+                port,
+                "POST /api/handoff HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Type: text/plain\r\nContent-Length: ${body.toByteArray().size}\r\n\r\n$body"
+            )
+            assertTrue(ctResp.startsWith("HTTP/1.1 415"))
+            val wrongCode = if (handoff.state.value.pairCode == "9999") "8888" else "9999"
+            val wrongBody = LanDeviceHandoffProtocol.encodeEnvelope(
+                HandoffEnvelope(senderDeviceId = "s", senderName = "n", pairCode = wrongCode, command = HandoffCommand.Ping)
+            ).toString(Charsets.UTF_8)
+            var lastStatus = ""
+            repeat(5) {
+                lastStatus = rawHttpExchange(
+                    port,
+                    "POST /api/handoff HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Type: application/json\r\nContent-Length: ${wrongBody.toByteArray().size}\r\n\r\n$wrongBody"
+                ).lineSequence().first()
+            }
+            assertTrue("Expected 429 lockout on 5th failed pairCode, got: $lastStatus", lastStatus.startsWith("HTTP/1.1 429"))
+        } finally {
+            handoff.stop()
+        }
+
+        // 2. LanWebRemoteServer: default requirePin=true, empty Host 403, CSRF 403
+        val webRemote = LanWebRemoteServer()
+        assertTrue(webRemote.state.value.requirePin)
+        webRemote.start(preferredPort = 0)
+        try {
+            val port = webRemote.state.value.boundPort!!
+            assertTrue(rawHttpExchange(port, "GET /api/status HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 403"))
+            val ctrlBody = """{"action":"next"}"""
+            val csrfResp = rawHttpExchange(
+                port,
+                "POST /api/control HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nOrigin: https://attacker.test\r\nContent-Type: application/json\r\nContent-Length: ${ctrlBody.length}\r\n\r\n$ctrlBody"
+            )
+            assertTrue(csrfResp.startsWith("HTTP/1.1 403"))
+        } finally {
+            webRemote.stop()
+        }
+
+        // 3. SyncRoomService: empty Host 403, CSRF 403, 5-failure X-Room-Code lockout 429
+        val room = SyncRoomService(initialDisplayName = "房主")
+        room.startHostRoom(roomCodeInput = "SEC123", preferredPort = 0)
+        try {
+            val port = room.state.value.boundPort!!
+            assertTrue(rawHttpExchange(port, "GET /api/sync/state HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 403"))
+            val chatBody = Json.encodeToString(SyncRoomChatMessage(senderId = "g1", senderName = "A".repeat(40), text = "B".repeat(300)))
+            val csrfResp = rawHttpExchange(
+                port,
+                "POST /api/sync/chat HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nOrigin: https://evil.test\r\nX-Room-Code: SEC123\r\nContent-Type: application/json\r\nContent-Length: ${chatBody.toByteArray().size}\r\n\r\n$chatBody"
+            )
+            assertTrue(csrfResp.startsWith("HTTP/1.1 403"))
+
+            // Valid chat caps senderName <= 24 & text <= 200
+            val okChat = rawHttpExchange(
+                port,
+                "POST /api/sync/chat HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nX-Room-Code: SEC123\r\nContent-Type: application/json\r\nContent-Length: ${chatBody.toByteArray().size}\r\n\r\n$chatBody"
+            )
+            assertTrue(okChat.startsWith("HTTP/1.1 200"))
+            assertEquals(24, room.state.value.chatMessages.last().senderName.length)
+            assertEquals(200, room.state.value.chatMessages.last().text.length)
+
+            var lockLine = ""
+            repeat(5) {
+                lockLine = rawHttpExchange(
+                    port,
+                    "GET /api/sync/state HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nX-Room-Code: WRONG1\r\n\r\n"
+                ).lineSequence().first()
+            }
+            assertTrue("Expected 429 on 5th wrong X-Room-Code, got: $lockLine", lockLine.startsWith("HTTP/1.1 429"))
+        } finally {
+            room.leaveRoom()
+        }
+
+        // 4. WiFiTransferServer: empty Host 403, CSRF 403, path traversal 400
+        val transferDir = tempDir("xinran-wifi-transfer")
+        val wifiServer = WiFiTransferServer(transferDir) {}
+        wifiServer.start(port = 0)
+        try {
+            val port = wifiServer.boundPort!!
+            assertTrue(rawHttpExchange(port, "GET / HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 403"))
+            val csrfResp = rawHttpExchange(
+                port,
+                "POST /upload?name=song.mp3 HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nOrigin: https://evil.test\r\nContent-Length: 4\r\n\r\n1234"
+            )
+            assertTrue(csrfResp.startsWith("HTTP/1.1 403"))
+            val traversalResp = rawHttpExchange(
+                port,
+                "POST /upload?name=..%2F..%2Fevil.mp3 HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Length: 4\r\n\r\n1234"
+            )
+            assertTrue(traversalResp.startsWith("HTTP/1.1 400"))
+            assertNull(WiFiTransferServer.sanitizeUploadFileName("../escape.mp3"))
+            assertNull(WiFiTransferServer.sanitizeUploadFileName("sub/file.mp3"))
+        } finally {
+            wifiServer.stop()
+        }
     }
 }

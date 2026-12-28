@@ -7,12 +7,14 @@ public enum HandoffDeviceRole: String, Codable, Equatable, Hashable, CaseIterabl
     case ios
     case macOS
     case iPadOS
+    case android
 
     public var displayName: String {
         switch self {
         case .ios: return "iPhone"
         case .macOS: return "Mac"
         case .iPadOS: return "iPad"
+        case .android: return "Android"
         }
     }
 
@@ -21,6 +23,7 @@ public enum HandoffDeviceRole: String, Codable, Equatable, Hashable, CaseIterabl
         case .ios: return "iphone"
         case .macOS: return "laptopcomputer"
         case .iPadOS: return "ipad"
+        case .android: return "smartphone"
         }
     }
 }
@@ -180,7 +183,22 @@ public enum LANDeviceHandoffProtocol: Sendable {
 
     public static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            if let str = try? container.decode(String.self) {
+                if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(str) {
+                    return date
+                }
+                if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(str) {
+                    return date
+                }
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date: \(str)")
+            }
+            if let ts = try? container.decode(Double.self) {
+                return Date(timeIntervalSinceReferenceDate: ts)
+            }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported date value")
+        }
         return decoder
     }
 

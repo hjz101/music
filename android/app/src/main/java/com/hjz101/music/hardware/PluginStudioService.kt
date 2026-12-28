@@ -14,9 +14,11 @@ import com.hjz101.music.plugin.PluginFormatDetector
 import com.hjz101.music.plugin.QuickJsPluginRuntime
 import com.hjz101.music.plugin.ShimSources
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -345,16 +347,24 @@ object PluginProtocolValidator {
     private suspend fun checkSyntaxWithQuickJs(script: String): String? {
         val qjs = runCatching { QuickJs.create(Dispatchers.Default) }.getOrNull() ?: return null
         return try {
-            // Parse without executing side effects by wrapping inside a parenthesized function expression
-            val wrapped = "(function(exports, require, module, env) {\n$script\n});"
-            qjs.evaluate<Any?>(wrapped, "plugin-studio-draft.js")
+            // Pass the script as a JSON-encoded string to `new Function(...)` so syntax is parsed
+            // safely without executing top-level statements or allowing wrapper escape (`}); ...`).
+            val encodedScript = Json.encodeToString(script)
+            val checkExpr = """new Function("exports", "require", "module", "env", $encodedScript); null;"""
+            withTimeout(SYNTAX_CHECK_TIMEOUT_MS) {
+                qjs.evaluate<Any?>(checkExpr, "plugin-studio-draft.js")
+            }
             null
+        } catch (_: TimeoutCancellationException) {
+            "JavaScript 语法校验超时（超过 ${SYNTAX_CHECK_TIMEOUT_MS}ms）"
         } catch (err: Throwable) {
             err.message ?: "JavaScript 语法错误"
         } finally {
             runCatching { qjs.close() }
         }
     }
+
+    private const val SYNTAX_CHECK_TIMEOUT_MS = 1_500L
 }
 
 // MARK: - Live QuickJS Step Test Runner
