@@ -529,15 +529,14 @@ class KaraokeSingAlongEngine(
         scope.launch(Dispatchers.IO) {
             var mp: MediaPlayer? = null
             runCatching {
-                val created = MediaPlayer().apply {
-                    setDataSource(file.absolutePath)
-                    prepare()
-                    setOnCompletionListener {
-                        stopPreviewPlayback()
-                    }
-                    start()
-                }
+                val created = MediaPlayer()
                 mp = created
+                created.setDataSource(file.absolutePath)
+                created.prepare()
+                created.setOnCompletionListener {
+                    stopPreviewPlayback()
+                }
+                created.start()
                 previewPlayer = created
                 _uiState.value = _uiState.value.copy(
                     isPlayingPreview = true,
@@ -554,10 +553,11 @@ class KaraokeSingAlongEngine(
                     }
                 }
             }.onFailure { err ->
-                if (previewPlayer !== mp) {
-                    runCatching { mp?.stop() }
-                    runCatching { mp?.release() }
+                if (previewPlayer === mp) {
+                    previewPlayer = null
                 }
+                runCatching { mp?.stop() }
+                runCatching { mp?.release() }
                 _uiState.value = _uiState.value.copy(
                     isPlayingPreview = false,
                     errorMessage = "录音回放失败：${err.message ?: "未知错误"}"
