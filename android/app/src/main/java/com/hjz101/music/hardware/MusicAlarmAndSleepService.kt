@@ -1,13 +1,25 @@
 package com.hjz101.music.hardware
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -78,10 +90,14 @@ data class SleepTimerState(
  */
 class MusicAlarmAndSleepService(
     storageDir: File,
-    private val context: Context? = null
+    private val context: Context? = null,
+    timerScope: CoroutineScope? = null,
+    private val tickIntervalMs: Long = 1_000L
 ) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     private val alarmFile = File(storageDir, "music_alarm_config.json")
+    private val ownsScope = timerScope == null
+    private val scope: CoroutineScope = timerScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val _alarm = MutableStateFlow(MusicAlarmConfig())
     val alarm: StateFlow<MusicAlarmConfig> = _alarm.asStateFlow()
@@ -89,6 +105,7 @@ class MusicAlarmAndSleepService(
     private val _sleep = MutableStateFlow(SleepTimerState())
     val sleep: StateFlow<SleepTimerState> = _sleep.asStateFlow()
 
+    private var minuteTimerJob: Job? = null
     private var sensorManager: SensorManager? = null
     private var shakeListener: SensorEventListener? = null
     private var lastShakeAtMs = 0L
@@ -119,19 +136,33 @@ class MusicAlarmAndSleepService(
                 tmp.delete()
             }
         }
+        syncSystemAlarm(clean)
     }
 
     fun startMinuteTimer(minutes: Int) {
         val secs = (minutes.coerceIn(1, 240)) * 60
+        minuteTimerJob?.cancel()
         _sleep.value = _sleep.value.copy(
             mode = SleepTimerMode.MINUTES,
             remainingSeconds = secs,
             remainingTracks = 0
         )
         if (_sleep.value.shakeToExtendEnabled) registerShakeDetector()
+        minuteTimerJob = scope.launch {
+            val interval = tickIntervalMs.coerceAtLeast(1L)
+            while (isActive) {
+                delay(interval)
+                val expired = tickSecond()
+                if (expired || _sleep.value.mode != SleepTimerMode.MINUTES) {
+                    break
+                }
+            }
+        }
     }
 
     fun startTrackCountdown(trackCount: Int) {
+        minuteTimerJob?.cancel()
+        minuteTimerJob = null
         _sleep.value = _sleep.value.copy(
             mode = SleepTimerMode.TRACK_COUNTDOWN,
             remainingTracks = trackCount.coerceIn(1, 50),
@@ -141,12 +172,21 @@ class MusicAlarmAndSleepService(
     }
 
     fun cancelSleepTimer() {
+        minuteTimerJob?.cancel()
+        minuteTimerJob = null
         _sleep.value = _sleep.value.copy(
             mode = SleepTimerMode.OFF,
             remainingSeconds = 0,
             remainingTracks = 0
         )
         unregisterShakeDetector()
+    }
+
+    fun release() {
+        cancelSleepTimer()
+        if (ownsScope) {
+            scope.cancel()
+        }
     }
 
     fun setShakeToExtend(enabled: Boolean, extendMinutes: Int = _sleep.value.shakeExtendMinutes) {
@@ -231,6 +271,50 @@ class MusicAlarmAndSleepService(
         }
     }
 
+    private fun syncSystemAlarm(config: MusicAlarmConfig) {
+        val ctx = context ?: return
+        runCatching {
+            val alarmManager = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(ACTION_MUSIC_ALARM).apply {
+                setPackage(ctx.packageName)
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pendingIntent = PendingIntent.getBroadcast(ctx, ALARM_REQUEST_CODE, intent, flags)
+            val triggerAtMillis = config.nextTriggerEpochMillis()
+            if (!config.enabled || triggerAtMillis == null) {
+                alarmManager.cancel(pendingIntent)
+                pendingIntent.cancel()
+                return
+            }
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                alarmManager.canScheduleExactAlarms()
+            } else {
+                true
+            }
+            if (canExact) {
+                try {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerAtMillis,
+                        pendingIntent
+                    )
+                } catch (_: SecurityException) {
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerAtMillis,
+                        pendingIntent
+                    )
+                }
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            }
+        }
+    }
+
     private fun unregisterShakeDetector() {
         val sm = sensorManager ?: return
         shakeListener?.let { runCatching { sm.unregisterListener(it) } }
@@ -238,6 +322,9 @@ class MusicAlarmAndSleepService(
     }
 
     companion object {
+        const val ACTION_MUSIC_ALARM = "com.hjz101.music.ACTION_MUSIC_ALARM"
+        private const val ALARM_REQUEST_CODE = 10_101
+
         fun dayLabel(isoDay: Int): String = when (DayOfWeek.of(isoDay.coerceIn(1, 7))) {
             DayOfWeek.MONDAY -> "一"
             DayOfWeek.TUESDAY -> "二"

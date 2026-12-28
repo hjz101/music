@@ -27,6 +27,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.Charset
 import java.nio.file.Files
 import kotlin.math.PI
@@ -521,5 +524,114 @@ class Wave3AudioCraftTest {
         // AudD no-match parsing
         val noMatchJson = """{"status":"success","result":null}"""
         assertNull(AudDCloudRecognizer.parseAudDResponse(noMatchJson))
+    }
+
+    // ==================== 6. Wave 4A Non-16-bit PCM Decoding & Streaming Fade Regression ====================
+
+    @Test
+    fun mediaCodecPcmHelpersDecodeFloat32And24BitPackedAnd32BitIntAccurately() {
+        // 1. Float32 stereo buffer: [+0.5f, -0.25f, +1.0f, -1.0f]
+        val floatBuf = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(0.5f); putFloat(-0.25f)
+            putFloat(1.0f); putFloat(-1.0f)
+            flip()
+        }
+        val floatShorts = AudioClipExporter.decodePcmBufferToShorts(floatBuf, AudioClipExporter.PCM_ENCODING_FLOAT)
+        assertEquals(4, floatShorts.size)
+        assertEquals(16384, floatShorts[0].toInt())
+        assertEquals(-8192, floatShorts[1].toInt())
+        assertEquals(32767, floatShorts[2].toInt())
+        assertEquals(-32767, floatShorts[3].toInt())
+
+        val floatMono = FloatArray(4)
+        val floatFrames = LosslessSpectrogramAnalyzer.decodePcmBufferToMonoFloats(
+            buffer = floatBuf,
+            channelCount = 2,
+            pcmEncoding = LosslessSpectrogramAnalyzer.PCM_ENCODING_FLOAT,
+            out = floatMono,
+            outOffset = 0,
+            maxFrames = 4
+        )
+        assertEquals(2, floatFrames)
+        assertEquals(0.125f, floatMono[0], 0.001f)
+        assertEquals(0.0f, floatMono[1], 0.001f)
+
+        // 2. 24-bit packed signed LE stereo buffer: [+0x400000 (+0.5), -0x400000 (-0.5)]
+        val pcm24Buf = ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN).apply {
+            // +0x400000 = +4194304 -> bytes: 0x00, 0x00, 0x40
+            put(0x00); put(0x00); put(0x40)
+            // -0x400000 = -4194304 (0xC00000) -> bytes: 0x00, 0x00, 0xC0
+            put(0x00); put(0x00); put(0xC0.toByte())
+            flip()
+        }
+        val shorts24 = AudioClipExporter.decodePcmBufferToShorts(pcm24Buf, AudioClipExporter.PCM_ENCODING_24BIT_PACKED)
+        assertEquals(2, shorts24.size)
+        assertEquals(16384, shorts24[0].toInt())
+        assertEquals(-16384, shorts24[1].toInt())
+
+        val mono24 = FloatArray(2)
+        val frames24 = LosslessSpectrogramAnalyzer.decodePcmBufferToMonoFloats(
+            buffer = pcm24Buf,
+            channelCount = 1,
+            pcmEncoding = LosslessSpectrogramAnalyzer.PCM_ENCODING_24BIT_PACKED,
+            out = mono24,
+            outOffset = 0,
+            maxFrames = 2
+        )
+        assertEquals(2, frames24)
+        assertEquals(0.5f, mono24[0], 0.001f)
+        assertEquals(-0.5f, mono24[1], 0.001f)
+
+        // 3. 32-bit signed integer LE buffer: [+0x40000000 (+0.5), -0x40000000 (-0.5)]
+        val pcm32Buf = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0x40000000)
+            putInt(-0x40000000)
+            flip()
+        }
+        val shorts32 = AudioClipExporter.decodePcmBufferToShorts(pcm32Buf, AudioClipExporter.PCM_ENCODING_32BIT)
+        assertEquals(2, shorts32.size)
+        assertEquals(16384, shorts32[0].toInt())
+        assertEquals(-16384, shorts32[1].toInt())
+
+        val mono32 = FloatArray(2)
+        val frames32 = LosslessSpectrogramAnalyzer.decodePcmBufferToMonoFloats(
+            buffer = pcm32Buf,
+            channelCount = 1,
+            pcmEncoding = LosslessSpectrogramAnalyzer.PCM_ENCODING_32BIT,
+            out = mono32,
+            outOffset = 0,
+            maxFrames = 2
+        )
+        assertEquals(2, frames32)
+        assertEquals(0.5f, mono32[0], 0.001f)
+        assertEquals(-0.5f, mono32[1], 0.001f)
+
+        // 4. Verify in-place streaming boundary fade on WAV RandomAccessFile
+        val tempDir = Files.createTempDirectory("wave4_raf_fade").toFile()
+        try {
+            val sr = 16_000
+            val frames = sr * 2
+            val wavFile = File(tempDir, "fade_test.wav")
+            val constTone = ShortArray(frames) { 20_000 }
+            AudioClipExporter.writePcm16Wav(wavFile, constTone, sr, 1)
+
+            RandomAccessFile(wavFile, "rw").use { raf ->
+                AudioClipExporter.applyFadeEnvelopeInPlaceOnWavRaf(
+                    raf = raf,
+                    dataOffset = 44L,
+                    totalFrames = frames,
+                    channelCount = 1,
+                    sampleRateHz = sr,
+                    fadeInMs = 250L,
+                    fadeOutMs = 250L
+                )
+            }
+            val faded = LosslessSpectrogramAnalyzer.readWavAsMono(wavFile).samples
+            assertEquals(0f, abs(faded[0]), 0.01f)
+            assertTrue("Middle should stay full amplitude, got ${faded[sr]}", faded[sr] > 0.55f)
+            assertEquals(0f, abs(faded[frames - 1]), 0.01f)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

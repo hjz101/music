@@ -1,6 +1,7 @@
 package com.hjz101.music.audiocraft
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -109,6 +110,59 @@ object LosslessSpectrogramAnalyzer {
     private const val MAX_DB = 0f
     private const val DEFAULT_TARGET_COLUMNS = 64
     private const val DEFAULT_DISPLAY_ROWS = 96
+    internal const val PCM_ENCODING_8BIT = AudioFormat.ENCODING_PCM_8BIT
+    internal const val PCM_ENCODING_16BIT = AudioFormat.ENCODING_PCM_16BIT
+    internal const val PCM_ENCODING_FLOAT = AudioFormat.ENCODING_PCM_FLOAT
+    internal const val PCM_ENCODING_24BIT_PACKED = 21 // AudioFormat.ENCODING_PCM_24BIT_PACKED (API 31+)
+    internal const val PCM_ENCODING_32BIT = 22 // AudioFormat.ENCODING_PCM_32BIT (API 31+)
+
+    /**
+     * Decodes an interleaved MediaCodec PCM [ByteBuffer] (8/16/24-bit packed/32-bit int or 32-bit
+     * IEEE float) directly into mono float PCM frames in [out] starting at [outOffset].
+     */
+    internal fun decodePcmBufferToMonoFloats(
+        buffer: ByteBuffer,
+        channelCount: Int,
+        pcmEncoding: Int,
+        out: FloatArray,
+        outOffset: Int,
+        maxFrames: Int
+    ): Int {
+        val dup = buffer.slice().order(ByteOrder.LITTLE_ENDIAN)
+        val chCount = channelCount.coerceAtLeast(1)
+        val bps = when (pcmEncoding) {
+            PCM_ENCODING_8BIT -> 1
+            PCM_ENCODING_16BIT -> 2
+            PCM_ENCODING_24BIT_PACKED -> 3
+            PCM_ENCODING_32BIT, PCM_ENCODING_FLOAT -> 4
+            else -> 2
+        }
+        val availableFrames = dup.remaining() / (bps * chCount)
+        val frames = min(availableFrames, min(maxFrames, out.size - outOffset)).coerceAtLeast(0)
+        for (f in 0 until frames) {
+            var sum = 0f
+            for (ch in 0 until chCount) {
+                val sample = when (pcmEncoding) {
+                    PCM_ENCODING_FLOAT -> {
+                        val v = dup.float
+                        if (v.isFinite()) v else 0f
+                    }
+                    PCM_ENCODING_24BIT_PACKED -> {
+                        val b0 = dup.get().toInt() and 0xFF
+                        val b1 = dup.get().toInt() and 0xFF
+                        val b2 = dup.get().toInt()
+                        ((b2 shl 16) or (b1 shl 8) or b0) / 8388608f
+                    }
+                    PCM_ENCODING_32BIT -> (dup.int / 2147483648.0).toFloat()
+                    PCM_ENCODING_8BIT -> ((dup.get().toInt() and 0xFF) - 128) / 128f
+                    else -> dup.short / 32768f
+                }
+                sum += sample
+            }
+            out[outOffset + f] = (sum / chCount.toFloat()).coerceIn(-1f, 1f)
+        }
+        return frames
+    }
 
     /**
      * Analyzes a local audio [File] on [Dispatchers.IO].
@@ -542,8 +596,13 @@ object LosslessSpectrogramAnalyzer {
             extractor.selectTrack(audioTrackIndex)
 
             val mime = format.getString(MediaFormat.KEY_MIME)!!
-            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
             var channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            var pcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                PCM_ENCODING_16BIT
+            }
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
                 format.getLong(MediaFormat.KEY_DURATION)
             } else {
@@ -588,10 +647,13 @@ object LosslessSpectrogramAnalyzer {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channelCount = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }
                     outIdx >= 0 -> {
@@ -599,18 +661,14 @@ object LosslessSpectrogramAnalyzer {
                         if (outBuf != null && info.size > 0) {
                             outBuf.position(info.offset)
                             outBuf.limit(info.offset + info.size)
-                            val shortBuf = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                            val totalShorts = shortBuf.remaining()
-                            val frames = totalShorts / channelCount
-                            var f = 0
-                            while (f < frames && written < outSamples.size) {
-                                var sum = 0f
-                                for (ch in 0 until channelCount) {
-                                    sum += shortBuf.get(f * channelCount + ch) / 32768f
-                                }
-                                outSamples[written++] = (sum / channelCount.toFloat()).coerceIn(-1f, 1f)
-                                f++
-                            }
+                            written += decodePcmBufferToMonoFloats(
+                                buffer = outBuf,
+                                channelCount = channelCount,
+                                pcmEncoding = pcmEncoding,
+                                out = outSamples,
+                                outOffset = written,
+                                maxFrames = outSamples.size - written
+                            )
                         }
                         codec.releaseOutputBuffer(outIdx, false)
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {

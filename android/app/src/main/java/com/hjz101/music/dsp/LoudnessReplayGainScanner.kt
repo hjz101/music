@@ -1,5 +1,6 @@
 package com.hjz101.music.dsp
 
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -13,17 +14,16 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 
@@ -129,6 +129,130 @@ object EbuR128LoudnessEstimator {
     }
 
     /**
+     * Streaming ITU-R BS.1770-4 / EBU R128 K-weighted 100ms hop-energy accumulator.
+     * Consumes arbitrary chunks of PCM in O(duration_sec) memory (~10 doubles/sec) with zero
+     * full-track PCM buffering.
+     */
+    class StreamingAccumulator(
+        sampleRate: Int,
+        channelCount: Int
+    ) {
+        val sampleRate: Int = sampleRate.coerceAtLeast(8_000)
+        val channelCount: Int = channelCount.coerceAtLeast(1)
+
+        private val kFilters = Array(this.channelCount) { createKWeightingPair(this.sampleRate.toDouble()) }
+        private val channelWeights = DoubleArray(this.channelCount) { ch ->
+            when {
+                this.channelCount == 6 && ch == 3 -> 0.0 // LFE excluded by BS.1770-4
+                this.channelCount >= 5 && ch >= 4 -> 1.4125375446227544 // +1.5 dB surround weight
+                else -> 1.0
+            }
+        }
+        private val prevSamples = FloatArray(this.channelCount)
+        private val hopSamples = max(1, (this.sampleRate * 0.1).roundToInt())
+        private val hopEnergies = ArrayList<Double>(256)
+
+        private var rawSumSq = 0.0
+        private var truePeak = 0.0
+        private var accEnergy = 0.0
+        private var accSamples = 0
+        private var totalFrames = 0L
+
+        fun feedFrame(samples: FloatArray, count: Int = channelCount) {
+            val chLimit = min(channelCount, count)
+            var frameRawSq = 0.0
+            var frameKwEnergy = 0.0
+            for (ch in 0 until chLimit) {
+                val raw = samples[ch].let { if (it.isFinite()) it else 0f }
+                val absRaw = abs(raw).toDouble()
+                if (absRaw > truePeak) truePeak = absRaw
+                val mid = abs(0.5 * (prevSamples[ch] + raw))
+                if (mid > truePeak) truePeak = mid
+                prevSamples[ch] = raw
+
+                frameRawSq += (raw * raw).toDouble()
+                val w = channelWeights[ch]
+                if (w > 0.0) {
+                    val (shelf, hp) = kFilters[ch]
+                    val kw = hp.process(shelf.process(raw)).toDouble()
+                    frameKwEnergy += w * kw * kw
+                }
+            }
+            rawSumSq += frameRawSq / chLimit.toDouble()
+            accEnergy += frameKwEnergy
+            accSamples++
+            totalFrames++
+            if (accSamples >= hopSamples) {
+                hopEnergies.add(accEnergy / accSamples)
+                accEnergy = 0.0
+                accSamples = 0
+            }
+        }
+
+        fun feedStereoArrays(left: FloatArray, right: FloatArray?, frameCount: Int) {
+            val n = min(frameCount, if (right != null) min(left.size, right.size) else left.size)
+            val frame = FloatArray(channelCount)
+            for (i in 0 until n) {
+                frame[0] = left[i]
+                if (channelCount >= 2) {
+                    frame[1] = right?.get(i) ?: left[i]
+                }
+                feedFrame(frame, channelCount)
+            }
+        }
+
+        fun finish(): LoudnessMeasurement {
+            if (totalFrames <= 0L) {
+                return LoudnessMeasurement(-70.0, -96.0, 0.0, -120.0, 0.0)
+            }
+            if (accSamples > 0) {
+                hopEnergies.add(accEnergy / accSamples)
+                accEnergy = 0.0
+                accSamples = 0
+            }
+
+            val rms = sqrt(rawSumSq / totalFrames.toDouble())
+            val rmsDbfs = if (rms > 1e-9) 20.0 * log10(rms) else -96.0
+            val truePeakDbtp = if (truePeak > 1e-9) 20.0 * log10(truePeak) else -120.0
+            val durationSec = totalFrames.toDouble() / sampleRate.toDouble()
+
+            // Form 400 ms gating blocks (windows of 4 hops)
+            val blockEnergies = ArrayList<Double>(max(1, hopEnergies.size))
+            if (hopEnergies.size >= 4) {
+                for (i in 0..hopEnergies.size - 4) {
+                    val z = 0.25 * (hopEnergies[i] + hopEnergies[i + 1] + hopEnergies[i + 2] + hopEnergies[i + 3])
+                    blockEnergies.add(z)
+                }
+            } else if (hopEnergies.isNotEmpty()) {
+                blockEnergies.add(hopEnergies.average())
+            }
+
+            // Step 1: Absolute gate at -70 LUFS
+            val absThresholdZ = 10.0.pow((ABSOLUTE_GATE_LUFS + 0.691) / 10.0)
+            val aboveAbs = blockEnergies.filter { it >= absThresholdZ }
+            if (aboveAbs.isEmpty()) {
+                return LoudnessMeasurement(-70.0, rmsDbfs, truePeak, truePeakDbtp, durationSec)
+            }
+
+            // Step 2: Relative gate at (ungated mean - 10 LU)
+            val ungatedMean = aboveAbs.average()
+            val ungatedLufs = -0.691 + 10.0 * log10(ungatedMean.coerceAtLeast(1e-12))
+            val relThresholdZ = 10.0.pow(((ungatedLufs - RELATIVE_GATE_OFFSET_LU) + 0.691) / 10.0)
+            val aboveRel = aboveAbs.filter { it >= relThresholdZ }
+            val finalMean = if (aboveRel.isNotEmpty()) aboveRel.average() else ungatedMean
+            val integratedLufs = (-0.691 + 10.0 * log10(finalMean.coerceAtLeast(1e-12))).coerceIn(-70.0, 0.0)
+
+            return LoudnessMeasurement(
+                integratedLufs = integratedLufs,
+                rmsDbfs = rmsDbfs,
+                truePeakLinear = truePeak,
+                truePeakDbtp = truePeakDbtp,
+                durationSec = durationSec
+            )
+        }
+    }
+
+    /**
      * Measures integrated LUFS, RMS dBFS, and true peak from stereo (or mono when right==null) float PCM.
      */
     fun analyzePcm(
@@ -137,97 +261,13 @@ object EbuR128LoudnessEstimator {
         sampleRate: Int,
         frameCount: Int = left.size
     ): LoudnessMeasurement {
-        val sr = sampleRate.coerceAtLeast(8_000)
         val count = min(frameCount, if (right != null) min(left.size, right.size) else left.size)
         if (count <= 0) {
             return LoudnessMeasurement(-70.0, -96.0, 0.0, -120.0, 0.0)
         }
-
-        val (shelfL, hpL) = createKWeightingPair(sr.toDouble())
-        val (shelfR, hpR) = createKWeightingPair(sr.toDouble())
-
-        var rawSumSq = 0.0
-        var truePeak = 0.0
-        var prevL = 0f
-        var prevR = 0f
-
-        // 100 ms hop sub-blocks so 4 consecutive sub-blocks form a 400 ms BS.1770 gating block (75% overlap).
-        val hopSamples = max(1, (sr * 0.1).roundToInt())
-        val hopEnergies = ArrayList<Double>(count / hopSamples + 2)
-        var accEnergy = 0.0
-        var accSamples = 0
-
-        for (i in 0 until count) {
-            val rawL = left[i]
-            val rawR = right?.get(i) ?: rawL
-            val al = abs(rawL).toDouble()
-            val ar = abs(rawR).toDouble()
-            if (al > truePeak) truePeak = al
-            if (ar > truePeak) truePeak = ar
-            // Simple 2x midpoint inter-sample peak estimation
-            val midL = abs(0.5 * (prevL + rawL))
-            val midR = abs(0.5 * (prevR + rawR))
-            if (midL > truePeak) truePeak = midL
-            if (midR > truePeak) truePeak = midR
-            prevL = rawL
-            prevR = rawR
-
-            rawSumSq += if (right != null) 0.5 * (rawL * rawL + rawR * rawR) else (rawL * rawL).toDouble()
-
-            val kwL = hpL.process(shelfL.process(rawL)).toDouble()
-            val kwR = if (right != null) hpR.process(shelfR.process(rawR)).toDouble() else 0.0
-            // BS.1770-4 channel weights G_L = G_R = 1.0 (sum across channels)
-            accEnergy += if (right != null) (kwL * kwL + kwR * kwR) else (kwL * kwL)
-            accSamples++
-
-            if (accSamples >= hopSamples) {
-                hopEnergies.add(accEnergy / accSamples)
-                accEnergy = 0.0
-                accSamples = 0
-            }
-        }
-        if (accSamples > 0) {
-            hopEnergies.add(accEnergy / accSamples)
-        }
-
-        val rms = sqrt(rawSumSq / count)
-        val rmsDbfs = if (rms > 1e-9) 20.0 * log10(rms) else -96.0
-        val truePeakDbtp = if (truePeak > 1e-9) 20.0 * log10(truePeak) else -120.0
-        val durationSec = count.toDouble() / sr
-
-        // Form 400 ms gating blocks (windows of 4 hops)
-        val blockEnergies = ArrayList<Double>()
-        if (hopEnergies.size >= 4) {
-            for (i in 0..hopEnergies.size - 4) {
-                val z = 0.25 * (hopEnergies[i] + hopEnergies[i + 1] + hopEnergies[i + 2] + hopEnergies[i + 3])
-                blockEnergies.add(z)
-            }
-        } else if (hopEnergies.isNotEmpty()) {
-            blockEnergies.add(hopEnergies.average())
-        }
-
-        // Step 1: Absolute gate at -70 LUFS
-        val absThresholdZ = 10.0.pow((ABSOLUTE_GATE_LUFS + 0.691) / 10.0)
-        val aboveAbs = blockEnergies.filter { it >= absThresholdZ }
-        if (aboveAbs.isEmpty()) {
-            return LoudnessMeasurement(-70.0, rmsDbfs, truePeak, truePeakDbtp, durationSec)
-        }
-
-        // Step 2: Relative gate at (ungated mean - 10 LU)
-        val ungatedMean = aboveAbs.average()
-        val ungatedLufs = -0.691 + 10.0 * log10(ungatedMean.coerceAtLeast(1e-12))
-        val relThresholdZ = 10.0.pow(((ungatedLufs - RELATIVE_GATE_OFFSET_LU) + 0.691) / 10.0)
-        val aboveRel = aboveAbs.filter { it >= relThresholdZ }
-        val finalMean = if (aboveRel.isNotEmpty()) aboveRel.average() else ungatedMean
-        val integratedLufs = (-0.691 + 10.0 * log10(finalMean.coerceAtLeast(1e-12))).coerceIn(-70.0, 0.0)
-
-        return LoudnessMeasurement(
-            integratedLufs = integratedLufs,
-            rmsDbfs = rmsDbfs,
-            truePeakLinear = truePeak,
-            truePeakDbtp = truePeakDbtp,
-            durationSec = durationSec
-        )
+        val acc = StreamingAccumulator(sampleRate, if (right != null) 2 else 1)
+        acc.feedStereoArrays(left, right, count)
+        return acc.finish()
     }
 
     /**
@@ -398,7 +438,7 @@ data class DecodedStereoPcm(
 
 class BatchAlbumLoudnessScanner(
     private val store: ReplayGainStore,
-    private val pcmDecoder: suspend (File) -> DecodedStereoPcm = { defaultDecodeFileToPcm(it) }
+    private val pcmDecoder: (suspend (File) -> DecodedStereoPcm)? = null
 ) {
     private val _progress = MutableStateFlow(BatchScanProgress())
     val progress: StateFlow<BatchScanProgress> = _progress.asStateFlow()
@@ -427,9 +467,11 @@ class BatchAlbumLoudnessScanner(
             )
             try {
                 val existing = if (!forceRescan) store.getTrackMeasurement(item.trackKey) else null
-                val measurement = existing ?: run {
-                    val pcm = pcmDecoder(item.file)
+                val measurement = existing ?: if (pcmDecoder != null) {
+                    val pcm = pcmDecoder.invoke(item.file)
                     EbuR128LoudnessEstimator.analyzePcm(pcm.left, pcm.right, pcm.sampleRate)
+                } else {
+                    analyzeFileStreaming(item.file)
                 }
                 store.saveTrackMeasurement(item.trackKey, measurement, item.albumKey)
                 results[item.trackKey] = measurement
@@ -463,19 +505,191 @@ class BatchAlbumLoudnessScanner(
     }
 
     companion object {
+        private const val ENCODING_PCM_24BIT_PACKED = 21
+        private const val ENCODING_PCM_32BIT = 22
+
         /**
-         * Decodes WAV directly in pure Kotlin (works on JVM & Android) or falls back to
-         * Android MediaExtractor + MediaCodec for compressed local files (FLAC/MP3/M4A/OGG).
+         * Measures loudness directly via chunked streaming without loading full tracks into RAM
+         * and without energy normalization.
          */
-        fun defaultDecodeFileToPcm(file: File): DecodedStereoPcm {
-            if (file.extension.equals("wav", ignoreCase = true)) {
-                val ir = WavIrLoader.loadFromBytes(file.readBytes(), name = file.name, maxDurationSec = 600.0)
-                return DecodedStereoPcm(ir.left, ir.right, ir.sampleRate)
+        fun analyzeFileStreaming(file: File): LoudnessMeasurement {
+            if (file.extension.equals("wav", ignoreCase = true) || looksLikeWav(file)) {
+                return analyzeWavFileStreaming(file)
             }
-            return decodeViaMediaCodec(file)
+            return analyzeViaMediaCodecStreaming(file)
         }
 
-        private fun decodeViaMediaCodec(file: File): DecodedStereoPcm {
+        /**
+         * Streaming WAV PCM loudness analyzer supporting 8/16/24/32-bit integer PCM and 32-bit IEEE float.
+         */
+        fun analyzeWavFileStreaming(file: File): LoudnessMeasurement {
+            require(file.exists() && file.isFile) { "WAV 文件不存在：${file.path}" }
+            RandomAccessFile(file, "r").use { raf ->
+                val fileLen = raf.length()
+                require(fileLen >= 44L) { "WAV 文件头长度不足" }
+                val riffHdr = ByteArray(12)
+                raf.readFully(riffHdr)
+                require(
+                    String(riffHdr, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                        String(riffHdr, 8, 4, Charsets.US_ASCII) == "WAVE"
+                ) { "仅支持标准 RIFF/WAVE 文件" }
+
+                var audioFormat = 1
+                var channels = 1
+                var sampleRate = 44_100
+                var bitsPerSample = 16
+                var dataOffset = -1L
+                var dataSize = 0L
+
+                val chunkHdr = ByteArray(8)
+                while (raf.filePointer + 8L <= fileLen) {
+                    raf.readFully(chunkHdr)
+                    val id = String(chunkHdr, 0, 4, Charsets.US_ASCII)
+                    val size = ByteBuffer.wrap(chunkHdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+                    val bodyPos = raf.filePointer
+                    when (id) {
+                        "fmt " -> if (size >= 16L) {
+                            val fmtLen = min(size, 64L).toInt()
+                            val fmtBytes = ByteArray(fmtLen)
+                            raf.readFully(fmtBytes)
+                            val bb = ByteBuffer.wrap(fmtBytes).order(ByteOrder.LITTLE_ENDIAN)
+                            audioFormat = bb.short.toInt() and 0xFFFF
+                            channels = (bb.short.toInt() and 0xFFFF).coerceAtLeast(1)
+                            sampleRate = bb.int.coerceAtLeast(8_000)
+                            bb.int // byteRate
+                            bb.short // blockAlign
+                            bitsPerSample = (bb.short.toInt() and 0xFFFF).coerceAtLeast(8)
+                            // WAVE_FORMAT_EXTENSIBLE (0xFFFE): read actual subformat code (1=PCM, 3=IEEE Float)
+                            if (audioFormat == 0xFFFE && fmtLen >= 26) {
+                                audioFormat = bb.getShort(24).toInt() and 0xFFFF
+                            }
+                        }
+                        "data" -> {
+                            dataOffset = bodyPos
+                            dataSize = min(size, fileLen - bodyPos)
+                            break
+                        }
+                    }
+                    val nextPos = bodyPos + size + (size and 1L)
+                    if (nextPos < bodyPos || nextPos > fileLen) break
+                    raf.seek(nextPos)
+                }
+
+                require(dataOffset >= 0L && dataSize > 0L) { "WAV 文件缺少有效 data 块" }
+                val bytesPerSample = bitsPerSample / 8
+                require(bytesPerSample in 1..4) { "不支持的 WAV 位深：$bitsPerSample bit" }
+                val frameBytes = bytesPerSample * channels
+                val totalFrames = dataSize / frameBytes.toLong()
+                require(totalFrames > 0L) { "WAV 文件无有效音频帧" }
+
+                val accumulator = EbuR128LoudnessEstimator.StreamingAccumulator(sampleRate, channels)
+                val chunkFrames = 4096
+                val rawBuf = ByteArray(chunkFrames * frameBytes)
+                val frameFloats = FloatArray(channels)
+                raf.seek(dataOffset)
+                var remainingBytes = totalFrames * frameBytes.toLong()
+                while (remainingBytes > 0L) {
+                    val toRead = min(rawBuf.size.toLong(), remainingBytes).toInt()
+                    val alignedToRead = (toRead / frameBytes) * frameBytes
+                    if (alignedToRead <= 0) break
+                    val read = raf.read(rawBuf, 0, alignedToRead)
+                    if (read <= 0) break
+                    remainingBytes -= read.toLong()
+                    val frames = read / frameBytes
+                    for (f in 0 until frames) {
+                        val base = f * frameBytes
+                        for (ch in 0 until channels) {
+                            frameFloats[ch] = decodeWavSample(rawBuf, base + ch * bytesPerSample, bitsPerSample, audioFormat)
+                        }
+                        accumulator.feedFrame(frameFloats, channels)
+                    }
+                }
+                return accumulator.finish()
+            }
+        }
+
+        private fun looksLikeWav(file: File): Boolean {
+            if (!file.exists() || file.length() < 12L) return false
+            return runCatching {
+                RandomAccessFile(file, "r").use { raf ->
+                    val hdr = ByteArray(12)
+                    raf.readFully(hdr)
+                    String(hdr, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                        String(hdr, 8, 4, Charsets.US_ASCII) == "WAVE"
+                }
+            }.getOrDefault(false)
+        }
+
+        private fun decodeWavSample(buf: ByteArray, offset: Int, bitsPerSample: Int, audioFormat: Int): Float =
+            when {
+                audioFormat == 3 && bitsPerSample == 32 -> {
+                    val bits = (buf[offset].toInt() and 0xFF) or
+                        ((buf[offset + 1].toInt() and 0xFF) shl 8) or
+                        ((buf[offset + 2].toInt() and 0xFF) shl 16) or
+                        ((buf[offset + 3].toInt() and 0xFF) shl 24)
+                    Float.fromBits(bits)
+                }
+                bitsPerSample == 8 -> ((buf[offset].toInt() and 0xFF) - 128) / 128f
+                bitsPerSample == 16 -> {
+                    val lo = buf[offset].toInt() and 0xFF
+                    val hi = buf[offset + 1].toInt()
+                    ((hi shl 8) or lo).toShort() / 32768f
+                }
+                bitsPerSample == 24 -> {
+                    val b0 = buf[offset].toInt() and 0xFF
+                    val b1 = buf[offset + 1].toInt() and 0xFF
+                    val b2 = buf[offset + 2].toInt()
+                    ((b2 shl 16) or (b1 shl 8) or b0) / 8388608f
+                }
+                bitsPerSample == 32 -> {
+                    val v = (buf[offset].toInt() and 0xFF) or
+                        ((buf[offset + 1].toInt() and 0xFF) shl 8) or
+                        ((buf[offset + 2].toInt() and 0xFF) shl 16) or
+                        ((buf[offset + 3].toInt() and 0xFF) shl 24)
+                    (v / 2147483648.0).toFloat()
+                }
+                else -> 0f
+            }
+
+        internal fun feedPcmBufferToAccumulator(
+            buffer: ByteBuffer,
+            channelCount: Int,
+            pcmEncoding: Int,
+            accumulator: EbuR128LoudnessEstimator.StreamingAccumulator
+        ): Int {
+            val dup = buffer.slice().order(ByteOrder.LITTLE_ENDIAN)
+            val bps = when (pcmEncoding) {
+                AudioFormat.ENCODING_PCM_8BIT -> 1
+                AudioFormat.ENCODING_PCM_16BIT -> 2
+                ENCODING_PCM_24BIT_PACKED -> 3
+                ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 4
+                else -> 2
+            }
+            val chCount = channelCount.coerceAtLeast(1)
+            val frames = dup.remaining() / (bps * chCount)
+            if (frames <= 0) return 0
+            val frame = FloatArray(chCount)
+            for (f in 0 until frames) {
+                for (ch in 0 until chCount) {
+                    frame[ch] = when (pcmEncoding) {
+                        AudioFormat.ENCODING_PCM_FLOAT -> dup.float
+                        ENCODING_PCM_24BIT_PACKED -> {
+                            val b0 = dup.get().toInt() and 0xFF
+                            val b1 = dup.get().toInt() and 0xFF
+                            val b2 = dup.get().toInt()
+                            ((b2 shl 16) or (b1 shl 8) or b0) / 8388608f
+                        }
+                        ENCODING_PCM_32BIT -> (dup.int / 2147483648.0).toFloat()
+                        AudioFormat.ENCODING_PCM_8BIT -> ((dup.get().toInt() and 0xFF) - 128) / 128f
+                        else -> dup.short / 32768f
+                    }
+                }
+                accumulator.feedFrame(frame, chCount)
+            }
+            return frames
+        }
+
+        private fun analyzeViaMediaCodecStreaming(file: File): LoudnessMeasurement {
             val extractor = MediaExtractor()
             var codec: MediaCodec? = null
             try {
@@ -493,21 +707,27 @@ class BatchAlbumLoudnessScanner(
                 require(trackIndex >= 0 && format != null) { "未找到音频轨道" }
                 extractor.selectTrack(trackIndex)
                 val mime = format.getString(MediaFormat.KEY_MIME)!!
-                val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
+                var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                var pcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                } else {
+                    AudioFormat.ENCODING_PCM_16BIT
+                }
 
                 codec = MediaCodec.createDecoderByType(mime).apply {
                     configure(format, null, null, 0)
                     start()
                 }
-                val leftList = ArrayList<Float>(sampleRate * 10)
-                val rightList = ArrayList<Float>(sampleRate * 10)
+
+                var accumulator: EbuR128LoudnessEstimator.StreamingAccumulator? = null
                 val info = MediaCodec.BufferInfo()
                 var inEos = false
                 var outEos = false
-                val maxFrames = sampleRate * 300 // cap 5 minutes for fast batch scan
+                var decodedFrames = 0L
+                val maxFrames = sampleRate.toLong() * 1800L // up to 30 min streaming, O(1) RAM
 
-                while (!outEos && leftList.size < maxFrames) {
+                while (!outEos && decodedFrames < maxFrames) {
                     if (!inEos) {
                         val inIdx = codec.dequeueInputBuffer(10_000)
                         if (inIdx >= 0) {
@@ -523,29 +743,41 @@ class BatchAlbumLoudnessScanner(
                         }
                     }
                     val outIdx = codec.dequeueOutputBuffer(info, 10_000)
-                    if (outIdx >= 0) {
-                        val outBuf = codec.getOutputBuffer(outIdx)
-                        if (outBuf != null && info.size > 0) {
-                            val dup = outBuf.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-                            dup.position(info.offset)
-                            dup.limit(info.offset + info.size)
-                            val frames = info.size / (2 * channels)
-                            for (f in 0 until frames) {
-                                val l = dup.short.toFloat() / 32768f
-                                val r = if (channels == 2) dup.short.toFloat() / 32768f else l
-                                leftList.add(l)
-                                rightList.add(r)
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val outFmt = codec.outputFormat
+                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
+                            }
+                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                            }
+                            if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            }
+                            if (decodedFrames == 0L) {
+                                accumulator = EbuR128LoudnessEstimator.StreamingAccumulator(sampleRate, channels)
                             }
                         }
-                        codec.releaseOutputBuffer(outIdx, false)
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outEos = true
+                        outIdx >= 0 -> {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size > 0) {
+                                val acc = accumulator ?: EbuR128LoudnessEstimator.StreamingAccumulator(sampleRate, channels)
+                                    .also { accumulator = it }
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                decodedFrames += feedPcmBufferToAccumulator(outBuf, channels, pcmEncoding, acc).toLong()
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outEos = true
+                        }
                     }
                 }
-                return DecodedStereoPcm(leftList.toFloatArray(), rightList.toFloatArray(), sampleRate)
+                return accumulator?.finish() ?: LoudnessMeasurement(-70.0, -96.0, 0.0, -120.0, 0.0)
             } finally {
                 runCatching { codec?.stop() }
                 runCatching { codec?.release() }
-                extractor.release()
+                runCatching { extractor.release() }
             }
         }
     }

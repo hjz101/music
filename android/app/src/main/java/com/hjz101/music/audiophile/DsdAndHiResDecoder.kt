@@ -173,9 +173,16 @@ object NativeDsdSoftDecoder {
     }
 
     /**
-     * Decodes a `.dsf` or `.dff` file into an in-memory multi-channel Float32 PCM buffer.
+     * Streams 1-bit DSD64/128/256 decimation in fixed output chunks (~4096 frames), invoking
+     * [onChunk] with per-channel float buffers and frame count so full tracks never allocate
+     * multi-hundred-MB PCM arrays in RAM.
      */
-    fun decodeToPcm(sourceFile: File, options: DsdDecodeOptions = DsdDecodeOptions()): DecodedPcmAudio {
+    private fun decodeStreaming(
+        sourceFile: File,
+        options: DsdDecodeOptions,
+        chunkFrames: Int = 4096,
+        onChunk: (channelBuffers: Array<FloatArray>, frameCount: Int) -> Unit
+    ): Pair<DsdMetadata, Int> {
         val opt = options.clamped()
         val meta = inspectDsd(sourceFile) ?: error("无法解析 DSD 文件头：${sourceFile.name}")
         require(meta.isUncompressedDsd) { "暂仅支持未压缩原始 DSD 流（当前：${meta.compressionType}）" }
@@ -193,15 +200,35 @@ object NativeDsdSoftDecoder {
         val lut = buildBlackmanHarrisLut(meta.sampleRate, targetRate, meta.lsbFirst)
         val linearGain = 10.0.pow(opt.gainBoostDb / 20.0).toFloat()
 
-        val expectedOutFrames = (meta.sampleCountPerChannel / decimationRatio).toInt().coerceAtLeast(1)
-        val outChannels = Array(meta.channels) { FloatArray(expectedOutFrames) }
+        val expectedOutFrames = (meta.sampleCountPerChannel / decimationRatio.toLong()).coerceAtLeast(1L)
+        val dsfBlockFrames = if (meta.container == DsdContainerFormat.DSF) {
+            (meta.blockSizePerChannel / bytesPerPcmSample) + 4
+        } else {
+            0
+        }
+        val bufCap = maxOf(chunkFrames, dsfBlockFrames).coerceAtLeast(256)
+        val chunkBuffers = Array(meta.channels) { FloatArray(bufCap) }
+        val chunkCounts = IntArray(meta.channels)
         val windows = Array(meta.channels) { IntArray(8) { DSD_SILENCE_BYTE } }
         val winPos = IntArray(meta.channels)
         val byteCounter = IntArray(meta.channels)
-        val outFrameIdx = IntArray(meta.channels)
+        val emittedFrames = LongArray(meta.channels)
+
+        fun flushReadyFrames() {
+            val ready = chunkCounts.minOrNull() ?: 0
+            if (ready <= 0) return
+            onChunk(chunkBuffers, ready)
+            for (ch in 0 until meta.channels) {
+                val rem = chunkCounts[ch] - ready
+                if (rem > 0) {
+                    System.arraycopy(chunkBuffers[ch], ready, chunkBuffers[ch], 0, rem)
+                }
+                chunkCounts[ch] = rem
+            }
+        }
 
         fun pushDsdByte(ch: Int, unsignedByte: Int) {
-            if (outFrameIdx[ch] >= expectedOutFrames) return
+            if (emittedFrames[ch] >= expectedOutFrames) return
             val w = windows[ch]
             val pos = winPos[ch]
             w[pos] = unsignedByte and 0xFF
@@ -219,7 +246,13 @@ object NativeDsdSoftDecoder {
                     lut[1536 + w[(oldest + 6) and 7]] +
                     lut[1792 + w[(oldest + 7) and 7]]
                 val scaled = applyGainAndLimit(raw, linearGain, opt.softLimiterEnabled)
-                outChannels[ch][outFrameIdx[ch]++] = scaled
+                val idx = chunkCounts[ch]
+                if (idx >= chunkBuffers[ch].size) {
+                    chunkBuffers[ch] = chunkBuffers[ch].copyOf(chunkBuffers[ch].size * 2)
+                }
+                chunkBuffers[ch][idx] = scaled
+                chunkCounts[ch] = idx + 1
+                emittedFrames[ch]++
             } else {
                 byteCounter[ch] = nextCount
             }
@@ -233,48 +266,86 @@ object NativeDsdSoftDecoder {
                     // DSF stores interleaved blocks: [ch0 blockSize bytes][ch1 blockSize bytes]...
                     val blkSize = meta.blockSizePerChannel.coerceAtLeast(1)
                     val chBlock = ByteArray(blkSize)
-                    while (remaining > 0 && outFrameIdx[0] < expectedOutFrames) {
+                    while (remaining > 0L && emittedFrames[0] < expectedOutFrames) {
                         for (ch in 0 until meta.channels) {
                             val toRead = min(blkSize.toLong(), remaining).toInt()
                             if (toRead <= 0) break
                             val read = raf.read(chBlock, 0, toRead)
                             if (read <= 0) {
-                                remaining = 0
+                                remaining = 0L
                                 break
                             }
-                            remaining -= read
+                            remaining -= read.toLong()
                             for (i in 0 until read) {
                                 pushDsdByte(ch, chBlock[i].toInt())
                             }
+                        }
+                        if ((chunkCounts.minOrNull() ?: 0) >= chunkFrames) {
+                            flushReadyFrames()
                         }
                     }
                 }
                 DsdContainerFormat.DFF -> {
                     // DSDIFF stores byte-interleaved channels: [ch0][ch1][ch0][ch1]...
                     val buf = ByteArray(8192 - (8192 % meta.channels))
-                    while (remaining > 0 && outFrameIdx[0] < expectedOutFrames) {
+                    while (remaining > 0L && emittedFrames[0] < expectedOutFrames) {
                         val toRead = min(buf.size.toLong(), remaining).toInt()
                         val read = raf.read(buf, 0, toRead)
                         if (read <= 0) break
-                        remaining -= read
+                        remaining -= read.toLong()
                         var ch = 0
                         for (i in 0 until read) {
                             pushDsdByte(ch, buf[i].toInt())
                             ch++
                             if (ch == meta.channels) ch = 0
                         }
+                        if ((chunkCounts.minOrNull() ?: 0) >= chunkFrames) {
+                            flushReadyFrames()
+                        }
                     }
                 }
             }
         }
 
-        val actualFrames = outFrameIdx.minOrNull()?.coerceAtLeast(0) ?: 0
-        val trimmed = Array(meta.channels) { ch -> outChannels[ch].copyOf(actualFrames) }
+        flushReadyFrames()
+        return meta to targetRate
+    }
+
+    /**
+     * Decodes a `.dsf` or `.dff` file into an in-memory multi-channel Float32 PCM buffer
+     * (intended for short clips and unit tests; full tracks should use [decodeToCachedWav]).
+     */
+    fun decodeToPcm(sourceFile: File, options: DsdDecodeOptions = DsdDecodeOptions()): DecodedPcmAudio {
+        val opt = options.clamped()
+        val meta = inspectDsd(sourceFile) ?: error("无法解析 DSD 文件头：${sourceFile.name}")
+        val targetRate = opt.targetSampleRate.hz
+        val decimationRatio = (meta.sampleRate / targetRate).coerceAtLeast(1)
+        val expectedFrames = (meta.sampleCountPerChannel / decimationRatio.toLong())
+            .coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        val outChannels = Array(meta.channels) { FloatArray(expectedFrames) }
+        var written = 0
+
+        decodeStreaming(sourceFile, opt) { chBufs, frames ->
+            val copyLen = min(frames, expectedFrames - written)
+            if (copyLen > 0) {
+                for (ch in 0 until meta.channels) {
+                    System.arraycopy(chBufs[ch], 0, outChannels[ch], written, copyLen)
+                }
+                written += copyLen
+            }
+        }
+
+        val trimmed = if (written == expectedFrames) {
+            outChannels
+        } else {
+            Array(meta.channels) { ch -> outChannels[ch].copyOf(written) }
+        }
         return DecodedPcmAudio(trimmed, targetRate)
     }
 
     /**
-     * Soft-decodes a `.dsf` / `.dff` file and caches the decoded PCM as a standard playable `.wav` file.
+     * Soft-decodes a `.dsf` / `.dff` file via constant-memory streaming and caches the decoded
+     * PCM as a standard playable `.wav` file, patching RIFF/data sizes before atomic rename.
      */
     suspend fun decodeToCachedWav(
         sourceFile: File,
@@ -288,10 +359,52 @@ object NativeDsdSoftDecoder {
         if (outFile.exists() && outFile.length() > 44L) {
             return@withContext outFile
         }
-        val decoded = decodeToPcm(sourceFile, opt)
         val tmpFile = File(cacheDir, "$key.tmp.wav")
         try {
-            writeWavFile(tmpFile, decoded.channels, decoded.sampleRate, opt.outputFloat32Wav)
+            val meta = inspectDsd(sourceFile) ?: error("无法解析 DSD 文件头：${sourceFile.name}")
+            val targetRate = opt.targetSampleRate.hz
+            val bitsPerSample = if (opt.outputFloat32Wav) 32 else 16
+            val bytesPerSample = bitsPerSample / 8
+            val chCount = meta.channels.coerceIn(1, 6)
+            var totalDataBytes = 0L
+
+            BufferedOutputStream(FileOutputStream(tmpFile), 65_536).use { bos ->
+                // Write 44-byte placeholder WAV header; patched via RandomAccessFile once streaming completes
+                bos.write(buildWavHeader(0L, targetRate, chCount, opt.outputFloat32Wav))
+                var chunkByteBuf = ByteArray(4096 * chCount * bytesPerSample)
+
+                decodeStreaming(sourceFile, opt, chunkFrames = 4096) { chBufs, frames ->
+                    val neededBytes = frames * chCount * bytesPerSample
+                    if (chunkByteBuf.size < neededBytes) {
+                        chunkByteBuf = ByteArray(neededBytes)
+                    }
+                    val bb = ByteBuffer.wrap(chunkByteBuf, 0, neededBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    if (opt.outputFloat32Wav) {
+                        for (i in 0 until frames) {
+                            for (ch in 0 until chCount) {
+                                bb.putFloat(chBufs[ch][i].coerceIn(-1f, 1f))
+                            }
+                        }
+                    } else {
+                        for (i in 0 until frames) {
+                            for (ch in 0 until chCount) {
+                                val s = chBufs[ch][i].coerceIn(-1f, 1f)
+                                bb.putShort((s * 32767f).roundToInt().coerceIn(-32768, 32767).toShort())
+                            }
+                        }
+                    }
+                    bos.write(chunkByteBuf, 0, neededBytes)
+                    totalDataBytes += neededBytes.toLong()
+                }
+                bos.flush()
+            }
+
+            // Patch RIFF & data chunk sizes in header
+            RandomAccessFile(tmpFile, "rw").use { raf ->
+                raf.seek(0L)
+                raf.write(buildWavHeader(totalDataBytes, targetRate, chCount, opt.outputFloat32Wav))
+            }
+
             if (outFile.exists()) outFile.delete()
             if (!tmpFile.renameTo(outFile)) {
                 tmpFile.copyTo(outFile, overwrite = true)
@@ -302,6 +415,34 @@ object NativeDsdSoftDecoder {
             tmpFile.delete()
             throw t
         }
+    }
+
+    private fun buildWavHeader(
+        dataSizeBytes: Long,
+        sampleRate: Int,
+        channels: Int,
+        float32: Boolean
+    ): ByteArray {
+        val bitsPerSample = if (float32) 32 else 16
+        val bytesPerSample = bitsPerSample / 8
+        val formatCode: Short = if (float32) 3 else 1
+        val clampedDataSize = dataSizeBytes.coerceAtMost(0xFFFF_FFD0L).toInt()
+        val riffSize = (36L + (clampedDataSize.toLong() and 0xFFFF_FFFFL)).toInt()
+        return ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(riffSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(formatCode)
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(sampleRate * channels * bytesPerSample)
+            putShort((channels * bytesPerSample).toShort())
+            putShort(bitsPerSample.toShort())
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(clampedDataSize)
+        }.array()
     }
 
     fun writeWavFile(
@@ -315,24 +456,8 @@ object NativeDsdSoftDecoder {
         val frames = channels.minOfOrNull { it.size } ?: 0
         val bitsPerSample = if (float32) 32 else 16
         val bytesPerSample = bitsPerSample / 8
-        val dataSize = frames * chCount * bytesPerSample
-        val formatCode: Short = if (float32) 3 else 1
-
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray(Charsets.US_ASCII))
-            putInt(36 + dataSize)
-            put("WAVE".toByteArray(Charsets.US_ASCII))
-            put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16)
-            putShort(formatCode)
-            putShort(chCount.toShort())
-            putInt(sampleRate)
-            putInt(sampleRate * chCount * bytesPerSample)
-            putShort((chCount * bytesPerSample).toShort())
-            putShort(bitsPerSample.toShort())
-            put("data".toByteArray(Charsets.US_ASCII))
-            putInt(dataSize)
-        }.array()
+        val dataSize = frames.toLong() * chCount.toLong() * bytesPerSample.toLong()
+        val header = buildWavHeader(dataSize, sampleRate, chCount, float32)
 
         BufferedOutputStream(FileOutputStream(outputFile), 16_384).use { bos ->
             bos.write(header)

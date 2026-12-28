@@ -15,17 +15,19 @@ import com.hjz101.music.dsp.ParametricEqPreset
 import com.hjz101.music.dsp.ParametricFilterType
 import com.hjz101.music.dsp.XinranAudioProcessor
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -469,10 +471,8 @@ class KaraokeSingAlongEngine(
         }
         stopPreviewPlayback()
         if (captureJob?.isActive == true) {
-            // Already capturing; toggle disk recording state
-            if (recordToFile && !writeToDiskActive) {
-                stopSession()
-            } else {
+            // Already capturing; only restart when upgrading from monitoring to disk recording
+            if (!(recordToFile && !writeToDiskActive)) {
                 return
             }
         }
@@ -486,10 +486,8 @@ class KaraokeSingAlongEngine(
             null
         }
 
-        activeRecordingFile = outFile
-        writeToDiskActive = recordToFile
-        dspChain.reset()
-        recentPitches.clear()
+        val previousJob = captureJob
+        writeToDiskActive = false
 
         _uiState.value = _uiState.value.copy(
             isMonitoring = true,
@@ -498,15 +496,21 @@ class KaraokeSingAlongEngine(
             errorMessage = null
         )
 
-        captureJob = scope.launch(Dispatchers.IO) {
+        val newJob = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            previousJob?.cancelAndJoin()
+            activeRecordingFile = outFile
+            writeToDiskActive = recordToFile
+            dspChain.reset()
+            recentPitches.clear()
             runCaptureLoop(trackTitle, outFile)
         }
+        captureJob = newJob
+        newJob.start()
     }
 
     fun stopSession() {
         writeToDiskActive = false
         captureJob?.cancel()
-        captureJob = null
         _uiState.value = _uiState.value.copy(
             isMonitoring = false,
             isRecording = false,
@@ -523,8 +527,9 @@ class KaraokeSingAlongEngine(
         }
         stopSession()
         scope.launch(Dispatchers.IO) {
+            var mp: MediaPlayer? = null
             runCatching {
-                val mp = MediaPlayer().apply {
+                val created = MediaPlayer().apply {
                     setDataSource(file.absolutePath)
                     prepare()
                     setOnCompletionListener {
@@ -532,10 +537,11 @@ class KaraokeSingAlongEngine(
                     }
                     start()
                 }
-                previewPlayer = mp
+                mp = created
+                previewPlayer = created
                 _uiState.value = _uiState.value.copy(
                     isPlayingPreview = true,
-                    previewDurationMs = mp.duration.toLong().coerceAtLeast(0L),
+                    previewDurationMs = created.duration.toLong().coerceAtLeast(0L),
                     previewPositionMs = 0L,
                     errorMessage = null
                 )
@@ -548,6 +554,10 @@ class KaraokeSingAlongEngine(
                     }
                 }
             }.onFailure { err ->
+                if (previewPlayer !== mp) {
+                    runCatching { mp?.stop() }
+                    runCatching { mp?.release() }
+                }
                 _uiState.value = _uiState.value.copy(
                     isPlayingPreview = false,
                     errorMessage = "录音回放失败：${err.message ?: "未知错误"}"
@@ -559,11 +569,10 @@ class KaraokeSingAlongEngine(
     fun stopPreviewPlayback() {
         previewPollJob?.cancel()
         previewPollJob = null
-        runCatching {
-            previewPlayer?.stop()
-            previewPlayer?.release()
-        }
+        val player = previewPlayer
         previewPlayer = null
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
         _uiState.value = _uiState.value.copy(
             isPlayingPreview = false,
             previewPositionMs = 0L
@@ -656,7 +665,7 @@ class KaraokeSingAlongEngine(
             val frameBuf = ShortArray(2048)
             val byteBuf = ByteArray(frameBuf.size * 2)
 
-            while (coroutineContextIsActive()) {
+            while (coroutineContext.isActive) {
                 val read = recorder.read(frameBuf, 0, frameBuf.size)
                 if (read <= 0) {
                     delay(10L)
@@ -700,15 +709,16 @@ class KaraokeSingAlongEngine(
                 )
             }
         } finally {
-            runCatching {
-                recorder?.stop()
-                recorder?.release()
-            }
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
             if (raf != null && outputFile != null) {
-                runCatching {
-                    raf.seek(0)
-                    raf.write(AudioClipExporter.buildWavHeader(totalPcmBytes, SAMPLE_RATE_HZ, 1, 16))
-                    raf.close()
+                try {
+                    runCatching {
+                        raf.seek(0)
+                        raf.write(AudioClipExporter.buildWavHeader(totalPcmBytes, SAMPLE_RATE_HZ, 1, 16))
+                    }
+                } finally {
+                    runCatching { raf.close() }
                 }
                 if (totalPcmBytes > 0L) {
                     val durationMs = (totalPcmBytes / 2L) * 1000L / SAMPLE_RATE_HZ.toLong()
@@ -726,18 +736,19 @@ class KaraokeSingAlongEngine(
                 } else {
                     runCatching { outputFile.delete() }
                 }
+            } else if (raf != null) {
+                runCatching { raf.close() }
             }
-            _uiState.value = _uiState.value.copy(
-                isMonitoring = false,
-                isRecording = false,
-                micLevel = 0f,
-                micDb = -60f
-            )
+            if (captureJob === coroutineContext[Job]) {
+                _uiState.value = _uiState.value.copy(
+                    isMonitoring = false,
+                    isRecording = false,
+                    micLevel = 0f,
+                    micDb = -60f
+                )
+            }
         }
     }
-
-    private suspend fun coroutineContextIsActive(): Boolean =
-        withContext(Dispatchers.IO) { isActive }
 
     private fun scanRecordings(): List<KaraokeRecordingItem> {
         val files = recordingsDir.listFiles { f -> f.isFile && f.extension.equals("wav", ignoreCase = true) }

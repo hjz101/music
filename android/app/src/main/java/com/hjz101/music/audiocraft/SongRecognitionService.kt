@@ -13,16 +13,19 @@ import com.hjz101.music.dsp.Radix2Fft
 import com.hjz101.music.model.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -738,6 +741,7 @@ class SongRecognitionService(
             return
         }
 
+        val previousJob = listenJob
         stopListening()
         _uiState.value = _uiState.value.copy(
             phase = RecognitionPhase.LISTENING,
@@ -748,14 +752,16 @@ class SongRecognitionService(
             statusMessage = "请将手机靠近音源，正在采集 ${CAPTURE_DURATION_SEC} 秒声音片段…"
         )
 
-        listenJob = scope.launch(Dispatchers.IO) {
+        val newJob = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            previousJob?.cancelAndJoin()
             executeCaptureAndRecognize(currentMode)
         }
+        listenJob = newJob
+        newJob.start()
     }
 
     fun stopListening() {
         listenJob?.cancel()
-        listenJob = null
         if (_uiState.value.phase == RecognitionPhase.LISTENING || _uiState.value.phase == RecognitionPhase.MATCHING) {
             _uiState.value = _uiState.value.copy(
                 phase = RecognitionPhase.IDLE,
@@ -821,7 +827,7 @@ class SongRecognitionService(
 
             recorder.startRecording()
             val chunk = ShortArray(1024)
-            while (coroutineIsActive() && capturedCount < totalTargetSamples) {
+            while (coroutineContext.isActive && capturedCount < totalTargetSamples) {
                 val read = recorder.read(chunk, 0, min(chunk.size, totalTargetSamples - capturedCount))
                 if (read <= 0) continue
                 System.arraycopy(chunk, 0, captured, capturedCount, read)
@@ -852,10 +858,8 @@ class SongRecognitionService(
             )
             return
         } finally {
-            runCatching {
-                recorder?.stop()
-                recorder?.release()
-            }
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
         }
 
         if (capturedCount < CAPTURE_SAMPLE_RATE * 2) {
@@ -945,7 +949,4 @@ class SongRecognitionService(
             )
         }
     }
-
-    private suspend fun coroutineIsActive(): Boolean =
-        withContext(Dispatchers.IO) { isActive }
 }

@@ -3,6 +3,7 @@ package com.hjz101.music.audiocraft
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -64,6 +65,147 @@ data class ClipExportResult(
 object AudioClipExporter {
 
     private const val MAX_FILENAME_CHARS = 64
+    internal const val PCM_ENCODING_8BIT = AudioFormat.ENCODING_PCM_8BIT
+    internal const val PCM_ENCODING_16BIT = AudioFormat.ENCODING_PCM_16BIT
+    internal const val PCM_ENCODING_FLOAT = AudioFormat.ENCODING_PCM_FLOAT
+    internal const val PCM_ENCODING_24BIT_PACKED = 21 // AudioFormat.ENCODING_PCM_24BIT_PACKED (API 31+)
+    internal const val PCM_ENCODING_32BIT = 22 // AudioFormat.ENCODING_PCM_32BIT (API 31+)
+
+    internal fun bytesPerPcmSample(pcmEncoding: Int): Int = when (pcmEncoding) {
+        PCM_ENCODING_8BIT -> 1
+        PCM_ENCODING_16BIT -> 2
+        PCM_ENCODING_24BIT_PACKED -> 3
+        PCM_ENCODING_32BIT, PCM_ENCODING_FLOAT -> 4
+        else -> 2
+    }
+
+    /**
+     * Decodes a MediaCodec PCM [ByteBuffer] encoded with [pcmEncoding] (8/16/24-bit packed/32-bit
+     * integer or 32-bit IEEE float) into interleaved 16-bit PCM shorts.
+     */
+    internal fun decodePcmBufferToShorts(
+        buffer: ByteBuffer,
+        pcmEncoding: Int
+    ): ShortArray {
+        val dup = buffer.slice().order(ByteOrder.LITTLE_ENDIAN)
+        val bps = bytesPerPcmSample(pcmEncoding)
+        val sampleCount = dup.remaining() / bps
+        val out = ShortArray(sampleCount)
+        when (pcmEncoding) {
+            PCM_ENCODING_FLOAT -> {
+                for (i in 0 until sampleCount) {
+                    val f = dup.float
+                    val clamped = if (f.isFinite()) f.coerceIn(-1f, 1f) else 0f
+                    out[i] = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+                }
+            }
+            PCM_ENCODING_24BIT_PACKED -> {
+                for (i in 0 until sampleCount) {
+                    val b0 = dup.get().toInt() and 0xFF
+                    val b1 = dup.get().toInt() and 0xFF
+                    val b2 = dup.get().toInt()
+                    val sample24 = (b2 shl 16) or (b1 shl 8) or b0
+                    out[i] = (sample24 shr 8).coerceIn(-32768, 32767).toShort()
+                }
+            }
+            PCM_ENCODING_32BIT -> {
+                for (i in 0 until sampleCount) {
+                    out[i] = (dup.int shr 16).coerceIn(-32768, 32767).toShort()
+                }
+            }
+            PCM_ENCODING_8BIT -> {
+                for (i in 0 until sampleCount) {
+                    out[i] = (((dup.get().toInt() and 0xFF) - 128) shl 8).toShort()
+                }
+            }
+            else -> {
+                for (i in 0 until sampleCount) {
+                    out[i] = dup.short
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Applies raised-cosine fade-in and fade-out envelopes directly in-place on the boundary
+     * frames of a 16-bit PCM WAV file in fixed chunks (constant memory regardless of clip length).
+     */
+    internal fun applyFadeEnvelopeInPlaceOnWavRaf(
+        raf: RandomAccessFile,
+        dataOffset: Long,
+        totalFrames: Int,
+        channelCount: Int,
+        sampleRateHz: Int,
+        fadeInMs: Long,
+        fadeOutMs: Long
+    ) {
+        if (totalFrames <= 1 || channelCount <= 0 || sampleRateHz <= 0) return
+        val maxFadeFrames = totalFrames / 2
+        val fadeInFrames = ((fadeInMs.coerceAtLeast(0L) * sampleRateHz.toLong()) / 1000L)
+            .toInt()
+            .coerceIn(0, maxFadeFrames)
+        val fadeOutFrames = ((fadeOutMs.coerceAtLeast(0L) * sampleRateHz.toLong()) / 1000L)
+            .toInt()
+            .coerceIn(0, maxFadeFrames)
+
+        val frameBytes = channelCount * 2
+        val chunkFrames = 4096
+        val buf = ByteArray(chunkFrames * frameBytes)
+
+        if (fadeInFrames > 0) {
+            val denom = max(1, fadeInFrames - 1).toDouble()
+            var offsetFrame = 0
+            while (offsetFrame < fadeInFrames) {
+                val batch = min(chunkFrames, fadeInFrames - offsetFrame)
+                val byteLen = batch * frameBytes
+                val filePos = dataOffset + offsetFrame.toLong() * frameBytes.toLong()
+                raf.seek(filePos)
+                raf.readFully(buf, 0, byteLen)
+                val bb = ByteBuffer.wrap(buf, 0, byteLen).order(ByteOrder.LITTLE_ENDIAN)
+                for (f in 0 until batch) {
+                    val t = (offsetFrame + f) / denom
+                    val gain = 0.5 * (1.0 - cos(PI * t))
+                    for (ch in 0 until channelCount) {
+                        val pos = (f * channelCount + ch) * 2
+                        val sample = bb.getShort(pos)
+                        val scaled = (sample * gain).roundToInt().coerceIn(-32768, 32767).toShort()
+                        bb.putShort(pos, scaled)
+                    }
+                }
+                raf.seek(filePos)
+                raf.write(buf, 0, byteLen)
+                offsetFrame += batch
+            }
+        }
+
+        if (fadeOutFrames > 0) {
+            val startOutFrame = totalFrames - fadeOutFrames
+            val denom = max(1, fadeOutFrames - 1).toDouble()
+            var offsetFrame = 0
+            while (offsetFrame < fadeOutFrames) {
+                val batch = min(chunkFrames, fadeOutFrames - offsetFrame)
+                val byteLen = batch * frameBytes
+                val filePos = dataOffset + (startOutFrame + offsetFrame).toLong() * frameBytes.toLong()
+                raf.seek(filePos)
+                raf.readFully(buf, 0, byteLen)
+                val bb = ByteBuffer.wrap(buf, 0, byteLen).order(ByteOrder.LITTLE_ENDIAN)
+                for (f in 0 until batch) {
+                    val t = (offsetFrame + f) / denom
+                    val gain = 0.5 * (1.0 + cos(PI * t))
+                    for (ch in 0 until channelCount) {
+                        val pos = (f * channelCount + ch) * 2
+                        val sample = bb.getShort(pos)
+                        val scaled = (sample * gain).roundToInt().coerceIn(-32768, 32767).toShort()
+                        bb.putShort(pos, scaled)
+                    }
+                }
+                raf.seek(filePos)
+                raf.write(buf, 0, byteLen)
+                offsetFrame += batch
+            }
+        }
+    }
 
     /**
      * Sanitizes an arbitrary track title into a safe cross-platform filename stem
@@ -557,6 +699,8 @@ object AudioClipExporter {
     ): ClipExportResult {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
+        var raf: RandomAccessFile? = null
+        var completed = false
         try {
             when {
                 context != null && uri != null -> extractor.setDataSource(context, uri, null)
@@ -579,8 +723,13 @@ object AudioClipExporter {
             extractor.selectTrack(audioTrackIndex)
 
             val mime = format.getString(MediaFormat.KEY_MIME)!!
-            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
             var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            var pcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                PCM_ENCODING_16BIT
+            }
 
             val startUs = request.startMs * 1000L
             val endUs = request.endMs * 1000L
@@ -593,10 +742,14 @@ object AudioClipExporter {
                 start()
             }
 
-            val expectedFrames = (((request.endMs - request.startMs) * sampleRate.toLong()) / 1000L)
-                .toInt()
-                .coerceIn(1, sampleRate * 120)
-            val collected = ArrayList<Short>(expectedFrames * channels)
+            outputFile.parentFile?.mkdirs()
+            raf = RandomAccessFile(outputFile, "rw").apply {
+                setLength(0L)
+                write(ByteArray(44)) // Placeholder WAV header patched after streaming finishes
+            }
+
+            var writeChunk = ByteArray(16_384)
+            var totalWrittenFrames = 0
             val info = MediaCodec.BufferInfo()
             var sawInputEos = false
             var sawOutputEos = false
@@ -623,10 +776,13 @@ object AudioClipExporter {
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val outFmt = codec.outputFormat
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }
                     outIdx >= 0 -> {
@@ -634,11 +790,13 @@ object AudioClipExporter {
                         if (outBuf != null && info.size > 0) {
                             outBuf.position(info.offset)
                             outBuf.limit(info.offset + info.size)
-                            val shortBuf = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                            val chunkFrames = shortBuf.remaining() / channels
+                            val decodedShorts = decodePcmBufferToShorts(outBuf, pcmEncoding)
+                            val chunkFrames = decodedShorts.size / channels
                             val chunkStartUs = info.presentationTimeUs
                             val frameDurationUs = 1_000_000.0 / sampleRate.toDouble()
 
+                            var firstKeep = -1
+                            var lastKeepExclusive = 0
                             for (f in 0 until chunkFrames) {
                                 val pts = chunkStartUs + (f * frameDurationUs).toLong()
                                 if (pts < startUs) continue
@@ -646,10 +804,26 @@ object AudioClipExporter {
                                     sawOutputEos = true
                                     break
                                 }
-                                for (ch in 0 until channels) {
-                                    collected.add(shortBuf.get(f * channels + ch))
-                                }
+                                if (firstKeep < 0) firstKeep = f
+                                lastKeepExclusive = f + 1
                             }
+
+                            if (firstKeep >= 0 && lastKeepExclusive > firstKeep) {
+                                val keepFrames = lastKeepExclusive - firstKeep
+                                val byteLen = keepFrames * channels * 2
+                                if (writeChunk.size < byteLen) {
+                                    writeChunk = ByteArray(byteLen)
+                                }
+                                val bb = ByteBuffer.wrap(writeChunk, 0, byteLen).order(ByteOrder.LITTLE_ENDIAN)
+                                val startSample = firstKeep * channels
+                                val endSample = lastKeepExclusive * channels
+                                for (s in startSample until endSample) {
+                                    bb.putShort(decodedShorts[s])
+                                }
+                                raf.write(writeChunk, 0, byteLen)
+                                totalWrittenFrames += keepFrames
+                            }
+
                             if (endUs > startUs) {
                                 val p = ((chunkStartUs - startUs).toFloat() / (endUs - startUs).toFloat()).coerceIn(0f, 0.92f)
                                 onProgress(p)
@@ -663,29 +837,38 @@ object AudioClipExporter {
                 }
             }
 
-            require(collected.isNotEmpty()) { "未能在所选时间区间解码到音频数据" }
-            val samples = ShortArray(collected.size) { collected[it] }
-            applyFadeEnvelopeInPlace(
-                interleavedSamples = samples,
+            require(totalWrittenFrames > 0) { "未能在所选时间区间解码到音频数据" }
+
+            // Apply smooth boundary fade-in/fade-out directly on disk & patch 44-byte WAV header
+            applyFadeEnvelopeInPlaceOnWavRaf(
+                raf = raf,
+                dataOffset = 44L,
+                totalFrames = totalWrittenFrames,
                 channelCount = channels,
                 sampleRateHz = sampleRate,
                 fadeInMs = request.fadeInMs,
                 fadeOutMs = request.fadeOutMs
             )
-            writePcm16Wav(outputFile, samples, sampleRate, channels)
+            val pcmDataBytes = totalWrittenFrames.toLong() * channels.toLong() * 2L
+            raf.seek(0L)
+            raf.write(buildWavHeader(pcmDataBytes, sampleRate, channels, 16))
+            completed = true
             onProgress(1f)
 
-            val frameCount = samples.size / channels
-            val actualDurationMs = (frameCount.toLong() * 1000L) / sampleRate.toLong()
+            val actualDurationMs = (totalWrittenFrames.toLong() * 1000L) / sampleRate.toLong()
             return ClipExportResult(
                 outputFile = outputFile,
                 sampleRateHz = sampleRate,
                 channelCount = channels,
                 actualDurationMs = actualDurationMs,
-                frameCount = frameCount,
-                fileSizeBytes = outputFile.length()
+                frameCount = totalWrittenFrames,
+                fileSizeBytes = 44L + pcmDataBytes
             )
         } finally {
+            runCatching { raf?.close() }
+            if (!completed) {
+                runCatching { outputFile.delete() }
+            }
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { extractor.release() }

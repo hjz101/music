@@ -2,24 +2,29 @@ package com.hjz101.music.dsp
 
 import androidx.annotation.OptIn
 import androidx.media3.common.C
-import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -1080,7 +1085,6 @@ class XinranAudioProcessor(
 
     private val configRef = AtomicReference(initialConfig)
     private val dirtyFilters = AtomicBoolean(true)
-    private val dirtyConvolver = AtomicBoolean(true)
 
     @Volatile
     private var liveYawRad: Float = 0f
@@ -1089,7 +1093,30 @@ class XinranAudioProcessor(
     private var livePitchRad: Float = 0f
 
     private val customIrRef = AtomicReference<StereoImpulseResponse?>(null)
+    private val convolverRef = AtomicReference<StereoPartitionedConvolver?>(null)
+    private val convolverScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val convolverGeneration = AtomicLong(0L)
+    private val convolverBuildJob = AtomicReference<Job?>(null)
+    private val convolverLock = Any()
 
+    private class ConvolverKey(
+        val preset: BuiltInIrPreset,
+        val customIrPath: String?,
+        val customIr: StereoImpulseResponse?,
+        val sampleRate: Int
+    ) {
+        fun matches(other: ConvolverKey?): Boolean {
+            if (other == null) return false
+            return preset == other.preset &&
+                customIrPath == other.customIrPath &&
+                customIr === other.customIr &&
+                sampleRate == other.sampleRate
+        }
+    }
+
+    private var activeConvolverKey: ConvolverKey? = null
+
+    @Volatile
     private var activeSampleRate: Int = 48_000
     private var activeChannelCount: Int = 2
     private var activeEncoding: Int = C.ENCODING_PCM_16BIT
@@ -1097,7 +1124,6 @@ class XinranAudioProcessor(
     private var eqFiltersL: Array<RbjBiquadFilter> = emptyArray()
     private var eqFiltersR: Array<RbjBiquadFilter> = emptyArray()
     private var crossfeedEngine = BauerCrossfeedEngine(48_000.0, CrossfeedPreset.OFF)
-    private var convolver: StereoPartitionedConvolver? = null
     private var headTracker = HeadTrackingBinauralPanner(48_000.0)
 
     // Silence trimmer gate state
@@ -1111,6 +1137,12 @@ class XinranAudioProcessor(
     // Telemetry Goertzel-like 10-band envelope followers
     private val telemetryBands = FloatArray(10)
     private var lastTelemetryEmitNs = 0L
+
+    init {
+        if (initialConfig.convolverPreset != BuiltInIrPreset.OFF) {
+            scheduleConvolverRebuild(initialConfig, activeSampleRate)
+        }
+    }
 
     fun updateConfig(transform: (DspConfig) -> DspConfig) {
         val next = transform(configRef.get())
@@ -1126,14 +1158,40 @@ class XinranAudioProcessor(
             dirtyFilters.set(true)
         }
         if (prev.convolverPreset != next.convolverPreset || prev.customIrPath != next.customIrPath) {
-            dirtyConvolver.set(true)
+            scheduleConvolverRebuild(next, activeSampleRate)
         }
     }
 
     fun setCustomImpulseResponse(ir: StereoImpulseResponse?) {
         customIrRef.set(ir)
-        dirtyConvolver.set(true)
+        scheduleConvolverRebuild(configRef.get(), activeSampleRate)
     }
+
+    /**
+     * Synchronous helper for deterministic unit tests that verify convolver audio output immediately
+     * without waiting for background coroutine scheduling.
+     */
+    internal fun rebuildConvolverBlockingForTest(sampleRate: Int = activeSampleRate) {
+        val cfg = configRef.get()
+        val memIr = customIrRef.get()
+        val sr = sampleRate.coerceAtLeast(8_000)
+        val gen: Long
+        synchronized(convolverLock) {
+            gen = convolverGeneration.incrementAndGet()
+            convolverBuildJob.getAndSet(null)?.cancel()
+            activeConvolverKey = if (cfg.convolverPreset == BuiltInIrPreset.OFF) {
+                null
+            } else {
+                ConvolverKey(cfg.convolverPreset, cfg.customIrPath, memIr, sr)
+            }
+        }
+        val built = buildConvolverSync(cfg, memIr, sr)
+        if (convolverGeneration.get() == gen) {
+            convolverRef.set(built)
+        }
+    }
+
+    internal fun hasActiveConvolver(): Boolean = convolverRef.get() != null
 
     fun updateHeadPose(yawRad: Float, pitchRad: Float) {
         liveYawRad = yawRad
@@ -1158,17 +1216,17 @@ class XinranAudioProcessor(
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val enc = inputAudioFormat.encoding
         if (enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) {
-            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+            return AudioFormat.NOT_SET
         }
         if (inputAudioFormat.channelCount !in 1..2) {
-            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+            return AudioFormat.NOT_SET
         }
         activeSampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
         activeChannelCount = inputAudioFormat.channelCount
         activeEncoding = enc
         dirtyFilters.set(true)
-        dirtyConvolver.set(true)
         headTracker = HeadTrackingBinauralPanner(activeSampleRate.toDouble())
+        scheduleConvolverRebuild(configRef.get(), activeSampleRate)
         return inputAudioFormat
     }
 
@@ -1176,7 +1234,7 @@ class XinranAudioProcessor(
         eqFiltersL.forEach { it.reset() }
         eqFiltersR.forEach { it.reset() }
         crossfeedEngine.reset()
-        convolver?.reset()
+        convolverRef.get()?.reset()
         headTracker.reset()
         silenceConsecutiveSamples = 0
         silenceGateGain = 1f
@@ -1184,7 +1242,12 @@ class XinranAudioProcessor(
 
     override fun onReset() {
         onFlush()
-        convolver = null
+        synchronized(convolverLock) {
+            convolverGeneration.incrementAndGet()
+            convolverBuildJob.getAndSet(null)?.cancel()
+            activeConvolverKey = null
+        }
+        convolverRef.set(null)
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -1248,8 +1311,8 @@ class XinranAudioProcessor(
         if (sampleRate != activeSampleRate && sampleRate >= 8_000) {
             activeSampleRate = sampleRate
             dirtyFilters.set(true)
-            dirtyConvolver.set(true)
             headTracker = HeadTrackingBinauralPanner(sampleRate.toDouble())
+            scheduleConvolverRebuild(configRef.get(), sampleRate)
         }
 
         val cfg = configRef.get()
@@ -1283,8 +1346,8 @@ class XinranAudioProcessor(
                 crossfeedEngine.processInPlace(left, right, frameCount)
             }
 
-            // 4. Partitioned FFT / Direct IR Convolver
-            val activeConv = convolver
+            // 4. Partitioned FFT / Direct IR Convolver (lock-free read; passes dry while background build completes)
+            val activeConv = convolverRef.get()
             if (cfg.convolverPreset != BuiltInIrPreset.OFF && activeConv != null) {
                 activeConv.processInPlace(left, right, frameCount, cfg.convolverWetMix)
             }
@@ -1357,21 +1420,63 @@ class XinranAudioProcessor(
             eqFiltersR = Array(effective.size) { idx -> RbjBiquadFilter.design(effective[idx], sr) }
             crossfeedEngine = BauerCrossfeedEngine(sr, cfg.crossfeedPreset)
         }
-        if (dirtyConvolver.compareAndSet(true, false)) {
-            convolver = when (cfg.convolverPreset) {
-                BuiltInIrPreset.OFF -> null
-                BuiltInIrPreset.CUSTOM_WAV -> {
-                    val memIr = customIrRef.get()
-                    val loaded = memIr ?: cfg.customIrPath?.let { path ->
-                        runCatching { WavIrLoader.loadFromFile(File(path), activeSampleRate) }.getOrNull()
-                    }
-                    loaded?.let { StereoPartitionedConvolver(it) }
-                }
-                else -> {
-                    val ir = BuiltInIrSynthesizer.synthesize(cfg.convolverPreset, activeSampleRate)
-                    StereoPartitionedConvolver(ir)
-                }
+    }
+
+    private fun scheduleConvolverRebuild(cfg: DspConfig, sampleRate: Int) {
+        val sr = sampleRate.coerceAtLeast(8_000)
+        if (cfg.convolverPreset == BuiltInIrPreset.OFF) {
+            synchronized(convolverLock) {
+                convolverGeneration.incrementAndGet()
+                convolverBuildJob.getAndSet(null)?.cancel()
+                activeConvolverKey = null
             }
+            convolverRef.set(null)
+            return
+        }
+
+        val memIr = customIrRef.get()
+        val key = ConvolverKey(cfg.convolverPreset, cfg.customIrPath, memIr, sr)
+        val gen: Long
+        synchronized(convolverLock) {
+            if (key.matches(activeConvolverKey)) {
+                return
+            }
+            activeConvolverKey = key
+            gen = convolverGeneration.incrementAndGet()
+            convolverBuildJob.getAndSet(null)?.cancel()
+        }
+        // Pass audio dry while the new convolver finishes building off the audio thread
+        convolverRef.set(null)
+
+        val dispatcher = if (cfg.convolverPreset == BuiltInIrPreset.CUSTOM_WAV && memIr == null) {
+            Dispatchers.IO
+        } else {
+            Dispatchers.Default
+        }
+        val job = convolverScope.launch(dispatcher) {
+            val built = runCatching { buildConvolverSync(cfg, memIr, sr) }.getOrNull()
+            if (convolverGeneration.get() == gen && isActive) {
+                convolverRef.set(built)
+            }
+        }
+        convolverBuildJob.set(job)
+    }
+
+    private fun buildConvolverSync(
+        cfg: DspConfig,
+        memIr: StereoImpulseResponse?,
+        sampleRate: Int
+    ): StereoPartitionedConvolver? = when (cfg.convolverPreset) {
+        BuiltInIrPreset.OFF -> null
+        BuiltInIrPreset.CUSTOM_WAV -> {
+            val loaded = memIr ?: cfg.customIrPath?.let { path ->
+                runCatching { WavIrLoader.loadFromFile(File(path), sampleRate) }.getOrNull()
+            }
+            loaded?.let { StereoPartitionedConvolver(it) }
+        }
+        else -> {
+            val ir = BuiltInIrSynthesizer.synthesize(cfg.convolverPreset, sampleRate)
+            StereoPartitionedConvolver(ir)
         }
     }
 

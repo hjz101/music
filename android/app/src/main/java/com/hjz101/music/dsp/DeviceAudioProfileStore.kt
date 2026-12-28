@@ -238,18 +238,46 @@ class AudioDeviceAutoSwitchHelper(
         return best ?: AudioOutputRoute(AudioRouteType.BUILT_IN_SPEAKER)
     }
 
-    fun refreshActiveRouteAndApply() {
-        val route = detectCurrentOutputRoute()
+    fun applyProfileForRoute(route: AudioOutputRoute): DeviceAudioProfile? {
         _activeRoute.value = route
         if (!profileStore.autoSwitchEnabled.value) {
             onProfileApplied(route, null)
-            return
+            return null
         }
         val matched = profileStore.findProfile(route)
         _lastAppliedProfile.value = matched
         if (matched != null) {
-            audioProcessor.setConfig(matched.dspConfig)
+            audioProcessor.updateConfig { current -> mergeDeviceProfile(current, matched.dspConfig) }
         }
         onProfileApplied(route, matched)
+        return matched
+    }
+
+    fun refreshActiveRouteAndApply() {
+        applyProfileForRoute(detectCurrentOutputRoute())
+    }
+
+    companion object {
+        /**
+         * Merges only device-specific EQ, AutoEQ, Crossfeed, balance, mono, preamp, limiter, and
+         * convolver fields onto [current], preserving live per-track ReplayGain, silence trimmer,
+         * and spatial head-tracking settings.
+         */
+        fun mergeDeviceProfile(current: DspConfig, profileConfig: DspConfig): DspConfig =
+            current.copy(
+                enabled = current.enabled || profileConfig.enabled,
+                eqEnabled = profileConfig.eqEnabled,
+                eqPreset = profileConfig.eqPreset,
+                bands = profileConfig.bands,
+                autoEqProfile = profileConfig.autoEqProfile,
+                crossfeedPreset = profileConfig.crossfeedPreset,
+                channelBalance = profileConfig.channelBalance,
+                monoDownmix = profileConfig.monoDownmix,
+                preampDb = profileConfig.preampDb,
+                softLimiterEnabled = profileConfig.softLimiterEnabled,
+                convolverPreset = profileConfig.convolverPreset,
+                convolverWetMix = profileConfig.convolverWetMix,
+                customIrPath = profileConfig.customIrPath
+            )
     }
 }

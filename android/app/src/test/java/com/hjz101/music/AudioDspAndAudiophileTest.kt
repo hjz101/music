@@ -16,6 +16,7 @@ import com.hjz101.music.audiophile.StemsMixerPreset
 import com.hjz101.music.audiophile.StemsMixerState
 import com.hjz101.music.dsp.AbRepeatAction
 import com.hjz101.music.dsp.AbRepeatPhase
+import com.hjz101.music.dsp.AudioDeviceAutoSwitchHelper
 import com.hjz101.music.dsp.AudioOutputRoute
 import com.hjz101.music.dsp.AudioRouteType
 import com.hjz101.music.dsp.BatchAlbumLoudnessScanner
@@ -28,6 +29,7 @@ import com.hjz101.music.dsp.DeviceAudioProfileStore
 import com.hjz101.music.dsp.DspConfig
 import com.hjz101.music.dsp.EbuR128LoudnessEstimator
 import com.hjz101.music.dsp.HeadTrackingSpatialService
+import com.hjz101.music.dsp.HeadphoneAutoEqProfile
 import com.hjz101.music.dsp.ParametricEqBand
 import com.hjz101.music.dsp.ParametricEqPreset
 import com.hjz101.music.dsp.PitchShiftConfig
@@ -39,6 +41,8 @@ import com.hjz101.music.dsp.StereoImpulseResponse
 import com.hjz101.music.dsp.StereoPartitionedConvolver
 import com.hjz101.music.dsp.WavIrLoader
 import com.hjz101.music.dsp.XinranAudioProcessor
+import com.hjz101.music.hardware.MusicAlarmAndSleepService
+import com.hjz101.music.hardware.SleepTimerMode
 import com.hjz101.music.model.Track
 import com.hjz101.music.smartplay.AudiobookPodcastProService
 import com.hjz101.music.smartplay.AutoQueueRadioEngine
@@ -49,7 +53,11 @@ import com.hjz101.music.smartplay.ShowPlaybackProfile
 import com.hjz101.music.smartplay.SmartDjCrossfadeConfig
 import com.hjz101.music.smartplay.SmartSpeedSilenceAnalyzer
 import com.hjz101.music.smartplay.TrackAcousticProfile
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -640,6 +648,236 @@ class AudioDspAndAudiophileTest {
                 rejected = true
             }
             assertTrue("Expected cross-origin stem URL to be rejected: $bad", rejected)
+        }
+    }
+
+    // ==================== 8. Wave 4A Audit Regression Tests ====================
+
+    @Test
+    fun xinranAudioProcessorBypasses24Bit32BitAndMultichannelWithoutThrowing() {
+        val processor = XinranAudioProcessor(DspConfig(enabled = true, eqEnabled = true))
+
+        val pcm24 = AudioProcessor.AudioFormat(96_000, 2, C.ENCODING_PCM_24BIT)
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, processor.configure(pcm24))
+        assertFalse(processor.isActive)
+
+        val pcm32 = AudioProcessor.AudioFormat(96_000, 2, C.ENCODING_PCM_32BIT)
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, processor.configure(pcm32))
+        assertFalse(processor.isActive)
+
+        val surround51 = AudioProcessor.AudioFormat(48_000, 6, C.ENCODING_PCM_16BIT)
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, processor.configure(surround51))
+        assertFalse(processor.isActive)
+
+        val stereo16 = AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT)
+        assertEquals(stereo16, processor.configure(stereo16))
+        processor.flush()
+        assertTrue(processor.isActive)
+
+        // Switching convolver preset never blocks queueInput and activates cleanly via helper
+        processor.updateConfig { it.copy(convolverPreset = BuiltInIrPreset.WARM_STUDIO, convolverWetMix = 0.5f) }
+        processor.rebuildConvolverBlockingForTest(48_000)
+        assertTrue(processor.hasActiveConvolver())
+    }
+
+    @Test
+    fun deviceAudioProfileMergePreservesLiveReplayGainSilenceTrimmerAndHeadTracking() {
+        val liveConfig = DspConfig(
+            enabled = true,
+            eqEnabled = false,
+            replayGainDb = -5.2f,
+            silenceTrimmerEnabled = true,
+            silenceThresholdDb = -46f,
+            headTrackingEnabled = true,
+            headTrackingStrength = 0.85f
+        )
+        val savedBtProfile = DspConfig(
+            enabled = true,
+            eqEnabled = true,
+            eqPreset = ParametricEqPreset.VOCAL,
+            autoEqProfile = HeadphoneAutoEqProfile.SONY_WH1000XM5,
+            crossfeedPreset = CrossfeedPreset.NATURAL,
+            channelBalance = 0.15f,
+            monoDownmix = false,
+            convolverPreset = BuiltInIrPreset.JAZZ_CLUB,
+            convolverWetMix = 0.35f,
+            replayGainDb = 0f,
+            silenceTrimmerEnabled = false,
+            headTrackingEnabled = false
+        )
+
+        val merged = AudioDeviceAutoSwitchHelper.mergeDeviceProfile(liveConfig, savedBtProfile)
+        // Device-specific settings applied
+        assertTrue(merged.eqEnabled)
+        assertEquals(ParametricEqPreset.VOCAL, merged.eqPreset)
+        assertEquals(HeadphoneAutoEqProfile.SONY_WH1000XM5, merged.autoEqProfile)
+        assertEquals(CrossfeedPreset.NATURAL, merged.crossfeedPreset)
+        assertEquals(0.15f, merged.channelBalance, 0.001f)
+        assertEquals(BuiltInIrPreset.JAZZ_CLUB, merged.convolverPreset)
+        assertEquals(0.35f, merged.convolverWetMix, 0.001f)
+        // Live per-track & spatial settings preserved
+        assertEquals(-5.2f, merged.replayGainDb, 0.001f)
+        assertTrue(merged.silenceTrimmerEnabled)
+        assertEquals(-46f, merged.silenceThresholdDb, 0.001f)
+        assertTrue(merged.headTrackingEnabled)
+        assertEquals(0.85f, merged.headTrackingStrength, 0.001f)
+    }
+
+    @Test
+    fun streamingWavLufsMeasuresAccurateLoudnessWithoutNormalizationCrush() = runBlocking {
+        val dir = Files.createTempDirectory("xinran-streaming-lufs").toFile()
+        try {
+            val sr = 48_000
+            val frames = sr * 2 // 2.0 seconds
+            // Stereo 1 kHz sine at amplitude 0.7079 (-3 dBFS peak per channel -> stereo K-weighted ~ -3 LUFS)
+            val amp = 0.7079f
+            val left = FloatArray(frames) { i -> (amp * sin(2.0 * PI * 1000.0 * i / sr)).toFloat() }
+            val right = left.copyOf()
+
+            val wav16 = File(dir, "sine_minus3db_16bit.wav")
+            NativeDsdSoftDecoder.writeWavFile(wav16, arrayOf(left, right), sr, float32 = false)
+
+            val m16 = BatchAlbumLoudnessScanner.analyzeWavFileStreaming(wav16)
+            assertEquals(2.0, m16.durationSec, 0.02)
+            assertTrue(
+                "Streaming WAV LUFS for -3 dBFS stereo sine must be near -3 LUFS (NOT -60 LUFS!), got ${m16.integratedLufs}",
+                m16.integratedLufs in -4.5..-1.5
+            )
+
+            // Also verify default BatchAlbumLoudnessScanner (streaming path) saves accurate LUFS
+            val store = ReplayGainStore(dir)
+            val scanner = BatchAlbumLoudnessScanner(store)
+            val results = scanner.scanBatch(
+                listOf(BatchScanItem("wav-track-1", "Sine -3dB", "alb-wav", wav16)),
+                forceRescan = true
+            )
+            val scanned = results["wav-track-1"]
+            assertNotNull(scanned)
+            assertEquals(m16.integratedLufs, scanned!!.integratedLufs, 0.05)
+
+            // Also verify 32-bit float WAV streaming
+            val wav32f = File(dir, "sine_minus3db_float32.wav")
+            NativeDsdSoftDecoder.writeWavFile(wav32f, arrayOf(left, right), sr, float32 = true)
+            val m32f = BatchAlbumLoudnessScanner.analyzeWavFileStreaming(wav32f)
+            assertEquals(m16.integratedLufs, m32f.integratedLufs, 0.1)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun streamingDsd64DsfToWavProducesValidHeaderAndNonZeroPcm() = runBlocking {
+        val dsdRate = 2_822_400
+        val durationSec = 0.12 // ~5,292 output frames at 44.1 kHz (> 4096 streaming chunk boundary)
+        val totalBits = (dsdRate * durationSec).toInt()
+        val lsbBytes = encodeDeltaSigma1Bit(1000.0, dsdRate, totalBits, lsbFirst = true)
+
+        val dir = Files.createTempDirectory("xinran-dsd-stream").toFile()
+        try {
+            val dsfFile = File(dir, "stream_test.dsf")
+            dsfFile.writeBytes(buildSyntheticDsf(dsdRate, totalBits.toLong(), lsbBytes, lsbBytes))
+
+            val wavOut = NativeDsdSoftDecoder.decodeToCachedWav(
+                sourceFile = dsfFile,
+                cacheDir = File(dir, "cache"),
+                options = DsdDecodeOptions(targetSampleRate = DsdTargetSampleRate.HZ_44100, gainBoostDb = 0.0)
+            )
+            assertTrue(wavOut.exists())
+            val wavBytes = wavOut.readBytes()
+            assertTrue("WAV file must exceed 44-byte header", wavBytes.size > 44)
+            val hdr = ByteBuffer.wrap(wavBytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals("RIFF", String(wavBytes, 0, 4, Charsets.US_ASCII))
+            assertEquals(wavBytes.size - 8, hdr.getInt(4))
+            assertEquals("WAVE", String(wavBytes, 8, 4, Charsets.US_ASCII))
+            assertEquals("data", String(wavBytes, 36, 4, Charsets.US_ASCII))
+            assertEquals(wavBytes.size - 44, hdr.getInt(40))
+
+            // Verify non-zero decoded PCM signal energy
+            val decodedWav = InstantDspStemsSeparator.readStereoWavUnnormalized(wavOut)
+            assertEquals(44_100, decodedWav.sampleRate)
+            assertTrue("Expected > 4096 decoded frames, got ${decodedWav.left.size}", decodedWav.left.size > 4096)
+            val signalRms = rms(decodedWav.left, 200, decodedWav.left.size - 200)
+            assertTrue("Expected non-zero streamed DSD PCM RMS > 0.20, got $signalRms", signalRms > 0.20)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stemsSeparatorPreservesFullDurationAndLoudnessAndMixerLoadsFromFiles() = runBlocking {
+        val dir = Files.createTempDirectory("xinran-stems-full").toFile()
+        try {
+            val sr = 44_100
+            val frames = (sr * 3.8).toInt() // 3.8 seconds (> 3.5s, would fail under old 3s WavIrLoader cap)
+            val left = FloatArray(frames)
+            val right = FloatArray(frames)
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sr
+                val bass = 0.35 * sin(2.0 * PI * 80.0 * t)
+                val vocal = 0.35 * sin(2.0 * PI * 1000.0 * t)
+                left[i] = (bass + vocal).toFloat()
+                right[i] = (bass + vocal).toFloat()
+            }
+            val srcWav = File(dir, "long_track_3_8s.wav")
+            NativeDsdSoftDecoder.writeWavFile(srcWav, arrayOf(left, right), sr, float32 = false)
+
+            val outDir = File(dir, "stems_out")
+            val sepFiles = InstantDspStemsSeparator.separateWavFileToDir(srcWav, "track-long", outDir)
+            assertEquals(4, sepFiles.files.size)
+
+            // Verify full duration (>3.5s) and preserved loudness (no -50 dB crush)
+            val vocalWav = InstantDspStemsSeparator.readStereoWavUnnormalized(sepFiles.files[StemTrackKind.VOCALS]!!)
+            assertEquals(frames, vocalWav.left.size)
+            val vocalRms = rms(vocalWav.left, 2048, frames - 2048)
+            assertTrue("Separated vocal stem RMS must preserve loudness (> 0.15, no -50 dB crush), got $vocalRms", vocalRms > 0.15)
+
+            // Verify FourTrackStemMixer.loadStemsFromFiles loads all 4 stems cleanly
+            val mixer = FourTrackStemMixer()
+            mixer.loadStemsFromFiles(sepFiles)
+            val state = mixer.uiState.value
+            assertTrue("Mixer durationMs should be ~3800 ms (no 3s truncation), got ${state.durationMs}", state.durationMs >= 3_750L)
+            mixer.release()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun musicAlarmAndSleepServiceMinuteTimerTicksDownAndFiresExpiration() = runTest {
+        val dir = Files.createTempDirectory("xinran-sleep-timer").toFile()
+        try {
+            val svc = MusicAlarmAndSleepService(storageDir = dir, context = null, timerScope = this, tickIntervalMs = 1_000L)
+            var expiredCount = 0
+            svc.onSleepTimerExpired = { expiredCount++ }
+
+            svc.startMinuteTimer(minutes = 1)
+            assertEquals(SleepTimerMode.MINUTES, svc.sleep.value.mode)
+            assertEquals(60, svc.sleep.value.remainingSeconds)
+
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(59, svc.sleep.value.remainingSeconds)
+            assertEquals(0, expiredCount)
+
+            advanceTimeBy(59_000L)
+            runCurrent()
+            assertEquals(1, expiredCount)
+            assertEquals(SleepTimerMode.OFF, svc.sleep.value.mode)
+            assertEquals(0, svc.sleep.value.remainingSeconds)
+
+            // Cancelling mid-countdown prevents expiration
+            svc.startMinuteTimer(minutes = 1)
+            advanceTimeBy(5_000L)
+            runCurrent()
+            assertEquals(55, svc.sleep.value.remainingSeconds)
+            svc.cancelSleepTimer()
+            advanceTimeBy(120_000L)
+            runCurrent()
+            assertEquals(1, expiredCount)
+            assertEquals(SleepTimerMode.OFF, svc.sleep.value.mode)
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

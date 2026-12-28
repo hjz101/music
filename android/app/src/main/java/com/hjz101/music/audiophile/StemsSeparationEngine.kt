@@ -4,7 +4,6 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import com.hjz101.music.dsp.Radix2Fft
-import com.hjz101.music.dsp.WavIrLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,6 +26,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
@@ -210,9 +212,9 @@ object InstantDspStemsSeparator {
             (0.5 * (1.0 - cos(2.0 * PI * n / FFT_SIZE))).toFloat()
         }
 
-        val outL = Array(4) { FloatArray(totalFrames + FFT_SIZE) }
-        val outR = Array(4) { FloatArray(totalFrames + FFT_SIZE) }
-        val normAcc = FloatArray(totalFrames + FFT_SIZE)
+        val outL = Array(4) { FloatArray(totalFrames) }
+        val outR = Array(4) { FloatArray(totalFrames) }
+        val normAcc = FloatArray(totalFrames)
 
         val reL = FloatArray(FFT_SIZE)
         val imL = FloatArray(FFT_SIZE)
@@ -334,17 +336,147 @@ object InstantDspStemsSeparator {
         val stemsMap = LinkedHashMap<StemTrackKind, StereoStemBuffer>()
         val kinds = listOf(StemTrackKind.VOCALS, StemTrackKind.DRUMS, StemTrackKind.BASS, StemTrackKind.OTHER)
         for (s in 0 until 4) {
-            val l = FloatArray(totalFrames)
-            val r = FloatArray(totalFrames)
+            val l = outL[s]
+            val r = outR[s]
             for (i in 0 until totalFrames) {
                 val invNorm = if (normAcc[i] > 1e-4f) 1f / normAcc[i] else 1f
-                l[i] = (outL[s][i] * invNorm).coerceIn(-1f, 1f)
-                r[i] = (outR[s][i] * invNorm).coerceIn(-1f, 1f)
+                l[i] = (l[i] * invNorm).coerceIn(-1f, 1f)
+                r[i] = (r[i] * invNorm).coerceIn(-1f, 1f)
             }
             stemsMap[kinds[s]] = StereoStemBuffer(l, r)
         }
         return SeparatedStemsPcm(sr, stemsMap)
     }
+
+    internal data class RawStereoWavPcm(
+        val left: FloatArray,
+        val right: FloatArray,
+        val sampleRate: Int
+    )
+
+    /**
+     * Reads a full-length RIFF/WAVE file in buffered chunks with NO 3-second truncation and NO
+     * energy normalization so original duration and loudness are preserved intact.
+     */
+    internal fun readStereoWavUnnormalized(file: File): RawStereoWavPcm {
+        require(file.exists() && file.isFile) { "WAV 文件不存在：${file.path}" }
+        RandomAccessFile(file, "r").use { raf ->
+            val fileLen = raf.length()
+            require(fileLen >= 44L) { "WAV 文件头长度不足" }
+            val riff = ByteArray(12)
+            raf.readFully(riff)
+            require(
+                String(riff, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                    String(riff, 8, 4, Charsets.US_ASCII) == "WAVE"
+            ) { "仅支持标准 RIFF/WAVE 格式" }
+
+            var audioFormat = 1
+            var channels = 1
+            var sampleRate = 44_100
+            var bitsPerSample = 16
+            var dataOffset = -1L
+            var dataSize = 0L
+
+            val chunkHdr = ByteArray(8)
+            while (raf.filePointer + 8L <= fileLen) {
+                raf.readFully(chunkHdr)
+                val id = String(chunkHdr, 0, 4, Charsets.US_ASCII)
+                val size = ByteBuffer.wrap(chunkHdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+                val bodyPos = raf.filePointer
+                when (id) {
+                    "fmt " -> if (size >= 16L) {
+                        val fmtLen = min(size, 64L).toInt()
+                        val fmtBytes = ByteArray(fmtLen)
+                        raf.readFully(fmtBytes)
+                        val bb = ByteBuffer.wrap(fmtBytes).order(ByteOrder.LITTLE_ENDIAN)
+                        audioFormat = bb.short.toInt() and 0xFFFF
+                        channels = (bb.short.toInt() and 0xFFFF).coerceAtLeast(1)
+                        sampleRate = bb.int.coerceAtLeast(8_000)
+                        bb.int // byteRate
+                        bb.short // blockAlign
+                        bitsPerSample = (bb.short.toInt() and 0xFFFF).coerceAtLeast(8)
+                        if (audioFormat == 0xFFFE && fmtLen >= 26) {
+                            audioFormat = bb.getShort(24).toInt() and 0xFFFF
+                        }
+                    }
+                    "data" -> {
+                        dataOffset = bodyPos
+                        dataSize = min(size, fileLen - bodyPos)
+                        break
+                    }
+                }
+                val nextPos = bodyPos + size + (size and 1L)
+                if (nextPos < bodyPos || nextPos > fileLen) break
+                raf.seek(nextPos)
+            }
+
+            require(dataOffset >= 0L && dataSize > 0L) { "WAV 文件缺少有效 data 块" }
+            val bytesPerSample = bitsPerSample / 8
+            require(bytesPerSample in 1..4) { "不支持的 WAV 位深：$bitsPerSample bit" }
+            val frameBytes = bytesPerSample * channels
+            val totalFrames = (dataSize / frameBytes.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            require(totalFrames > 0) { "WAV 文件无有效音频帧" }
+
+            val left = FloatArray(totalFrames)
+            val right = FloatArray(totalFrames)
+            val chunkFrames = 4096
+            val raw = ByteArray(chunkFrames * frameBytes)
+            raf.seek(dataOffset)
+            var outIdx = 0
+            while (outIdx < totalFrames) {
+                val batch = min(chunkFrames, totalFrames - outIdx)
+                val read = raf.read(raw, 0, batch * frameBytes)
+                if (read <= 0) break
+                val actualFrames = read / frameBytes
+                for (f in 0 until actualFrames) {
+                    val base = f * frameBytes
+                    val l = decodeWavSample(raw, base, bitsPerSample, audioFormat)
+                    val r = if (channels >= 2) {
+                        decodeWavSample(raw, base + bytesPerSample, bitsPerSample, audioFormat)
+                    } else {
+                        l
+                    }
+                    left[outIdx] = l
+                    right[outIdx] = r
+                    outIdx++
+                }
+            }
+            val finalL = if (outIdx == totalFrames) left else left.copyOf(outIdx)
+            val finalR = if (outIdx == totalFrames) right else right.copyOf(outIdx)
+            return RawStereoWavPcm(finalL, finalR, sampleRate)
+        }
+    }
+
+    private fun decodeWavSample(buf: ByteArray, offset: Int, bitsPerSample: Int, audioFormat: Int): Float =
+        when {
+            audioFormat == 3 && bitsPerSample == 32 -> {
+                val bits = (buf[offset].toInt() and 0xFF) or
+                    ((buf[offset + 1].toInt() and 0xFF) shl 8) or
+                    ((buf[offset + 2].toInt() and 0xFF) shl 16) or
+                    ((buf[offset + 3].toInt() and 0xFF) shl 24)
+                Float.fromBits(bits).let { if (it.isFinite()) it.coerceIn(-1f, 1f) else 0f }
+            }
+            bitsPerSample == 8 -> ((buf[offset].toInt() and 0xFF) - 128) / 128f
+            bitsPerSample == 16 -> {
+                val lo = buf[offset].toInt() and 0xFF
+                val hi = buf[offset + 1].toInt()
+                ((hi shl 8) or lo).toShort() / 32768f
+            }
+            bitsPerSample == 24 -> {
+                val b0 = buf[offset].toInt() and 0xFF
+                val b1 = buf[offset + 1].toInt() and 0xFF
+                val b2 = buf[offset + 2].toInt()
+                ((b2 shl 16) or (b1 shl 8) or b0) / 8388608f
+            }
+            bitsPerSample == 32 -> {
+                val v = (buf[offset].toInt() and 0xFF) or
+                    ((buf[offset + 1].toInt() and 0xFF) shl 8) or
+                    ((buf[offset + 2].toInt() and 0xFF) shl 16) or
+                    ((buf[offset + 3].toInt() and 0xFF) shl 24)
+                (v / 2147483648.0).toFloat()
+            }
+            else -> 0f
+        }
 
     suspend fun separateWavFileToDir(
         sourceWav: File,
@@ -353,8 +485,8 @@ object InstantDspStemsSeparator {
         onProgress: (Float) -> Unit = {}
     ): SeparatedStemsFiles = withContext(Dispatchers.IO) {
         outputDir.mkdirs()
-        val ir = WavIrLoader.loadFromFile(sourceWav)
-        val separated = separateStereoPcm(ir.left, ir.right, ir.sampleRate, onProgress)
+        val wav = readStereoWavUnnormalized(sourceWav)
+        val separated = separateStereoPcm(wav.left, wav.right, wav.sampleRate, onProgress)
         val files = LinkedHashMap<StemTrackKind, File>()
         for (kind in StemTrackKind.entries) {
             val buf = separated.stems[kind]!!
@@ -558,6 +690,27 @@ class FourTrackStemMixer {
         currentFrame = 0
         val durMs = if (pcm.sampleRate > 0) (pcm.frameCount * 1000L) / pcm.sampleRate else 0L
         _uiState.value = _uiState.value.copy(isPlaying = false, positionMs = 0L, durationMs = durMs)
+    }
+
+    /**
+     * Loads 4 separated WAV stems from [files] on [Dispatchers.IO] without truncation or
+     * energy normalization and binds them into this mixer for immediate playback.
+     */
+    suspend fun loadStemsFromFiles(files: SeparatedStemsFiles) {
+        val loaded = withContext(Dispatchers.IO) {
+            var resolvedSampleRate = files.sampleRate.coerceAtLeast(8_000)
+            val stemsMap = LinkedHashMap<StemTrackKind, StereoStemBuffer>(StemTrackKind.entries.size)
+            for (kind in StemTrackKind.entries) {
+                val stemFile = files.files[kind] ?: continue
+                if (!stemFile.exists() || stemFile.length() <= 44L) continue
+                val wav = InstantDspStemsSeparator.readStereoWavUnnormalized(stemFile)
+                resolvedSampleRate = wav.sampleRate
+                stemsMap[kind] = StereoStemBuffer(wav.left, wav.right)
+            }
+            require(stemsMap.isNotEmpty()) { "未找到可加载的分轨 WAV 文件" }
+            SeparatedStemsPcm(sampleRate = resolvedSampleRate, stems = stemsMap)
+        }
+        loadStems(loaded)
     }
 
     fun updateMixerState(transform: (StemsMixerState) -> StemsMixerState) {
