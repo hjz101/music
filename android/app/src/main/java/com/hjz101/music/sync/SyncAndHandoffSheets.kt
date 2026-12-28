@@ -43,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.hjz101.music.model.Track
+import com.hjz101.music.model.UserPlaylist
+import com.hjz101.music.ui.library.PlaylistFolder
 import com.hjz101.music.ui.theme.LocalXinranColors
 import kotlinx.coroutines.launch
 
@@ -152,7 +154,11 @@ fun IncrementalCloudSyncSheet(
     isPlaying: Boolean,
     onResumeRemotePlayback: (LivePlaybackHandoffState) -> Unit,
     onNotify: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    localFavoritesProvider: (() -> List<Track>?)? = null,
+    localPlaylistsProvider: (() -> List<UserPlaylist>?)? = null,
+    localFoldersProvider: (() -> List<PlaylistFolder>?)? = null,
+    onApplyCollections: (suspend (AppliedSyncCollections) -> Unit)? = null
 ) {
     val colors = LocalXinranColors.current
     val scope = rememberCoroutineScope()
@@ -262,7 +268,14 @@ fun IncrementalCloudSyncSheet(
                         onClick = {
                             scope.launch {
                                 busy = true
-                                runCatching { store.syncNow() }
+                                runCatching {
+                                    store.syncNow(
+                                        localFavoritesProvider = localFavoritesProvider,
+                                        localPlaylistsProvider = localPlaylistsProvider,
+                                        localFoldersProvider = localFoldersProvider,
+                                        onApplyCollections = onApplyCollections
+                                    )
+                                }
                                     .onSuccess { res ->
                                         onNotify("同步成功：新增收藏 ${res.addedFavorites}，移除 ${res.removedFavorites}，更新歌单 ${res.updatedPlaylists}")
                                     }

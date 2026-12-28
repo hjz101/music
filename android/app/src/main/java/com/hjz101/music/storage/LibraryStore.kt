@@ -107,6 +107,12 @@ class LibraryStore(
         persistAsync(playlistsFile, _playlists.value)
     }
 
+    suspend fun replacePlaylists(playlists: List<UserPlaylist>) = mutex.withLock {
+        val deduped = playlists.distinctBy { it.id }
+        _playlists.value = deduped
+        persistAsync(playlistsFile, deduped)
+    }
+
     // ==================== Play History & Listening Stats ====================
 
     suspend fun recordPlay(track: Track, listenSec: Long = 0L) = mutex.withLock {

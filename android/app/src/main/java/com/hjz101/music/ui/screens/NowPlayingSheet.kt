@@ -98,6 +98,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -403,15 +404,15 @@ fun NowPlayingSheet(
     var showBookmarks by remember { mutableStateOf(false) }
     var showInspector by remember { mutableStateOf(false) }
 
-    // Local Audiophile / SmartDJ UI state
-    var dsdOptions by remember { mutableStateOf(DsdDecodeOptions()) }
+    // Audiophile / SmartDJ UI state backed by MusicPlayerController
+    val dsdOptions = app?.playerController?.dsdDecodeOptions?.collectAsState()?.value ?: DsdDecodeOptions()
     var inspectedHiRes by remember(track.stableKey) { mutableStateOf<HiResAudioInspection?>(null) }
     var stemsBackendMode by remember { mutableStateOf(StemsBackendMode.INSTANT_ON_DEVICE_DSP) }
     var stemsProgress by remember { mutableFloatStateOf(0f) }
     var isSeparatingStems by remember { mutableStateOf(false) }
     var demucsServerUrl by remember { mutableStateOf("http://192.168.1.100:8000") }
     var demucsStatusText by remember { mutableStateOf<String?>(null) }
-    var smartDjConfig by remember { mutableStateOf(SmartDjCrossfadeConfig()) }
+    val smartDjConfig = app?.playerController?.smartDjConfig?.collectAsState()?.value ?: SmartDjCrossfadeConfig()
 
     val smoothPositionSec = rememberSmoothPositionSec(state.positionMs, state.isPlaying && !isDragging)
     val activeIdx = doc?.activeLineIndex(smoothPositionSec)
@@ -1275,7 +1276,7 @@ fun NowPlayingSheet(
                         stemsProgress = 0.05f
                         val outDir = File(context.cacheDir, "stems/${track.stableKey.hashCode()}")
                         val result = runCatching {
-                            if (stemsBackendMode == StemsBackendMode.SELF_HOSTED_DEMUCS) {
+                            val separated = if (stemsBackendMode == StemsBackendMode.SELF_HOSTED_DEMUCS) {
                                 app.demucsHttpClient.separateAndDownload(
                                     baseUrl = demucsServerUrl,
                                     apiToken = null,
@@ -1292,12 +1293,16 @@ fun NowPlayingSheet(
                                     onProgress = { stemsProgress = it }
                                 )
                             }
+                            withContext(Dispatchers.IO) {
+                                app.stemMixer.loadStemsFromFiles(separated)
+                            }
+                            separated
                         }
                         isSeparatingStems = false
                         result.fold(
                             onSuccess = { files ->
                                 stemsProgress = 1f
-                                onNotify("分轨完成（${files.files.size} 轨），可调节推子试听")
+                                onNotify("分轨完成（${files.files.size} 轨）并已载入混音器，点击播放即可试听")
                             },
                             onFailure = { err ->
                                 stemsProgress = 0f
@@ -1313,14 +1318,17 @@ fun NowPlayingSheet(
 
     if (showHiResDsdInspector) {
         val dsdCacheDir = remember(context) { File(context.cacheDir, "dsd_pcm_cache") }
-        val cachedWavCount = remember(showHiResDsdInspector) {
-            dsdCacheDir.listFiles()?.count { it.extension.equals("wav", ignoreCase = true) } ?: 0
+        var cachedWavCount by remember(showHiResDsdInspector) { mutableIntStateOf(0) }
+        LaunchedEffect(showHiResDsdInspector, dsdCacheDir) {
+            cachedWavCount = withContext(Dispatchers.IO) {
+                dsdCacheDir.listFiles()?.count { it.extension.equals("wav", ignoreCase = true) } ?: 0
+            }
         }
         HiResAndDsdInspectorSheet(
             options = dsdOptions,
             inspectedAudio = inspectedHiRes,
             cachedWavCount = cachedWavCount,
-            onOptionsChange = { dsdOptions = it.clamped() },
+            onOptionsChange = { app?.playerController?.setDsdDecodeOptions(it.clamped()) },
             onInspectLocalFile = {
                 scope.launch {
                     val found = withContext(Dispatchers.IO) {
@@ -1333,8 +1341,13 @@ fun NowPlayingSheet(
                 }
             },
             onClearDsdCache = {
-                dsdCacheDir.listFiles()?.forEach { it.delete() }
-                onNotify("已清理 DSD 软解缓存")
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        dsdCacheDir.listFiles()?.forEach { it.delete() }
+                    }
+                    cachedWavCount = 0
+                    onNotify("已清理 DSD 软解缓存")
+                }
             },
             onDismiss = { showHiResDsdInspector = false }
         )
@@ -1365,7 +1378,7 @@ fun NowPlayingSheet(
             currentBpm = currentBpm,
             nextBpm = nextBpm,
             previewPlan = previewPlan,
-            onConfigChange = { smartDjConfig = it },
+            onConfigChange = { app?.playerController?.setSmartDjConfig(it) },
             onDismiss = { showSmartDjCrossfade = false }
         )
     }

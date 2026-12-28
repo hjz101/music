@@ -18,6 +18,7 @@ import com.hjz101.music.plugin.PluginDetectionResult
 import com.hjz101.music.plugin.PluginFormatDetector
 import com.hjz101.music.plugin.QuickJsPluginRuntime
 import com.hjz101.music.plugin.ShimSources
+import com.hjz101.music.remote.NetworkProxyRoutingStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -44,8 +45,11 @@ import java.util.concurrent.ConcurrentHashMap
 class PluginRepository(
     private val storageDir: File,
     private val shims: ShimSources,
-    private val httpClient: HttpBridgeClient = OkHttpBridgeClient()
+    httpClient: HttpBridgeClient? = null,
+    proxyRoutingStore: NetworkProxyRoutingStore? = null
 ) {
+    private val httpClient: HttpBridgeClient =
+        httpClient ?: OkHttpBridgeClient(proxyRoutingStore = proxyRoutingStore)
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     private val pluginsDir = File(storageDir, "plugins").apply { mkdirs() }
     private val pluginsManifestFile = File(storageDir, "plugins.json")
@@ -514,6 +518,14 @@ class PluginRepository(
         val snapshot = _favorites.value
         withContext(Dispatchers.IO) {
             writeJsonListAtomically(favoritesFile, snapshot)
+        }
+    }
+
+    suspend fun replaceFavorites(tracks: List<Track>) = repoMutex.withLock {
+        val deduped = tracks.distinctBy { it.stableKey }
+        _favorites.value = deduped
+        withContext(Dispatchers.IO) {
+            writeJsonListAtomically(favoritesFile, deduped)
         }
     }
 

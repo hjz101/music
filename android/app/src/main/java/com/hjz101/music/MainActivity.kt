@@ -51,6 +51,8 @@ import com.hjz101.music.ui.theme.CustomThemeConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 class MainActivity : ComponentActivity() {
     private var statusBanner by mutableStateOf<String?>(null)
@@ -78,11 +80,7 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 val code = withContext(Dispatchers.IO) {
                     contentResolver.openInputStream(uri)?.use { stream ->
-                        val limited = stream.readNBytes(PluginRepository.MAX_SCRIPT_BYTES + 1)
-                        if (limited.size > PluginRepository.MAX_SCRIPT_BYTES) {
-                            error("插件脚本体积超过 5 MB 上限")
-                        }
-                        limited.toString(Charsets.UTF_8)
+                        readBoundedUtf8(stream, PluginRepository.MAX_SCRIPT_BYTES)
                     } ?: error("无法读取所选插件文件")
                 }
                 app.repository.importPlugin(code)
@@ -191,7 +189,7 @@ class MainActivity : ComponentActivity() {
                 val rawUri = incoming.dataString ?: return
                 val route = XinranUrlSchemeRouter.parse(rawUri)
                 if (route != null) {
-                    handleXinranRoute(route, app)
+                    handleXinranRoute(route, app, sourceLabel = "外部深链")
                 } else {
                     statusBanner = "不支持的外部链接格式"
                 }
@@ -199,35 +197,31 @@ class MainActivity : ComponentActivity() {
             NfcAdapter.ACTION_NDEF_DISCOVERED -> {
                 val payload = extractNfcVinylPayload(incoming)
                 if (payload != null) {
-                    handleXinranRoute(XinranUrlRoute.NfcVinyl(payload), app)
+                    handleXinranRoute(XinranUrlRoute.NfcVinyl(payload), app, sourceLabel = "NFC 标签")
                 } else {
                     incoming.dataString?.let { XinranUrlSchemeRouter.parse(it) }?.let {
-                        handleXinranRoute(it, app)
+                        handleXinranRoute(it, app, sourceLabel = "NFC 标签")
                     }
                 }
             }
             Intent.ACTION_SEND -> {
                 val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
                 if (sharedText.startsWith(CustomThemeConfig.SHARE_PREFIX)) {
-                    handleXinranRoute(XinranUrlRoute.ImportTheme(sharedText), app)
+                    handleXinranRoute(XinranUrlRoute.ImportTheme(sharedText), app, sourceLabel = "系统分享")
                     return
                 }
                 XinranUrlSchemeRouter.parse(sharedText)?.let { route ->
-                    handleXinranRoute(route, app)
+                    handleXinranRoute(route, app, sourceLabel = "系统分享")
                     return
                 }
                 val urlMatch = Regex("""https?://\S+""").find(sharedText)?.value ?: return
                 lifecycleScope.launch {
-                    statusBanner = "正在从系统分享导入链接..."
-                    runCatching { app.repository.importFromUrlOrSubscription(urlMatch) }
-                        .onSuccess { list ->
-                            statusBanner = if (list.size == 1) {
-                                "已通过分享导入音源：${list.first().name}"
-                            } else {
-                                "已通过分享批量导入 ${list.size} 个音源插件"
-                            }
-                        }
-                        .onFailure { err -> statusBanner = "分享导入失败：${LogRedactor.redact(err.message ?: "不支持的链接")}" }
+                    val accepted = app.requestPluginImportConfirmation(urlMatch, sourceLabel = "系统分享")
+                    statusBanner = if (accepted) {
+                        "收到外部插件导入请求，请在弹窗中确认来源可信"
+                    } else {
+                        "已拦截不安全的插件链接：仅允许公网 HTTPS 地址"
+                    }
                 }
             }
         }
@@ -247,7 +241,11 @@ class MainActivity : ComponentActivity() {
         return null
     }
 
-    private fun handleXinranRoute(route: XinranUrlRoute, app: MusicApplication) {
+    private fun handleXinranRoute(
+        route: XinranUrlRoute,
+        app: MusicApplication,
+        sourceLabel: String = "外部链接"
+    ) {
         when (route) {
             is XinranUrlRoute.PlayUrl -> {
                 app.playerController.playDirectStreamUrl(
@@ -310,18 +308,12 @@ class MainActivity : ComponentActivity() {
             }
             is XinranUrlRoute.ImportPlugin -> {
                 lifecycleScope.launch {
-                    statusBanner = "正在从深链导入音源插件..."
-                    runCatching { app.repository.importFromUrlOrSubscription(route.url) }
-                        .onSuccess { list ->
-                            statusBanner = if (list.size == 1) {
-                                "已导入音源插件：${list.first().name}"
-                            } else {
-                                "已批量导入 ${list.size} 个音源插件"
-                            }
-                        }
-                        .onFailure { err ->
-                            statusBanner = "插件导入失败：${LogRedactor.redact(err.message ?: "导入异常")}"
-                        }
+                    val accepted = app.requestPluginImportConfirmation(route.url, sourceLabel = sourceLabel)
+                    statusBanner = if (accepted) {
+                        "收到外部插件导入请求，请在弹窗中确认来源可信"
+                    } else {
+                        "已拦截不安全的插件链接：仅允许公网 HTTPS 地址"
+                    }
                 }
             }
             is XinranUrlRoute.ImportTheme -> {
@@ -413,6 +405,31 @@ class MainActivity : ComponentActivity() {
                     statusBanner = "已识别 NFC 黑胶卡片：${payload.id}"
                 }
             }
+        }
+    }
+
+    companion object {
+        /**
+         * API 26-compatible bounded UTF-8 reader avoiding API 33 `InputStream.readNBytes(Int)`.
+         */
+        fun readBoundedUtf8(
+            stream: InputStream,
+            maxBytes: Int = PluginRepository.MAX_SCRIPT_BYTES
+        ): String {
+            require(maxBytes >= 0) { "maxBytes must be non-negative" }
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = stream.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    error("插件脚本体积超过 5 MB 上限")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray().toString(Charsets.UTF_8)
         }
     }
 }

@@ -171,6 +171,32 @@ class RemoteLibraryManager(storageDir: File) {
         return buildTranscodedSubsonicStreamUrl(matched, songId, transcodePolicyStore, isCellularOverride)
     }
 
+    /**
+     * Dispatches a queued offline sync event to a configured OpenSubsonic remote source when available.
+     * Returns `true` if sent to a remote server, or `false` if no matching remote server is configured.
+     */
+    suspend fun dispatchOfflineSyncEvent(event: RemoteOfflineSyncEvent): Boolean = withContext(Dispatchers.IO) {
+        val source = _sources.value.firstOrNull { it.id == event.sourceId }
+            ?: return@withContext false
+        if (source.kind != RemoteSourceKind.OPENSUBSONIC) return@withContext false
+        val songId = event.trackId.toHttpUrlOrNull()?.queryParameter("id")
+            ?: event.trackId.substringAfterLast('/').takeIf { it.isNotBlank() }
+            ?: return@withContext false
+        val salt = UUID.randomUUID().toString().take(8)
+        val token = md5Hex(source.password + salt)
+        val authQuery = "u=${enc(source.username)}&t=$token&s=$salt&v=1.16.1&c=XinranAndroid&f=json"
+        val endpoint = when (event.actionType) {
+            RemoteOfflineSyncActionType.SCROBBLE_PLAY -> "${source.baseUrl}/rest/scrobble?$authQuery&id=${enc(songId)}&submission=true"
+            RemoteOfflineSyncActionType.FAVORITE -> "${source.baseUrl}/rest/star?$authQuery&id=${enc(songId)}"
+            RemoteOfflineSyncActionType.UNFAVORITE -> "${source.baseUrl}/rest/unstar?$authQuery&id=${enc(songId)}"
+            RemoteOfflineSyncActionType.PROGRESS -> "${source.baseUrl}/rest/scrobble?$authQuery&id=${enc(songId)}&submission=false"
+        }
+        http.newCall(Request.Builder().url(endpoint).get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) error("远端同步失败（HTTP ${resp.code}）")
+        }
+        true
+    }
+
     suspend fun browse(source: RemoteSourceConfig, relativePath: String = source.rootPath): List<RemoteEntry> =
         withContext(Dispatchers.IO) {
             when (source.kind) {

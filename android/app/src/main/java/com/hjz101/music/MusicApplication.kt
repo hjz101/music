@@ -36,7 +36,6 @@ import com.hjz101.music.hardware.AmbientSoundMixer
 import com.hjz101.music.hardware.BeatHapticsEngine
 import com.hjz101.music.hardware.CustomPlayerGesturesStore
 import com.hjz101.music.hardware.MusicAlarmAndSleepService
-import com.hjz101.music.hardware.PluginStudioDraftStore
 import com.hjz101.music.hardware.PluginStudioService
 import com.hjz101.music.hardware.XinranUrlRoute
 import com.hjz101.music.lyrics.AmllLyricProvider
@@ -49,6 +48,7 @@ import com.hjz101.music.offline.OfflineDownloadManager
 import com.hjz101.music.offline.StreamCacheManager
 import com.hjz101.music.playback.MusicPlayerController
 import com.hjz101.music.playback.ShakeToSkipManager
+import com.hjz101.music.plugin.OkHttpBridgeClient
 import com.hjz101.music.podcast.PodcastRadioService
 import com.hjz101.music.remote.NetworkProxyRoutingStore
 import com.hjz101.music.remote.OpenListConfigStore
@@ -93,7 +93,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
+
+data class PendingPluginImport(
+    val url: String,
+    val sourceLabel: String
+)
 
 @OptIn(UnstableApi::class)
 class MusicApplication : Application() {
@@ -102,12 +108,26 @@ class MusicApplication : Application() {
     private val _deepLinkEvent = MutableStateFlow<XinranUrlRoute?>(null)
     val deepLinkEvent: StateFlow<XinranUrlRoute?> = _deepLinkEvent.asStateFlow()
 
+    private val _pendingPluginImport = MutableStateFlow<PendingPluginImport?>(null)
+    val pendingPluginImport: StateFlow<PendingPluginImport?> = _pendingPluginImport.asStateFlow()
+
     fun emitDeepLinkEvent(route: XinranUrlRoute) {
         _deepLinkEvent.value = route
     }
 
     fun clearDeepLinkEvent() {
         _deepLinkEvent.value = null
+    }
+
+    suspend fun requestPluginImportConfirmation(url: String, sourceLabel: String): Boolean {
+        val validated = withContext(Dispatchers.IO) { validateExternalPluginImportUrl(url) }
+            ?: return false
+        _pendingPluginImport.value = PendingPluginImport(url = validated, sourceLabel = sourceLabel)
+        return true
+    }
+
+    fun clearPendingPluginImport() {
+        _pendingPluginImport.value = null
     }
 
     lateinit var storageRootDir: File
@@ -286,9 +306,6 @@ class MusicApplication : Application() {
     lateinit var pluginStudioService: PluginStudioService
         private set
 
-    lateinit var pluginStudioDraftStore: PluginStudioDraftStore
-        private set
-
     // ==================== Wave 1: Theme & Library ====================
 
     lateinit var customThemeStore: CustomThemeStore
@@ -338,9 +355,11 @@ class MusicApplication : Application() {
         storageRootDir = rootDir
         val shims = PluginRepository.loadShimsFromAssets(this)
 
+        proxyRoutingStore = NetworkProxyRoutingStore(rootDir)
         repository = PluginRepository(
             storageDir = rootDir,
-            shims = shims
+            shims = shims,
+            proxyRoutingStore = proxyRoutingStore
         )
         libraryStore = LibraryStore(
             context = this,
@@ -419,14 +438,12 @@ class MusicApplication : Application() {
         smbStreamProxy = SmbLocalStreamProxy()
         smbConfigStore.shares.value.forEach { smbStreamProxy.registerShare(it) }
         remoteTranscodeStore = RemoteTranscodePolicyStore(rootDir)
-        proxyRoutingStore = NetworkProxyRoutingStore(rootDir)
         cloudSyncEngine = IncrementalCloudSyncStore(rootDir)
         beatHapticsEngine = BeatHapticsEngine(context = this, storageDir = rootDir)
         ambientSoundMixer = AmbientSoundMixer()
         musicAlarmAndSleepService = MusicAlarmAndSleepService(storageDir = rootDir, context = this)
         customGesturesStore = CustomPlayerGesturesStore(rootDir)
         pluginStudioService = PluginStudioService(shimsProvider = { shims })
-        pluginStudioDraftStore = PluginStudioDraftStore(rootDir)
 
         // Wave 1: Theme & Library
         customThemeStore = CustomThemeStore(rootDir)
@@ -437,7 +454,10 @@ class MusicApplication : Application() {
         scrobbleService = ScrobbleService(rootDir)
         syncRoomService = SyncRoomService(initialDisplayName = deviceLabel)
         podcastRadioService = PodcastRadioService(rootDir)
-        dlnaCastService = DlnaCastService(rootDir)
+        dlnaCastService = DlnaCastService(
+            storageDir = rootDir,
+            httpClient = OkHttpBridgeClient(allowPrivateHosts = true)
+        )
         localScraperAndCueService = LocalScraperAndCueService(
             metadataOverrideStore = metadataOverrideStore,
             catalogService = catalogService
@@ -479,7 +499,10 @@ class MusicApplication : Application() {
             lyricOverrideStore = lyricOverrideStore,
             musicAlarmAndSleepService = musicAlarmAndSleepService,
             scrobbleService = scrobbleService,
-            syncRoomService = syncRoomService
+            syncRoomService = syncRoomService,
+            remoteLibraryManager = remoteLibraryManager,
+            remoteTranscodeStore = remoteTranscodeStore,
+            smbStreamProxy = smbStreamProxy
         )
         playerController.setPureOfflineMode(customThemeStore.experience.value.pureOfflineMode)
 
@@ -496,7 +519,8 @@ class MusicApplication : Application() {
                         playerController.playTrackAtPosition(
                             track = remoteTrack,
                             positionMs = targetMs,
-                            autoplay = remotePlaying
+                            autoplay = remotePlaying,
+                            untrustedRemote = true
                         )
                     }
                     else -> {
@@ -550,7 +574,8 @@ class MusicApplication : Application() {
                         is HandoffCommand.HandoffPlay -> playerController.playTrackAtPosition(
                             track = cmd.track,
                             positionMs = (cmd.positionSeconds * 1000.0).toLong().coerceAtLeast(0L),
-                            autoplay = cmd.autoplay
+                            autoplay = cmd.autoplay,
+                            untrustedRemote = true
                         )
                         HandoffCommand.TogglePlayPause -> playerController.togglePlayPause()
                         HandoffCommand.NextTrack -> playerController.next()
@@ -609,6 +634,21 @@ class MusicApplication : Application() {
         }
         appScope.launch {
             repository.loadAllEnabled()
+        }
+    }
+
+    companion object {
+        /**
+         * Validates external plugin/subscription import URLs from Intents / deep links / NFC:
+         * requires `https://`, forbids embedded credentials, and rejects loopback/private/LAN/internal hosts.
+         */
+        fun validateExternalPluginImportUrl(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            val parsed = trimmed.toHttpUrlOrNull() ?: return null
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return null
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+            if (OkHttpBridgeClient.isBlockedPrivateHost(parsed.host)) return null
+            return parsed.toString()
         }
     }
 }

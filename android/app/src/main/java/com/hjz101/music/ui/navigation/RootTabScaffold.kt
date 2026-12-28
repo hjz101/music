@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,7 +70,6 @@ import com.hjz101.music.audiocraft.KaraokeSingAlongSheet
 import com.hjz101.music.audiocraft.LocalScraperAndCueSheet
 import com.hjz101.music.audiocraft.LosslessSpectrogramSheet
 import com.hjz101.music.audiocraft.SongRecognitionSheet
-import com.hjz101.music.audiophile.DsdDecodeOptions
 import com.hjz101.music.audiophile.HiResAndDsdInspectorSheet
 import com.hjz101.music.audiophile.HiResAudioInspection
 import com.hjz101.music.audiophile.HiResFormatInspector
@@ -105,20 +105,23 @@ import com.hjz101.music.lyrics.LyricTimelineEditorSheet
 import com.hjz101.music.lyrics.SpeechToLyricsSheet
 import com.hjz101.music.model.AudioQuality
 import com.hjz101.music.model.LyricDocument
+import com.hjz101.music.model.PlayMode
 import com.hjz101.music.model.Track
+import com.hjz101.music.playback.MusicPlayerController
 import com.hjz101.music.playback.PlaybackUiState
 import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.podcast.PodcastRadioService
 import com.hjz101.music.podcast.PodcastRadioSheet
 import com.hjz101.music.remote.NetworkProxyRoutingSheet
 import com.hjz101.music.remote.OpenListAndSmbBrowserSheet
+import com.hjz101.music.remote.RemoteOfflineSyncActionType
 import com.hjz101.music.remote.RemoteOfflineSyncFlushSummary
 import com.hjz101.music.remote.RemoteOfflineSyncQueueStore
 import com.hjz101.music.remote.RemoteTranscodeAndSyncSheet
 import com.hjz101.music.scrobble.ScrobbleSettingsSheet
 import com.hjz101.music.smartplay.AudiobookPodcastProSheet
 import com.hjz101.music.smartplay.AutoQueueRadioSheet
-import com.hjz101.music.smartplay.SmartDjCrossfadeConfig
+import com.hjz101.music.smartplay.ShowPlaybackProfile
 import com.hjz101.music.smartplay.SmartDjCrossfadeSheet
 import com.hjz101.music.sync.EncryptedBackupSheet
 import com.hjz101.music.sync.IncrementalCloudSyncSheet
@@ -166,9 +169,60 @@ import com.hjz101.music.ui.visuals.QuickCommandPaletteDialog
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private data class CoarsePlaybackSnapshot(
+    val queue: List<Track> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val isLoading: Boolean = false,
+    val durationMs: Long = 0L,
+    val playMode: PlayMode = PlayMode.SEQUENTIAL,
+    val preferredQuality: AudioQuality = AudioQuality.FLAC,
+    val activeQuality: AudioQuality? = null,
+    val qualityDetail: String? = null,
+    val errorMessage: String? = null,
+    val playbackChannelLabel: String = "",
+    val playbackRate: Float = 1.0f,
+    val pitchSemitones: Float = 0f,
+    val lyrics: LyricDocument? = null,
+    val sleepTimerRemainingSec: Int? = null
+) {
+    val currentTrack: Track? get() = queue.getOrNull(currentIndex)
+
+    companion object {
+        fun from(s: PlaybackUiState): CoarsePlaybackSnapshot = CoarsePlaybackSnapshot(
+            queue = s.queue,
+            currentIndex = s.currentIndex,
+            isPlaying = s.isPlaying,
+            isLoading = s.isLoading,
+            durationMs = s.durationMs,
+            playMode = s.playMode,
+            preferredQuality = s.preferredQuality,
+            activeQuality = s.activeQuality,
+            qualityDetail = s.qualityDetail,
+            errorMessage = s.errorMessage,
+            playbackChannelLabel = s.playbackChannelLabel,
+            playbackRate = s.playbackRate,
+            pitchSemitones = s.pitchSemitones,
+            lyrics = s.lyrics,
+            sleepTimerRemainingSec = s.sleepTimerRemainingSec
+        )
+    }
+}
+
+@Composable
+private fun LivePlaybackHost(
+    playerController: MusicPlayerController,
+    content: @Composable (PlaybackUiState) -> Unit
+) {
+    val liveState by playerController.state.collectAsState()
+    content(liveState)
+}
 
 private enum class RootTab(val index: Int, val label: String, val icon: ImageVector) {
     DISCOVER(0, "发现", Icons.Default.Explore),
@@ -274,7 +328,14 @@ fun RootTabScaffold(
     val catalogService = app.catalogService
     val playerController = app.playerController
 
-    val playback by playerController.state.collectAsState()
+    val playback by remember(playerController) {
+        playerController.state
+            .map { CoarsePlaybackSnapshot.from(it) }
+            .distinctUntilChanged()
+    }.collectAsState(initial = CoarsePlaybackSnapshot.from(playerController.state.value))
+    val pendingPluginImport by app.pendingPluginImport.collectAsState()
+    val smartDjConfig by playerController.smartDjConfig.collectAsState()
+    val dsdOptions by playerController.dsdDecodeOptions.collectAsState()
     val favorites by repository.favorites.collectAsState()
     val playlists by libraryStore.playlists.collectAsState()
     val history by libraryStore.history.collectAsState()
@@ -324,9 +385,7 @@ fun RootTabScaffold(
     var isSearching by remember { mutableStateOf(false) }
     var localNotice by remember { mutableStateOf<String?>(null) }
 
-    // Smart DJ / DSD / Stems local UI states
-    var smartDjConfig by remember { mutableStateOf(SmartDjCrossfadeConfig()) }
-    var dsdOptions by remember { mutableStateOf(DsdDecodeOptions()) }
+    // DSD / Stems local UI states (smartDjConfig & dsdOptions live on playerController)
     var inspectedHiRes by remember { mutableStateOf<HiResAudioInspection?>(null) }
     var stemsBackendMode by remember { mutableStateOf(StemsBackendMode.INSTANT_ON_DEVICE_DSP) }
     var stemsProgress by remember { mutableFloatStateOf(0f) }
@@ -513,7 +572,12 @@ fun RootTabScaffold(
                 localNotice = "已打开歌单导入：${route.url}"
             }
             is XinranUrlRoute.ImportPlugin -> {
-                importPluginFromUrl(route.url)
+                scope.launch {
+                    val accepted = app.requestPluginImportConfirmation(route.url, sourceLabel = "深链路由")
+                    if (!accepted) {
+                        localNotice = "已拦截不安全的插件链接：仅允许公网 HTTPS 地址"
+                    }
+                }
             }
             is XinranUrlRoute.ImportTheme -> {
                 val imported = app.customThemeStore.importShareCode(route.shareCode)
@@ -930,7 +994,8 @@ fun RootTabScaffold(
                     exit = fadeOut() + slideOutVertically { it / 2 }
                 ) {
                     LiquidMiniPlayerBar(
-                        state = playback,
+                        currentTrack = playback.currentTrack,
+                        isPlaying = playback.isPlaying,
                         miniPlayerStyle = uiLayoutPrefs.miniPlayerStyle,
                         artworkCornerRadiusDp = uiLayoutPrefs.artworkCornerRadiusDp,
                         onOpen = { showNowPlaying = true },
@@ -1030,64 +1095,120 @@ fun RootTabScaffold(
         )
     }
 
+    pendingPluginImport?.let { pending ->
+        AlertDialog(
+            onDismissRequest = {
+                app.clearPendingPluginImport()
+                localNotice = "已取消外部插件导入"
+            },
+            title = { Text("确认导入外部 JS 音源插件") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "来源：${pending.sourceLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "该外部链接将下载并执行 JS 音源脚本，请确认来源可信。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = pending.url,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val targetUrl = pending.url
+                        app.clearPendingPluginImport()
+                        scope.launch {
+                            val validated = withContext(Dispatchers.IO) {
+                                MusicApplication.validateExternalPluginImportUrl(targetUrl)
+                            }
+                            if (validated == null) {
+                                localNotice = "已拦截不安全的插件链接：仅允许公网 HTTPS 地址"
+                                return@launch
+                            }
+                            importPluginFromUrl(validated)
+                        }
+                    }
+                ) { Text("确认导入") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        app.clearPendingPluginImport()
+                        localNotice = "已取消外部插件导入"
+                    }
+                ) { Text("取消") }
+            }
+        )
+    }
+
     // ==================== NowPlayingSheet (EXISTING SIGNATURE PRESERVED 100%) ====================
 
     if (showNowPlaying && playback.currentTrack != null) {
-        val activeTrack = playback.currentTrack!!
-        NowPlayingSheet(
-            state = playback,
-            isFavorite = activeTrack.stableKey in favoriteKeys,
-            isCached = activeTrack.stableKey in cachedKeys,
-            lyricOverrideStore = app.lyricOverrideStore,
-            bookmarkStore = app.bookmarkStore,
-            metadataOverrideStore = app.metadataOverrideStore,
-            onDismiss = { showNowPlaying = false },
-            onTogglePlay = { playerController.togglePlayPause() },
-            onPrev = { playerController.previous() },
-            onNext = { playerController.next() },
-            onSeek = { playerController.seekTo(it) },
-            onCycleMode = { playerController.cyclePlayMode() },
-            onToggleFav = { scope.launch { repository.toggleFavorite(activeTrack) } },
-            onSelectQueueIndex = { idx -> playerController.playAtQueueIndex(idx) },
-            onRemoveQueueIndex = { idx -> playerController.removeFromQueue(idx) },
-            onToggleEq = { enabled -> playerController.setEqEnabled(enabled) },
-            onSelectEqPreset = { preset -> playerController.applyEqPreset(preset) },
-            onEqBandChange = { band, level -> playerController.setEqBandLevel(band, level) },
-            onSetSleepTimer = { mins -> playerController.setSleepTimerMinutes(mins) },
-            onDownloadCurrent = {
-                scope.launch {
-                    if (activeTrack.sourceId == "local") {
-                        localNotice = "该歌曲已是本地音频"
-                        return@launch
+        LivePlaybackHost(playerController) { livePlayback ->
+            val activeTrack = livePlayback.currentTrack ?: return@LivePlaybackHost
+            NowPlayingSheet(
+                state = livePlayback,
+                isFavorite = activeTrack.stableKey in favoriteKeys,
+                isCached = activeTrack.stableKey in cachedKeys,
+                lyricOverrideStore = app.lyricOverrideStore,
+                bookmarkStore = app.bookmarkStore,
+                metadataOverrideStore = app.metadataOverrideStore,
+                onDismiss = { showNowPlaying = false },
+                onTogglePlay = { playerController.togglePlayPause() },
+                onPrev = { playerController.previous() },
+                onNext = { playerController.next() },
+                onSeek = { playerController.seekTo(it) },
+                onCycleMode = { playerController.cyclePlayMode() },
+                onToggleFav = { scope.launch { repository.toggleFavorite(activeTrack) } },
+                onSelectQueueIndex = { idx -> playerController.playAtQueueIndex(idx) },
+                onRemoveQueueIndex = { idx -> playerController.removeFromQueue(idx) },
+                onToggleEq = { enabled -> playerController.setEqEnabled(enabled) },
+                onSelectEqPreset = { preset -> playerController.applyEqPreset(preset) },
+                onEqBandChange = { band, level -> playerController.setEqBandLevel(band, level) },
+                onSetSleepTimer = { mins -> playerController.setSleepTimerMinutes(mins) },
+                onDownloadCurrent = {
+                    scope.launch {
+                        if (activeTrack.sourceId == "local") {
+                            localNotice = "该歌曲已是本地音频"
+                            return@launch
+                        }
+                        localNotice = "正在离线缓存《${activeTrack.title}》..."
+                        runCatching {
+                            val resolved = repository.resolveMedia(activeTrack, livePlayback.preferredQuality)
+                                ?: error("未获取到可下载音频流")
+                            libraryStore.cacheTrackAudio(activeTrack, resolved)
+                        }.onSuccess {
+                            localNotice = "已离线缓存《${activeTrack.title}》"
+                        }.onFailure { err ->
+                            localNotice = "缓存失败：${LogRedactor.redact(err.message ?: "未知错误")}"
+                        }
                     }
-                    localNotice = "正在离线缓存《${activeTrack.title}》..."
-                    runCatching {
-                        val resolved = repository.resolveMedia(activeTrack, playback.preferredQuality)
-                            ?: error("未获取到可下载音频流")
-                        libraryStore.cacheTrackAudio(activeTrack, resolved)
-                    }.onSuccess {
-                        localNotice = "已离线缓存《${activeTrack.title}》"
-                    }.onFailure { err ->
-                        localNotice = "缓存失败：${LogRedactor.redact(err.message ?: "未知错误")}"
+                },
+                onEnterLyricsPiP = {
+                    showNowPlaying = false
+                    onEnterLyricsPiP()
+                },
+                onOpenArtistDetail = { artistName ->
+                    showNowPlaying = false
+                    openArtist(artistName)
+                },
+                onRefreshLyrics = {
+                    localNotice = "正在跨源重新匹配精准歌词..."
+                    playerController.refreshLyrics { found ->
+                        localNotice = if (found) "已重新匹配歌词" else "未找到更准确的歌词"
                     }
-                }
-            },
-            onEnterLyricsPiP = {
-                showNowPlaying = false
-                onEnterLyricsPiP()
-            },
-            onOpenArtistDetail = { artistName ->
-                showNowPlaying = false
-                openArtist(artistName)
-            },
-            onRefreshLyrics = {
-                localNotice = "正在跨源重新匹配精准歌词..."
-                playerController.refreshLyrics { found ->
-                    localNotice = if (found) "已重新匹配歌词" else "未找到更准确的歌词"
-                }
-            },
-            onNotify = { msg -> localNotice = msg }
-        )
+                },
+                onNotify = { msg -> localNotice = msg }
+            )
+        }
     }
 
     // ==================== Unified Phase 1–4 ActiveToolSheet Host ====================
@@ -1152,20 +1273,22 @@ fun RootTabScaffold(
             onDismiss = { activeToolSheet = null }
         )
 
-        ActiveToolSheet.PITCH_AB_REPEAT -> PitchAndAbRepeatSheet(
-            store = app.playbackPrecisionStore,
-            currentTrackKey = playback.currentTrack?.stableKey ?: "global",
-            currentPositionMs = playback.positionMs,
-            trackDurationMs = playback.durationMs,
-            onApplyPitch = { pitchCfg ->
-                playerController.setPlaybackSpeedAndPitch(
-                    speed = playback.playbackRate,
-                    pitchSemitones = pitchCfg.totalSemitones.toFloat()
-                )
-            },
-            onSeekToMs = { ms -> playerController.seekTo(ms) },
-            onDismiss = { activeToolSheet = null }
-        )
+        ActiveToolSheet.PITCH_AB_REPEAT -> LivePlaybackHost(playerController) { livePlayback ->
+            PitchAndAbRepeatSheet(
+                store = app.playbackPrecisionStore,
+                currentTrackKey = livePlayback.currentTrack?.stableKey ?: "global",
+                currentPositionMs = livePlayback.positionMs,
+                trackDurationMs = livePlayback.durationMs,
+                onApplyPitch = { pitchCfg ->
+                    playerController.setPlaybackSpeedAndPitch(
+                        speed = livePlayback.playbackRate,
+                        pitchSemitones = pitchCfg.totalSemitones.toFloat()
+                    )
+                },
+                onSeekToMs = { ms -> playerController.seekTo(ms) },
+                onDismiss = { activeToolSheet = null }
+            )
+        }
 
         ActiveToolSheet.SMART_DJ_CROSSFADE -> {
             val curKey = playback.currentTrack?.stableKey
@@ -1181,7 +1304,7 @@ fun RootTabScaffold(
                 currentBpm = curBpm,
                 nextBpm = nextBpm,
                 previewPlan = previewPlan,
-                onConfigChange = { smartDjConfig = it },
+                onConfigChange = { playerController.setSmartDjConfig(it) },
                 onDismiss = { activeToolSheet = null }
             )
         }
@@ -1220,8 +1343,8 @@ fun RootTabScaffold(
             )
         }
 
-        ActiveToolSheet.AUDIOBOOK_PODCAST_PRO -> {
-            val targetTrack = activeTrackOrFallback ?: Track(
+        ActiveToolSheet.AUDIOBOOK_PODCAST_PRO -> LivePlaybackHost(playerController) { livePlayback ->
+            val targetTrack = livePlayback.currentTrack ?: libraryPool.firstOrNull() ?: Track(
                 id = "podcast-demo",
                 sourceId = "local",
                 title = "播客与有声书模式",
@@ -1233,42 +1356,55 @@ fun RootTabScaffold(
             AudiobookPodcastProSheet(
                 service = app.audiobookPodcastService,
                 currentTrack = targetTrack,
-                currentPositionSec = playback.positionMs / 1000.0,
+                currentPositionSec = livePlayback.positionMs / 1000.0,
                 chapters = chapters,
                 onJumpToChapter = { ch -> playerController.seekTo((ch.startSec * 1000.0).toLong()) },
                 onApplySpeed = { speed ->
-                    playerController.setPlaybackSpeedAndPitch(speed, playback.pitchSemitones)
+                    playerController.setPlaybackSpeedAndPitch(speed, livePlayback.pitchSemitones)
                 },
                 onDismiss = { activeToolSheet = null }
             )
         }
 
         ActiveToolSheet.DSD_HIRES_LAB -> {
-            val dsdCacheDir = remember(app.storageRootDir) { File(app.storageRootDir, "dsd_wav_cache") }
-            val cachedWavCount = remember(activeToolSheet) {
-                dsdCacheDir.listFiles()?.count { it.extension.equals("wav", ignoreCase = true) } ?: 0
+            val dsdCacheDir = playerController.dsdCacheDir
+            var cachedWavCount by remember(activeToolSheet) { mutableIntStateOf(0) }
+            LaunchedEffect(activeToolSheet, dsdCacheDir) {
+                cachedWavCount = withContext(Dispatchers.IO) {
+                    dsdCacheDir.listFiles()?.count { it.extension.equals("wav", ignoreCase = true) } ?: 0
+                }
             }
             HiResAndDsdInspectorSheet(
                 options = dsdOptions,
                 inspectedAudio = inspectedHiRes,
                 cachedWavCount = cachedWavCount,
-                onOptionsChange = { dsdOptions = it },
+                onOptionsChange = { playerController.setDsdDecodeOptions(it) },
                 onInspectLocalFile = {
                     scope.launch {
-                        val candidate = cachedTracks.firstOrNull()?.localPath?.let(::File)
-                        if (candidate != null && candidate.exists()) {
-                            inspectedHiRes = withContext(Dispatchers.IO) {
-                                HiResFormatInspector.inspectFile(candidate)
+                        val inspected = withContext(Dispatchers.IO) {
+                            val candidate = cachedTracks.firstOrNull()?.localPath?.let(::File)
+                            if (candidate != null && candidate.exists()) {
+                                candidate.name to HiResFormatInspector.inspectFile(candidate)
+                            } else {
+                                null
                             }
-                            localNotice = "已检验音频：${candidate.name}"
+                        }
+                        if (inspected != null) {
+                            inspectedHiRes = inspected.second
+                            localNotice = "已检验音频：${inspected.first}"
                         } else {
                             localNotice = "暂无可检验的本地/缓存音频文件"
                         }
                     }
                 },
                 onClearDsdCache = {
-                    dsdCacheDir.listFiles()?.forEach { it.delete() }
-                    localNotice = "已清空 DSD 软解 WAV 缓存"
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            dsdCacheDir.listFiles()?.forEach { it.delete() }
+                        }
+                        cachedWavCount = 0
+                        localNotice = "已清空 DSD 软解 WAV 缓存"
+                    }
                 },
                 onDismiss = { activeToolSheet = null }
             )
@@ -1294,8 +1430,15 @@ fun RootTabScaffold(
             onStartSeparate = {
                 scope.launch {
                     val cur = playback.currentTrack
-                    val cached = cur?.let { libraryStore.localCachedFile(it.stableKey) }
-                    if (cached == null) {
+                    val cached = withContext(Dispatchers.IO) {
+                        cur?.let { t ->
+                            app.offlineDownloadManager.completedFile(t.stableKey)
+                                ?: libraryStore.localCachedFile(t.stableKey)
+                                ?: t.takeIf { it.sourceId == "local" && !it.id.contains("://") }
+                                    ?.id?.let(::File)?.takeIf { it.exists() }
+                        }
+                    }
+                    if (cur == null || cached == null) {
                         localNotice = "请先离线缓存当前歌曲后再进行 4 轨分轨分离"
                         return@launch
                     }
@@ -1303,7 +1446,7 @@ fun RootTabScaffold(
                     stemsProgress = 0.25f
                     val outDir = File(app.storageRootDir, "stems_out/${cur.stableKey.hashCode().toUInt().toString(16)}")
                     runCatching {
-                        if (stemsBackendMode == StemsBackendMode.SELF_HOSTED_DEMUCS) {
+                        val separated = if (stemsBackendMode == StemsBackendMode.SELF_HOSTED_DEMUCS) {
                             app.demucsHttpClient.separateAndDownload(
                                 baseUrl = demucsServerUrl,
                                 apiToken = null,
@@ -1318,9 +1461,13 @@ fun RootTabScaffold(
                                 outputDir = outDir
                             )
                         }
+                        withContext(Dispatchers.IO) {
+                            app.stemMixer.loadStemsFromFiles(separated)
+                        }
+                        separated
                     }.onSuccess {
                         stemsProgress = 1f
-                        localNotice = "4 轨分轨分离完成，可调节独立推子混音"
+                        localNotice = "4 轨分轨分离完成并已载入混音器，点击播放即可混音试听"
                     }.onFailure { err ->
                         localNotice = "分轨失败：${LogRedactor.redact(err.message ?: "仅支持 WAV 或远程 Demucs 服务")}"
                     }
@@ -1394,11 +1541,53 @@ fun RootTabScaffold(
             policyStore = app.remoteTranscodeStore,
             queueStore = remoteSyncQueueStore,
             onFlushQueue = {
-                val remaining = remoteSyncQueueStore.events.value.size
-                if (remaining == 0) {
-                    RemoteOfflineSyncFlushSummary(0, 0, 0, 0)
+                if (experience.pureOfflineMode) {
+                    localNotice = "纯离线模式已开启，已跳过远端队列同步"
+                    RemoteOfflineSyncFlushSummary(0, 0, 0, remoteSyncQueueStore.events.value.size)
                 } else {
-                    remoteSyncQueueStore.flush { /* no-op flush handler */ }
+                    val remaining = remoteSyncQueueStore.events.value.size
+                    val summary = if (remaining == 0) {
+                        RemoteOfflineSyncFlushSummary(0, 0, 0, 0)
+                    } else {
+                        remoteSyncQueueStore.flush { event ->
+                            val dispatchedRemote = app.remoteLibraryManager.dispatchOfflineSyncEvent(event)
+                            if (!dispatchedRemote) {
+                                val matchedTrack = libraryPool.firstOrNull {
+                                    it.id == event.trackId || it.stableKey == event.trackId
+                                }
+                                when (event.actionType) {
+                                    RemoteOfflineSyncActionType.FAVORITE -> {
+                                        if (matchedTrack != null && matchedTrack.stableKey !in favoriteKeys) {
+                                            repository.toggleFavorite(matchedTrack)
+                                        }
+                                    }
+                                    RemoteOfflineSyncActionType.UNFAVORITE -> {
+                                        if (matchedTrack != null && matchedTrack.stableKey in favoriteKeys) {
+                                            repository.toggleFavorite(matchedTrack)
+                                        }
+                                    }
+                                    RemoteOfflineSyncActionType.SCROBBLE_PLAY -> {
+                                        if (matchedTrack != null) {
+                                            libraryStore.recordPlay(matchedTrack)
+                                        }
+                                    }
+                                    RemoteOfflineSyncActionType.PROGRESS -> {
+                                        val posMs = ((event.progressSeconds ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                                        if (matchedTrack != null && posMs > 0L) {
+                                            app.audiobookPodcastService.recordEpisodeProgress(
+                                                episodeKey = matchedTrack.stableKey,
+                                                showKey = ShowPlaybackProfile.showKeyFor(matchedTrack),
+                                                positionMs = posMs,
+                                                durationMs = ((matchedTrack.durationSec ?: 0.0) * 1000.0).toLong().coerceAtLeast(posMs)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    runCatching { app.scrobbleService.flushPendingQueue() }
+                    summary
                 }
             },
             onNotify = { msg -> localNotice = msg },
@@ -1497,7 +1686,7 @@ fun RootTabScaffold(
                 service = app.speechToLyricsService,
                 trackTitle = cur?.title ?: "当前曲目",
                 trackArtist = cur?.artist ?: "",
-                playbackPositionProvider = { playback.positionMs / 1000.0 },
+                playbackPositionProvider = { playerController.state.value.positionMs / 1000.0 },
                 onApplyLrc = { lrc ->
                     if (cur != null) {
                         scope.launch {
@@ -1685,23 +1874,42 @@ fun RootTabScaffold(
             )
         }
 
-        ActiveToolSheet.CLOUD_SYNC -> IncrementalCloudSyncSheet(
-            store = app.cloudSyncEngine,
-            currentTrack = playback.currentTrack,
-            currentPositionSec = playback.positionMs / 1000.0,
-            isPlaying = playback.isPlaying,
-            onResumeRemotePlayback = { remotePb ->
-                val remoteTrack = remotePb.track
-                playerController.playTrackAtPosition(
-                    track = remoteTrack,
-                    positionMs = (remotePb.positionSeconds * 1000.0).toLong().coerceAtLeast(0L),
-                    autoplay = remotePb.isPlaying
-                )
-                localNotice = "已接续跨端播放：${remoteTrack.title}"
-            },
-            onNotify = { msg -> localNotice = msg },
-            onDismiss = { activeToolSheet = null }
-        )
+        ActiveToolSheet.CLOUD_SYNC -> LivePlaybackHost(playerController) { livePlayback ->
+            IncrementalCloudSyncSheet(
+                store = app.cloudSyncEngine,
+                currentTrack = livePlayback.currentTrack,
+                currentPositionSec = livePlayback.positionMs / 1000.0,
+                isPlaying = livePlayback.isPlaying,
+                onResumeRemotePlayback = { remotePb ->
+                    val remoteTrack = remotePb.track
+                    playerController.playTrackAtPosition(
+                        track = remoteTrack,
+                        positionMs = (remotePb.positionSeconds * 1000.0).toLong().coerceAtLeast(0L),
+                        autoplay = remotePb.isPlaying,
+                        untrustedRemote = true
+                    )
+                    localNotice = "已接续跨端播放：${remoteTrack.title}"
+                },
+                onNotify = { msg -> localNotice = msg },
+                onDismiss = { activeToolSheet = null },
+                localFavoritesProvider = { repository.favorites.value },
+                localPlaylistsProvider = { libraryStore.playlists.value },
+                localFoldersProvider = { app.playlistFolderStore.folders.value },
+                onApplyCollections = { applied ->
+                    repository.replaceFavorites(applied.activeFavorites)
+                    libraryStore.replacePlaylists(applied.activePlaylists)
+                    withContext(Dispatchers.IO) {
+                        app.playlistFolderStore.replaceFolders(applied.folders)
+                        for ((trackKey, offsetSec) in applied.lyricOffsets) {
+                            app.lyricSyncOffsetStore.setOffset(trackKey, offsetSec)
+                        }
+                        applied.customThemeShareCode?.takeIf { it.isNotBlank() }?.let { code ->
+                            app.customThemeStore.importShareCode(code)
+                        }
+                    }
+                }
+            )
+        }
 
         ActiveToolSheet.WIFI_TRANSFER -> WiFiTransferDialog(
             server = app.wifiTransferServer,
@@ -1716,13 +1924,15 @@ fun RootTabScaffold(
         )
 
         // Hardware & Tools
-        ActiveToolSheet.LAN_HANDOFF -> LanDeviceHandoffSheet(
-            service = app.lanHandoffService,
-            currentTrack = playback.currentTrack,
-            currentPositionSec = playback.positionMs / 1000.0,
-            onNotify = { msg -> localNotice = msg },
-            onDismiss = { activeToolSheet = null }
-        )
+        ActiveToolSheet.LAN_HANDOFF -> LivePlaybackHost(playerController) { livePlayback ->
+            LanDeviceHandoffSheet(
+                service = app.lanHandoffService,
+                currentTrack = livePlayback.currentTrack,
+                currentPositionSec = livePlayback.positionMs / 1000.0,
+                onNotify = { msg -> localNotice = msg },
+                onDismiss = { activeToolSheet = null }
+            )
+        }
 
         ActiveToolSheet.LAN_WEB_REMOTE -> LanWebRemoteSheet(
             server = app.lanWebRemoteServer,
@@ -1745,14 +1955,14 @@ fun RootTabScaffold(
             onDismiss = { activeToolSheet = null }
         )
 
-        ActiveToolSheet.BEDSIDE_VINYL_CLOCK -> {
-            val activeLyric = remember(playback.lyrics, playback.positionMs) {
-                val posSec = playback.positionMs / 1000.0
-                playback.lyrics?.lines?.lastOrNull { it.timeSec <= posSec }?.text
+        ActiveToolSheet.BEDSIDE_VINYL_CLOCK -> LivePlaybackHost(playerController) { livePlayback ->
+            val activeLyric = remember(livePlayback.lyrics, livePlayback.positionMs) {
+                val posSec = livePlayback.positionMs / 1000.0
+                livePlayback.lyrics?.lines?.lastOrNull { it.timeSec <= posSec }?.text
             }
             BedsideVinylClockSheet(
-                currentTrack = playback.currentTrack,
-                isPlaying = playback.isPlaying,
+                currentTrack = livePlayback.currentTrack,
+                isPlaying = livePlayback.isPlaying,
                 activeLyricLine = activeLyric,
                 onTogglePlayPause = { playerController.togglePlayPause() },
                 onNext = { playerController.next() },
@@ -1811,14 +2021,16 @@ fun RootTabScaffold(
             onDismiss = { activeToolSheet = null }
         )
 
-        ActiveToolSheet.SYNC_ROOM -> SyncRoomSheet(
-            service = app.syncRoomService,
-            currentTrack = playback.currentTrack,
-            currentPositionSec = playback.positionMs / 1000.0,
-            isPlaying = playback.isPlaying,
-            onNotify = { msg -> localNotice = msg },
-            onDismiss = { activeToolSheet = null }
-        )
+        ActiveToolSheet.SYNC_ROOM -> LivePlaybackHost(playerController) { livePlayback ->
+            SyncRoomSheet(
+                service = app.syncRoomService,
+                currentTrack = livePlayback.currentTrack,
+                currentPositionSec = livePlayback.positionMs / 1000.0,
+                isPlaying = livePlayback.isPlaying,
+                onNotify = { msg -> localNotice = msg },
+                onDismiss = { activeToolSheet = null }
+            )
+        }
 
         ActiveToolSheet.PODCAST_RADIO -> PodcastRadioSheet(
             service = app.podcastRadioService,
@@ -1830,28 +2042,36 @@ fun RootTabScaffold(
             onDismiss = { activeToolSheet = null }
         )
 
-        ActiveToolSheet.DLNA_CAST -> DlnaCastSheet(
-            service = app.dlnaCastService,
-            currentTrack = playback.currentTrack,
-            currentPositionSec = playback.positionMs / 1000.0,
-            resolveStreamUrlForTrack = { target ->
-                when {
-                    target.sourceId == "direct_url" || target.sourceId == "remote" -> target.id
-                    target.sourceId == PodcastRadioService.SOURCE_ID -> PodcastRadioService.extractStreamUrl(target)
-                    else -> repository.resolveMedia(target, playback.preferredQuality)?.url
-                }
-            },
-            onNotify = { msg -> localNotice = msg },
-            onDismiss = { activeToolSheet = null }
-        )
+        ActiveToolSheet.DLNA_CAST -> LivePlaybackHost(playerController) { livePlayback ->
+            DlnaCastSheet(
+                service = app.dlnaCastService,
+                currentTrack = livePlayback.currentTrack,
+                currentPositionSec = livePlayback.positionMs / 1000.0,
+                resolveStreamUrlForTrack = { target ->
+                    when {
+                        target.sourceId == "direct_url" || target.sourceId == "remote" -> target.id
+                        target.sourceId == PodcastRadioService.SOURCE_ID -> PodcastRadioService.extractStreamUrl(target)
+                        else -> repository.resolveMedia(target, livePlayback.preferredQuality)?.url
+                    }
+                },
+                onNotify = { msg -> localNotice = msg },
+                onDismiss = { activeToolSheet = null }
+            )
+        }
 
         ActiveToolSheet.LOSSLESS_SPECTROGRAM -> {
             val target = activeTrackOrFallback
-            val localFile = target?.let { t ->
-                app.offlineDownloadManager.completedFile(t.stableKey)
-                    ?: libraryStore.localCachedFile(t.stableKey)
-                    ?: app.streamCacheManager.completeCachedFile(t, playback.preferredQuality)?.first
-                    ?: t.takeIf { it.sourceId == "local" && !it.id.contains("://") }?.id?.let(::File)?.takeIf { it.exists() }
+            var localFile by remember(target?.stableKey, playback.preferredQuality) { mutableStateOf<File?>(null) }
+            LaunchedEffect(target?.stableKey, playback.preferredQuality) {
+                localFile = withContext(Dispatchers.IO) {
+                    target?.let { t ->
+                        app.offlineDownloadManager.completedFile(t.stableKey)
+                            ?: libraryStore.localCachedFile(t.stableKey)
+                            ?: app.streamCacheManager.completeCachedFile(t, playback.preferredQuality)?.first
+                            ?: t.takeIf { it.sourceId == "local" && !it.id.contains("://") }
+                                ?.id?.let(::File)?.takeIf { it.exists() }
+                    }
+                }
             }
             val localUri = target?.takeIf { it.sourceId == "local" && it.id.contains("://") }?.id?.let(android.net.Uri::parse)
             LosslessSpectrogramSheet(
@@ -1882,10 +2102,16 @@ fun RootTabScaffold(
                 title = "未在播放歌曲",
                 artist = "欣然音乐"
             )
-            val localFile = app.offlineDownloadManager.completedFile(target.stableKey)
-                ?: libraryStore.localCachedFile(target.stableKey)
-                ?: app.streamCacheManager.completeCachedFile(target, playback.preferredQuality)?.first
-                ?: target.takeIf { it.sourceId == "local" && !it.id.contains("://") }?.id?.let(::File)?.takeIf { it.exists() }
+            var localFile by remember(target.stableKey, playback.preferredQuality) { mutableStateOf<File?>(null) }
+            LaunchedEffect(target.stableKey, playback.preferredQuality) {
+                localFile = withContext(Dispatchers.IO) {
+                    app.offlineDownloadManager.completedFile(target.stableKey)
+                        ?: libraryStore.localCachedFile(target.stableKey)
+                        ?: app.streamCacheManager.completeCachedFile(target, playback.preferredQuality)?.first
+                        ?: target.takeIf { it.sourceId == "local" && !it.id.contains("://") }
+                            ?.id?.let(::File)?.takeIf { it.exists() }
+                }
+            }
             val localUri = target.takeIf { it.sourceId == "local" && it.id.contains("://") }?.id?.let(android.net.Uri::parse)
             ClipExportSheet(
                 track = target,
@@ -1904,27 +2130,32 @@ fun RootTabScaffold(
             )
         }
 
-        ActiveToolSheet.KARAOKE_SING_ALONG -> KaraokeSingAlongSheet(
-            engine = app.karaokeSingAlongEngine,
-            track = playback.currentTrack,
-            lyrics = playback.lyrics,
-            currentPositionMs = playback.positionMs,
-            isBackingPlaying = playback.isPlaying,
-            onToggleBackingPlayPause = { playerController.togglePlayPause() },
-            onDismiss = { activeToolSheet = null }
-        )
+        ActiveToolSheet.KARAOKE_SING_ALONG -> LivePlaybackHost(playerController) { livePlayback ->
+            KaraokeSingAlongSheet(
+                engine = app.karaokeSingAlongEngine,
+                track = livePlayback.currentTrack,
+                lyrics = livePlayback.lyrics,
+                currentPositionMs = livePlayback.positionMs,
+                isBackingPlaying = livePlayback.isPlaying,
+                onToggleBackingPlayPause = { playerController.togglePlayPause() },
+                onDismiss = { activeToolSheet = null }
+            )
+        }
 
         ActiveToolSheet.SONG_RECOGNITION -> {
-            val indexableTracks = remember(localTracks, cachedTracks) {
-                buildList {
-                    cachedTracks.forEach { entry ->
-                        val f = File(entry.localPath)
-                        if (f.exists()) add(entry.track to f)
-                    }
-                    localTracks.forEach { lt ->
-                        if (!lt.id.contains("://")) {
-                            val f = File(lt.id)
-                            if (f.exists()) add(lt to f)
+            var indexableTracks by remember { mutableStateOf<List<Pair<Track, File>>>(emptyList()) }
+            LaunchedEffect(localTracks, cachedTracks) {
+                indexableTracks = withContext(Dispatchers.IO) {
+                    buildList {
+                        cachedTracks.forEach { entry ->
+                            val f = File(entry.localPath)
+                            if (f.exists()) add(entry.track to f)
+                        }
+                        localTracks.forEach { lt ->
+                            if (!lt.id.contains("://")) {
+                                val f = File(lt.id)
+                                if (f.exists()) add(lt to f)
+                            }
                         }
                     }
                 }
@@ -2025,14 +2256,15 @@ fun RootTabScaffold(
 
 @Composable
 private fun LiquidMiniPlayerBar(
-    state: PlaybackUiState,
+    currentTrack: Track?,
+    isPlaying: Boolean,
     miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.FLOATING_CAPSULE,
     artworkCornerRadiusDp: Int = 20,
     onOpen: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit
 ) {
-    val track = state.currentTrack ?: return
+    val track = currentTrack ?: return
     val colors = LocalXinranColors.current
     val palette = rememberArtworkPalette(track.artworkUrl)
     val content: @Composable () -> Unit = {
@@ -2081,7 +2313,7 @@ private fun LiquidMiniPlayerBar(
             }
             IconButton(onClick = onTogglePlay) {
                 Icon(
-                    imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = "播放/暂停",
                     tint = colors.textPrimary
                 )

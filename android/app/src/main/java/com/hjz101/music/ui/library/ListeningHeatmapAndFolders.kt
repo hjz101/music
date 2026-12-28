@@ -430,6 +430,12 @@ class PlaylistFolderStore(
     }
 
     @Synchronized
+    fun replaceFolders(folders: List<PlaylistFolder>) {
+        _folders.value = folders.distinctBy { it.id }
+        persistToDisk()
+    }
+
+    @Synchronized
     fun addPlaylistToFolder(folderId: String, playlistId: String): Boolean {
         if (playlistId.isBlank()) return false
         var changed = false

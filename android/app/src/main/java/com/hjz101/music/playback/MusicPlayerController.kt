@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.hjz101.music.account.OfficialAccountService
 import com.hjz101.music.account.PlatformAccountStore
+import com.hjz101.music.audiophile.DsdDecodeOptions
 import com.hjz101.music.audiophile.NativeDsdSoftDecoder
 import com.hjz101.music.dsp.AbRepeatAction
 import com.hjz101.music.dsp.AbRepeatPhase
@@ -33,6 +34,7 @@ import com.hjz101.music.dsp.ReplayGainStore
 import com.hjz101.music.dsp.XinranAudioProcessor
 import com.hjz101.music.hardware.BeatHapticsEngine
 import com.hjz101.music.hardware.MusicAlarmAndSleepService
+import com.hjz101.music.hardware.MusicAlarmConfig
 import com.hjz101.music.lyrics.FloatingLyricsOverlayController
 import com.hjz101.music.lyrics.LyricOverrideStore
 import com.hjz101.music.lyrics.LyricSyncOffsetStore
@@ -47,12 +49,16 @@ import com.hjz101.music.offline.OfflineDownloadManager
 import com.hjz101.music.offline.StreamCacheManager
 import com.hjz101.music.plugin.LogRedactor
 import com.hjz101.music.podcast.PodcastRadioService
+import com.hjz101.music.remote.RemoteLibraryManager
+import com.hjz101.music.remote.RemoteTranscodePolicyStore
+import com.hjz101.music.remote.SmbLocalStreamProxy
 import com.hjz101.music.scrobble.ScrobbleService
 import com.hjz101.music.smartplay.AudiobookPodcastProService
 import com.hjz101.music.smartplay.AutoQueueRadioEngine
 import com.hjz101.music.smartplay.AutoQueueRadioStore
 import com.hjz101.music.smartplay.BpmAnalysisCache
 import com.hjz101.music.smartplay.ShowPlaybackProfile
+import com.hjz101.music.smartplay.SmartDjCrossfadeConfig
 import com.hjz101.music.storage.LibraryStore
 import com.hjz101.music.storage.PluginRepository
 import com.hjz101.music.syncroom.SyncRoomService
@@ -141,9 +147,13 @@ class MusicPlayerController(
     private val lyricOverrideStore: LyricOverrideStore? = null,
     private val musicAlarmAndSleepService: MusicAlarmAndSleepService? = null,
     private val scrobbleService: ScrobbleService? = null,
-    private val syncRoomService: SyncRoomService? = null
+    private val syncRoomService: SyncRoomService? = null,
+    private val remoteLibraryManager: RemoteLibraryManager? = null,
+    private val remoteTranscodeStore: RemoteTranscodePolicyStore? = null,
+    private val smbStreamProxy: SmbLocalStreamProxy? = null
 ) {
     private val appContext = context.applicationContext
+    val dsdCacheDir: File = File(appContext.cacheDir, "dsd_pcm_cache")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val loadGeneration = AtomicLong(0L)
 
@@ -229,6 +239,20 @@ class MusicPlayerController(
 
     val audioTelemetryFlow: StateFlow<AudioTelemetry> = audioProcessor.telemetry
 
+    private val _dsdDecodeOptions = MutableStateFlow(DsdDecodeOptions())
+    val dsdDecodeOptions: StateFlow<DsdDecodeOptions> = _dsdDecodeOptions.asStateFlow()
+
+    private val _smartDjConfig = MutableStateFlow(SmartDjCrossfadeConfig())
+    val smartDjConfig: StateFlow<SmartDjCrossfadeConfig> = _smartDjConfig.asStateFlow()
+
+    fun setDsdDecodeOptions(options: DsdDecodeOptions) {
+        _dsdDecodeOptions.value = options.clamped()
+    }
+
+    fun setSmartDjConfig(config: SmartDjCrossfadeConfig) {
+        _smartDjConfig.value = config
+    }
+
     private val _state = MutableStateFlow(
         PlaybackUiState(
             pitchSemitones = initialPitchSemitones,
@@ -247,6 +271,7 @@ class MusicPlayerController(
     private var activeFailedResolvers: Set<String> = emptySet()
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var alarmFadeInJob: Job? = null
     private var lastFloatingLyricKey: String? = null
     private var lastEpisodeProgressSaveMs: Long = 0L
     private var lastScrobbleReportMs: Long = 0L
@@ -599,6 +624,11 @@ class MusicPlayerController(
     fun playDirectStreamUrl(url: String, title: String = "外部链接", artist: String = "外部直链") {
         val cleanedUrl = url.trim()
         if (cleanedUrl.isEmpty()) return
+        val lower = cleanedUrl.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            _state.update { it.copy(errorMessage = "仅支持 http/https 外部直链音频") }
+            return
+        }
         val track = Track(
             id = cleanedUrl,
             sourceId = "direct_url",
@@ -609,13 +639,59 @@ class MusicPlayerController(
         playTracks(listOf(track), startIndex = 0)
     }
 
-    fun playTrackAtPosition(track: Track, positionMs: Long, autoplay: Boolean = true) {
+    fun playTrackAtPosition(
+        track: Track,
+        positionMs: Long,
+        autoplay: Boolean = true,
+        untrustedRemote: Boolean = false
+    ) {
+        if (untrustedRemote && !isAllowedUntrustedTrack(track)) {
+            _state.update {
+                it.copy(
+                    isLoading = false,
+                    isPlaying = false,
+                    errorMessage = "已拦截来自远端的不安全音频地址"
+                )
+            }
+            return
+        }
         _state.update { it.copy(queue = listOf(track), currentIndex = 0, errorMessage = null) }
         loadAndPlay(
             index = 0,
             initialSeekMs = positionMs.coerceAtLeast(0L).takeIf { it > 0L },
             autoplay = autoplay
         )
+    }
+
+    fun startAlarmFadeIn(config: MusicAlarmConfig, fallbackTracks: List<Track> = emptyList()) {
+        alarmFadeInJob?.cancel()
+        val cur = _state.value
+        val canResumeQueue = cur.queue.isNotEmpty() && cur.currentIndex in cur.queue.indices
+        if (!canResumeQueue && fallbackTracks.isEmpty()) return
+
+        setVolume(config.fadeInVolumeAt(0.0))
+        if (canResumeQueue) {
+            if (!exoPlayer.isPlaying) {
+                togglePlayPause()
+            }
+        } else {
+            playTracks(fallbackTracks, startIndex = 0)
+        }
+
+        val totalSecs = config.fadeInSeconds.coerceAtLeast(1)
+        alarmFadeInJob = scope.launch {
+            val stepMs = 500L
+            var elapsedMs = 0L
+            val totalMs = totalSecs * 1000L
+            while (isActive && elapsedMs < totalMs) {
+                delay(stepMs)
+                elapsedMs += stepMs
+                setVolume(config.fadeInVolumeAt(elapsedMs / 1000.0))
+            }
+            if (isActive) {
+                setVolume(config.targetVolume.coerceIn(0.05f, 1.0f))
+            }
+        }
     }
 
     fun pause() {
@@ -849,8 +925,10 @@ class MusicPlayerController(
         loadJob = scope.launch {
             val isOfflineMode = _state.value.pureOfflineMode
             val sourceOverride = _state.value.preferredSourceOverride
+            val isSmbLogicalTrack = track.id.startsWith(SmbLocalStreamProxy.LOGICAL_ID_PREFIX)
             val isRemoteTrack = track.sourceId == "remote" ||
                 track.platformCode == "smb" ||
+                isSmbLogicalTrack ||
                 track.id.startsWith("http://127.0.0.1:")
             val isDirectUrlTrack = track.sourceId == "direct_url"
             val podcastRadioStreamUrl = if (track.sourceId == PodcastRadioService.SOURCE_ID) {
@@ -889,13 +967,47 @@ class MusicPlayerController(
                 return@launch
             }
 
+            var resolvedRemoteUrl: String? = null
+            if (localFile == null && streamHit == null && isRemoteTrack) {
+                if (isSmbLogicalTrack) {
+                    val smbUrl = withContext(Dispatchers.IO) {
+                        smbStreamProxy?.resolvePlaybackUrl(track.id)
+                    }
+                    ensureActive()
+                    if (loadGeneration.get() != gen) return@launch
+                    if (smbUrl == null) {
+                        _state.update {
+                            it.copy(
+                                isLoading = false,
+                                isPlaying = false,
+                                errorMessage = "SMB 共享未就绪或路径无效，请在 SMB 浏览页检查共享配置"
+                            )
+                        }
+                        return@launch
+                    }
+                    resolvedRemoteUrl = smbUrl
+                } else {
+                    val baseRemoteUrl = track.id
+                    resolvedRemoteUrl = if (
+                        remoteLibraryManager != null &&
+                        remoteTranscodeStore != null &&
+                        (baseRemoteUrl.startsWith("http://", ignoreCase = true) ||
+                            baseRemoteUrl.startsWith("https://", ignoreCase = true))
+                    ) {
+                        remoteLibraryManager.resolveTranscodedStreamUrl(baseRemoteUrl, remoteTranscodeStore)
+                    } else {
+                        baseRemoteUrl
+                    }
+                }
+            }
+
             val directUri: Uri? = when {
                 track.sourceId == "local" -> Uri.parse(track.id)
                 localFile != null -> Uri.fromFile(localFile)
                 streamHit != null -> Uri.fromFile(streamHit.first)
                 podcastRadioStreamUrl != null -> Uri.parse(podcastRadioStreamUrl)
                 isDirectUrlTrack -> Uri.parse(track.id)
-                isRemoteTrack -> Uri.parse(track.id)
+                resolvedRemoteUrl != null -> Uri.parse(resolvedRemoteUrl)
                 else -> null
             }
 
@@ -908,7 +1020,8 @@ class MusicPlayerController(
             var resolverDisplayName: String?
 
             if (directUri != null) {
-                val hdrs = if (isRemoteTrack) remoteHeaderResolver(track.id) else emptyMap()
+                val effectiveHeaderUrl = resolvedRemoteUrl ?: track.id
+                val hdrs = if (isRemoteTrack && !isSmbLogicalTrack) remoteHeaderResolver(effectiveHeaderUrl) else emptyMap()
                 applyStreamHeaders(hdrs)
                 targetUri = directUri
                 if (podcastRadioStreamUrl != null && podcastRadioStreamUrl.contains(".m3u8", ignoreCase = true)) {
@@ -921,6 +1034,7 @@ class MusicPlayerController(
                 channelLabel = when {
                     podcastRadioStreamUrl != null -> if (track.platformCode == "radio") "全球网络电台" else "播客 RSS"
                     isDirectUrlTrack -> "外部直链"
+                    isSmbLogicalTrack -> "局域网 SMB"
                     isRemoteTrack -> "远端曲库"
                     track.sourceId == "local" -> "本地文件"
                     else -> "本地缓存"
@@ -928,6 +1042,7 @@ class MusicPlayerController(
                 resolverDisplayName = when {
                     podcastRadioStreamUrl != null -> if (track.platformCode == "radio") "网络电台" else "播客"
                     isDirectUrlTrack -> "直链"
+                    isSmbLogicalTrack -> "SMB 代理"
                     isRemoteTrack -> "远端曲库"
                     track.sourceId == "local" -> "本地曲库"
                     streamHit != null -> "边播边存"
@@ -939,10 +1054,12 @@ class MusicPlayerController(
                     ?: directUri.takeIf { it.scheme == "file" }?.path?.let { File(it) }
                     ?: track.takeIf { it.sourceId == "local" && !it.id.contains("://") }?.id?.let { File(it) }
                 if (dsdCandidateFile != null && dsdCandidateFile.exists() && dsdDecoder.isDsdFile(dsdCandidateFile)) {
+                    val activeDsdOptions = _dsdDecodeOptions.value.clamped()
                     val decodedWav = runCatching {
                         dsdDecoder.decodeToCachedWav(
                             sourceFile = dsdCandidateFile,
-                            cacheDir = File(appContext.cacheDir, "dsd_pcm_cache")
+                            cacheDir = dsdCacheDir,
+                            options = activeDsdOptions
                         )
                     }.getOrNull()
                     ensureActive()
@@ -951,7 +1068,7 @@ class MusicPlayerController(
                         targetUri = Uri.fromFile(decodedWav)
                         resolvedQuality = AudioQuality.FLAC24
                         resolvedQualityVerified = true
-                        resolvedQualityDetail = "DSD→PCM 88.2kHz"
+                        resolvedQualityDetail = "DSD→PCM ${activeDsdOptions.targetSampleRate.shortLabel}"
                         channelLabel = "本地 DSD 软解"
                         resolverDisplayName = "DSD 软解引擎"
                     }
@@ -1307,6 +1424,7 @@ class MusicPlayerController(
         loadJob?.cancel()
         progressJob?.cancel()
         sleepTimerJob?.cancel()
+        alarmFadeInJob?.cancel()
         runCatching { equalizer?.release() }
         equalizer = null
         scope.cancel()
@@ -1315,5 +1433,31 @@ class MusicPlayerController(
 
     companion object {
         private const val MAX_RESOLVER_FAILOVER_ATTEMPTS = 12
+
+        /**
+         * Validates tracks coming from untrusted remote sources (Handoff, SyncRoom, Cloud Resume).
+         * Blocks `local` tracks, `file://`, `content://`, raw paths, and any non-http/https/smb URI scheme.
+         */
+        fun isAllowedUntrustedTrack(track: Track): Boolean {
+            if (track.sourceId.equals("local", ignoreCase = true)) return false
+            val rawId = track.id.trim()
+            if (rawId.isEmpty()) return false
+            val lower = rawId.lowercase()
+            if (lower.startsWith("file:") ||
+                lower.startsWith("content:") ||
+                lower.startsWith("android.resource:") ||
+                lower.startsWith("asset:") ||
+                lower.startsWith("data:") ||
+                rawId.startsWith("/") ||
+                rawId.startsWith("\\")
+            ) {
+                return false
+            }
+            if ("://" in rawId) {
+                val scheme = lower.substringBefore("://")
+                return scheme == "http" || scheme == "https" || scheme == "smb"
+            }
+            return true
+        }
     }
 }
