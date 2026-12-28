@@ -18,13 +18,14 @@ const ROUTES = {
 };
 
 function corsHeaders(request, env) {
-  const origin = env.ALLOWED_ORIGIN || request.headers.get("Origin") || "*";
+  const configured = typeof env.ALLOWED_ORIGIN === "string" ? env.ALLOWED_ORIGIN.trim() : "";
+  const origin = configured || "*";
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept",
     "Access-Control-Max-Age": "86400",
-    "Vary": "Origin",
+    ...(configured ? { "Vary": "Origin" } : {}),
   };
 }
 

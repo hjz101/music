@@ -24,41 +24,61 @@ import com.hjz101.music.model.UserPlaylist
 import com.hjz101.music.plugin.BridgeHttpRequest
 import com.hjz101.music.plugin.BridgeHttpResponse
 import com.hjz101.music.plugin.HttpBridgeClient
+import com.hjz101.music.plugin.OkHttpBridgeClient
 import com.hjz101.music.plugin.ShimSources
 import com.hjz101.music.remote.NetworkProxyKind
 import com.hjz101.music.remote.NetworkProxyRoutingStore
 import com.hjz101.music.remote.NetworkRouteScope
 import com.hjz101.music.remote.NetworkRoutingRule
 import com.hjz101.music.remote.OpenListConfig
+import com.hjz101.music.remote.OpenListConfigStore
 import com.hjz101.music.remote.OpenListException
 import com.hjz101.music.remote.OpenListProvider
 import com.hjz101.music.remote.RemoteAudioCodec
+import com.hjz101.music.remote.RemoteLibraryManager
 import com.hjz101.music.remote.RemoteMediaServerType
 import com.hjz101.music.remote.RemoteOfflineSyncActionType
 import com.hjz101.music.remote.RemoteOfflineSyncEvent
 import com.hjz101.music.remote.RemoteOfflineSyncQueueStore
+import com.hjz101.music.remote.RemoteSourceConfig
+import com.hjz101.music.remote.RemoteSourceKind
 import com.hjz101.music.remote.RemoteTranscodePolicy
+import com.hjz101.music.remote.RemoteTranscodePolicyStore
 import com.hjz101.music.remote.RemoteTranscodeUrlBuilder
 import com.hjz101.music.remote.Smb2Crypto
+import com.hjz101.music.remote.Smb2DirectoryEntry
 import com.hjz101.music.remote.Smb2Endpoint
 import com.hjz101.music.remote.Smb2Exception
 import com.hjz101.music.remote.Smb2Header
+import com.hjz101.music.remote.SmbLanClient
 import com.hjz101.music.remote.SmbLocalStreamProxy
+import com.hjz101.music.remote.SmbShareConfig
+import com.hjz101.music.remote.SmbShareConfigStore
 import com.hjz101.music.sync.BackupCryptoException
 import com.hjz101.music.sync.BackupKdfMode
+import com.hjz101.music.sync.CloudSyncConfig
 import com.hjz101.music.sync.EncryptedBackupEngine
 import com.hjz101.music.sync.HandoffCommand
 import com.hjz101.music.sync.HandoffDeviceRole
 import com.hjz101.music.sync.HandoffEnvelope
 import com.hjz101.music.sync.IncrementalCloudSyncClient
+import com.hjz101.music.sync.IncrementalCloudSyncStore
+import com.hjz101.music.sync.IncrementalSyncException
 import com.hjz101.music.sync.IncrementalSyncMerger
+import com.hjz101.music.sync.IncrementalSyncSettingKey
 import com.hjz101.music.sync.IncrementalSyncState
 import com.hjz101.music.sync.LanDeviceHandoffProtocol
 import com.hjz101.music.sync.LivePlaybackHandoffState
 import com.hjz101.music.sync.LwwFavoriteEntry
 import com.hjz101.music.sync.LwwKeyValueEntry
 import com.hjz101.music.sync.LwwPlaylistEntry
+import com.hjz101.music.sync.SyncedPlaylistFolder
+import com.hjz101.music.ui.library.PlaylistFolder
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -687,5 +707,333 @@ class SyncRemoteHardwareTest {
         val reloaded = CustomPlayerGesturesStore(tempDir)
         assertEquals(PlayerGestureAction.NEXT_TRACK, reloaded.config.value.actionFor(PlayerGestureTrigger.COVER_DOUBLE_TAP))
         tempDir.deleteRecursively()
+    }
+
+    // ==================== 10. Wave 4A Security, Wire Parity & Hardening Regressions ====================
+
+    @Test
+    fun e2eeRejectsPlaintextDowngradeAndWireFormatMatchesIosTrackAndFolder(): Unit = runBlocking {
+        // 1. E2EE downgrade prevention: plaintext JSON MUST throw DecryptionFailed when passphrase is set
+        val client = IncrementalCloudSyncClient(kdfIterations = 1_500)
+        val plaintextBytes = """{"schemaVersion":1,"deviceId":"d","deviceName":"n"}""".toByteArray(Charsets.UTF_8)
+        try {
+            client.decodePayload(plaintextBytes, passphrase = "strong-e2ee-pass") { it }
+            fail("Expected DecryptionFailed when E2EE passphrase is active on plaintext payload")
+        } catch (_: IncrementalSyncException.DecryptionFailed) {
+            // expected
+        }
+
+        // 2. CRDT Track wire format emits iOS keys (sourceKind, artworkURL, duration) and reads legacy Android keys
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val track = Track(
+            id = "track-ios-1",
+            sourceId = "plugin.tx",
+            platformCode = "tx",
+            title = "花海",
+            artist = "周杰伦",
+            album = "魔杰座",
+            artworkUrl = "https://cdn.example.com/huahai.jpg",
+            durationSec = 264.5,
+            rawPayloadJson = """{"token":"should_never_leak"}"""
+        )
+        val state = IncrementalSyncState(
+            deviceId = "android-1",
+            deviceName = "Pixel",
+            favorites = mapOf(
+                track.stableKey to LwwFavoriteEntry(
+                    trackKey = track.stableKey,
+                    track = track,
+                    isDeleted = false,
+                    updatedAt = "2026-12-28T03:00:00Z",
+                    updatedByDeviceId = "android-1"
+                )
+            )
+        )
+        val wireJson = json.encodeToString(state)
+        assertTrue(wireJson.contains("\"sourceKind\":\"plugin\""))
+        assertTrue(wireJson.contains("\"artworkURL\":\"https://cdn.example.com/huahai.jpg\""))
+        assertTrue(wireJson.contains("\"duration\":264.5"))
+        assertFalse(wireJson.contains("should_never_leak"))
+        assertFalse(wireJson.contains("\"artworkUrl\""))
+        assertFalse(wireJson.contains("\"durationSec\""))
+
+        val roundtripped = json.decodeFromString<IncrementalSyncState>(wireJson)
+        val rtTrack = roundtripped.favorites[track.stableKey]!!.track!!
+        assertEquals("https://cdn.example.com/huahai.jpg", rtTrack.artworkUrl)
+        assertEquals(264.5, rtTrack.durationSec ?: 0.0, 0.001)
+
+        // Legacy Android JSON (artworkUrl + durationSec) must still decode cleanly
+        val legacyTrackJson = """
+            {
+              "schemaVersion": 1,
+              "lastSyncedAt": "2026-12-28T03:00:00Z",
+              "deviceId": "old-android",
+              "deviceName": "Old",
+              "favorites": {
+                "tx::legacy-1": {
+                  "trackKey": "tx::legacy-1",
+                  "track": {
+                    "id": "legacy-1",
+                    "sourceId": "tx",
+                    "platformCode": "tx",
+                    "title": "旧歌",
+                    "artist": "歌手",
+                    "artworkUrl": "https://cdn.example.com/old.jpg",
+                    "durationSec": 198.0
+                  },
+                  "isDeleted": false,
+                  "updatedAt": "2026-12-28T02:00:00Z"
+                }
+              }
+            }
+        """.trimIndent()
+        val legacyDecoded = json.decodeFromString<IncrementalSyncState>(legacyTrackJson)
+        val legacyTrack = legacyDecoded.favorites["tx::legacy-1"]!!.track!!
+        assertEquals("https://cdn.example.com/old.jpg", legacyTrack.artworkUrl)
+        assertEquals(198.0, legacyTrack.durationSec ?: 0.0, 0.001)
+
+        // 3. PlaylistFolder wire format emits iOS keys (icon + whole-second ISO-8601 createdAt) and reads legacy createdAtMs
+        val syncDir = Files.createTempDirectory("xinran-wire-folder").toFile()
+        try {
+            val store = IncrementalCloudSyncStore(syncDir)
+            store.recordFolder(PlaylistFolder(id = "f-1", name = "开车", accentHex = "#737AF5", playlistIds = listOf("p-1"), createdAtMs = 1_798_429_512_987L))
+            val folderJsonStr = store.state.value.settings[IncrementalSyncSettingKey.playlistFolder("f-1")]!!.value!!
+            val folderObj = json.parseToJsonElement(folderJsonStr).jsonObject
+            assertEquals("folder.fill", folderObj["icon"]!!.jsonPrimitive.content)
+            assertEquals("2026-12-28T03:45:12Z", folderObj["createdAt"]!!.jsonPrimitive.content)
+            assertFalse(folderObj.containsKey("createdAtMs"))
+
+            val legacyFolder = json.decodeFromString<SyncedPlaylistFolder>("""{"id":"f-old","name":"旧夹","createdAtMs":1700000000000}""")
+            assertEquals(1_700_000_000_000L, legacyFolder.toPlaylistFolder().createdAtMs)
+        } finally {
+            syncDir.deleteRecursively()
+        }
+
+        // 4. LAN Handoff Track uses iOS wire keys + whole-second ISO-8601 timestamp
+        val handoff = HandoffEnvelope(
+            senderDeviceId = "android-1",
+            senderName = "Pixel",
+            senderRole = HandoffDeviceRole.ANDROID,
+            command = HandoffCommand.HandoffPlay(track = track, positionSeconds = 12.0, autoplay = true)
+        )
+        val handoffJson = LanDeviceHandoffProtocol.encodeEnvelope(handoff).toString(Charsets.UTF_8)
+        assertTrue(handoffJson.contains("\"sourceKind\":\"plugin\""))
+        assertTrue(handoffJson.contains("\"artworkURL\":\"https://cdn.example.com/huahai.jpg\""))
+        assertTrue(handoffJson.contains("\"duration\":264.5"))
+        assertFalse(handoff.timestamp.contains('.'))
+        val decodedHandoff = LanDeviceHandoffProtocol.decodeEnvelope(handoffJson.toByteArray(Charsets.UTF_8))
+        val decodedTrack = (decodedHandoff.command as HandoffCommand.HandoffPlay).track
+        assertEquals("https://cdn.example.com/huahai.jpg", decodedTrack.artworkUrl)
+        assertEquals(264.5, decodedTrack.durationSec ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun credentialVaultEncryptsSecretsAtRestAcrossAllStores(): Unit = runBlocking {
+        val dir = Files.createTempDirectory("xinran-cred-vault").toFile()
+        try {
+            // CloudSyncConfig
+            val syncStore = IncrementalCloudSyncStore(dir)
+            syncStore.updateConfig(
+                CloudSyncConfig(
+                    serverBaseUrl = "https://sync.example.com",
+                    bearerToken = "super-secret-bearer-token",
+                    webDavPassword = "super-secret-dav-pass",
+                    e2eeEnabled = true,
+                    e2eePassphrase = "super-secret-e2ee-pass"
+                )
+            )
+            val syncDisk = File(dir, "cloud_sync_config.json").readText()
+            assertFalse(syncDisk.contains("super-secret-bearer-token"))
+            assertFalse(syncDisk.contains("super-secret-dav-pass"))
+            assertFalse(syncDisk.contains("super-secret-e2ee-pass"))
+            val reloadedSync = IncrementalCloudSyncStore(dir)
+            assertEquals("super-secret-bearer-token", reloadedSync.config.value.bearerToken)
+            assertEquals("super-secret-dav-pass", reloadedSync.config.value.webDavPassword)
+            assertEquals("super-secret-e2ee-pass", reloadedSync.config.value.e2eePassphrase)
+
+            // RemoteLibraryManager
+            val remoteMgr = RemoteLibraryManager(dir)
+            remoteMgr.addSource(
+                RemoteSourceConfig(
+                    id = "r1",
+                    name = "NAS",
+                    kind = RemoteSourceKind.WEBDAV,
+                    baseUrl = "https://nas.local/dav",
+                    username = "admin",
+                    password = "remote-dav-secret-999"
+                )
+            )
+            assertFalse(File(dir, "remote_sources.json").readText().contains("remote-dav-secret-999"))
+            assertEquals("remote-dav-secret-999", RemoteLibraryManager(dir).sources.value.first().password)
+
+            // OpenListConfigStore
+            val openListStore = OpenListConfigStore(dir)
+            openListStore.upsert(
+                OpenListConfig(id = "ol1", name = "AList", baseUrl = "https://alist.example.com", username = "u", password = "openlist-secret-888")
+            )
+            assertFalse(File(dir, "openlist_sources.json").readText().contains("openlist-secret-888"))
+            assertEquals("openlist-secret-888", OpenListConfigStore(dir).configs.value.first().password)
+
+            // NetworkProxyRoutingStore
+            val proxyStore = NetworkProxyRoutingStore(dir)
+            proxyStore.addRule(
+                NetworkRoutingRule(
+                    id = "pr1",
+                    name = "Proxy",
+                    proxyKind = NetworkProxyKind.HTTP,
+                    proxyHost = "127.0.0.1",
+                    proxyPort = 7890,
+                    username = "u",
+                    password = "proxy-secret-777"
+                )
+            )
+            assertFalse(File(dir, "network_proxy_routing_rules.json").readText().contains("proxy-secret-777"))
+            assertEquals("proxy-secret-777", NetworkProxyRoutingStore(dir).rules.value.first().password)
+
+            // SmbShareConfigStore
+            val smbStore = SmbShareConfigStore(dir)
+            smbStore.upsert(
+                SmbShareConfig(id = "smb1", name = "NAS SMB", smbUrl = "smb://192.168.1.10/music", username = "u", password = "smb-secret-666")
+            )
+            assertFalse(File(dir, "smb_shares.json").readText().contains("smb-secret-666"))
+            assertEquals("smb-secret-666", SmbShareConfigStore(dir).shares.value.first().password)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun webDavPrefixCollisionRejectedAndTranscodeHelperBuildsSubsonicUrl(): Unit = runBlocking {
+        val dir = Files.createTempDirectory("xinran-webdav-sec").toFile()
+        try {
+            val mgr = RemoteLibraryManager(dir)
+            val dav = RemoteSourceConfig(
+                id = "dav-sec",
+                name = "Home NAS",
+                kind = RemoteSourceKind.WEBDAV,
+                baseUrl = "https://nas.local/dav",
+                username = "alice",
+                password = "secret"
+            )
+            val subsonic = RemoteSourceConfig(
+                id = "sub-1",
+                name = "Navidrome",
+                kind = RemoteSourceKind.OPENSUBSONIC,
+                baseUrl = "https://navi.example.com",
+                username = "alice",
+                password = "pw"
+            )
+            mgr.addSource(dav)
+            mgr.addSource(subsonic)
+
+            // Exact host + normalized port + path boundary allowed
+            assertTrue(mgr.resolveRemoteHeaders("https://NAS.LOCAL:443/dav/albums/track.flac").containsKey("Authorization"))
+
+            // Prefix collisions MUST be rejected
+            assertTrue(mgr.resolveRemoteHeaders("https://nas.local.evil.com/dav/track.flac").isEmpty())
+            assertTrue(mgr.resolveRemoteHeaders("https://nas.local/dav2/track.flac").isEmpty())
+            assertTrue(mgr.resolveRemoteHeaders("http://nas.local/dav/track.flac").isEmpty())
+            assertTrue(mgr.resolveRemoteHeaders("https://nas.local:8443/dav/track.flac").isEmpty())
+
+            // parseWebDavXml MUST reject cross-origin and prefix-colliding absolute hrefs
+            val xml = """
+                <D:multistatus xmlns:D="DAV:">
+                  <D:response><D:href>https://nas.local/dav/good.flac</D:href></D:response>
+                  <D:response><D:href>https://nas.local.evil.com/dav/steal.flac</D:href></D:response>
+                  <D:response><D:href>https://nas.local/dav2/sibling.flac</D:href></D:response>
+                </D:multistatus>
+            """.trimIndent()
+            val entries = RemoteLibraryManager.parseWebDavXml(xml, dav, "/dav", mgr.authHeadersFor(dav))
+            assertEquals(1, entries.size)
+            assertEquals("good.flac", entries[0].name)
+
+            // Transcode helper wires RemoteTranscodePolicyStore
+            val policyStore = RemoteTranscodePolicyStore(dir)
+            policyStore.updatePolicy(
+                RemoteTranscodePolicy(enabled = true, cellularCodec = RemoteAudioCodec.OPUS, cellularBitrateKbps = 128)
+            )
+            val transcoded = mgr.resolveTranscodedStreamUrl(
+                streamUrl = "https://navi.example.com/rest/stream?u=alice&id=song-99",
+                transcodePolicyStore = policyStore,
+                isCellularOverride = true
+            )
+            assertTrue(transcoded.contains("format=opus"))
+            assertTrue(transcoded.contains("maxBitRate=128"))
+            assertTrue(transcoded.contains("id=song-99"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun smbPathTraversalRejectedAndTrackIdIsTokenless(): Unit = runBlocking {
+        // Traversal, dot segments, null byte, and escaping baseSubpath MUST throw InvalidPath
+        val badPaths = listOf(
+            "../secret.flac" to "",
+            "FLAC/../../etc/passwd" to "FLAC",
+            "FLAC/./song.flac" to "FLAC",
+            "FLAC/song\u0000.flac" to "FLAC",
+            "OtherDir/song.flac" to "FLAC"
+        )
+        for ((raw, base) in badPaths) {
+            try {
+                SmbLanClient.normalizeSmbRelativePath(raw, base)
+                fail("Expected InvalidPath for raw=$raw base=$base")
+            } catch (_: Smb2Exception.InvalidPath) {
+                // expected
+            }
+        }
+        assertEquals("FLAC\\Album\\song.flac", SmbLanClient.normalizeSmbRelativePath("FLAC/Album/song.flac", "FLAC"))
+
+        // Track.id MUST be tokenless logical ID, and resolvePlaybackUrl mints tokenized loopback URL
+        val proxy = SmbLocalStreamProxy()
+        try {
+            val cfg = SmbShareConfig(id = "share-1", name = "NAS", smbUrl = "smb://192.168.1.10/music", basePath = "/FLAC")
+            val entry = Smb2DirectoryEntry(name = "晴天.flac", size = 1024L, fileAttributes = 0L)
+            val track = proxy.makeTrack(cfg, "FLAC/晴天.flac", entry)
+            assertNotNull(track)
+            assertEquals("smb://share-1/FLAC/晴天.flac", track!!.id)
+            assertFalse(track.id.contains("token="))
+
+            val playbackUrl = proxy.resolvePlaybackUrl(track.id)
+            assertNotNull(playbackUrl)
+            assertTrue(playbackUrl!!.startsWith("http://127.0.0.1:"))
+            assertTrue(playbackUrl.contains("token="))
+            assertNull(proxy.resolvePlaybackUrl("smb://share-1/FLAC/../../etc/passwd"))
+            assertNull(proxy.resolvePlaybackUrl("smb://share-1/Other/song.flac"))
+        } finally {
+            proxy.stop()
+        }
+    }
+
+    @Test
+    fun httpBridgeBlocksPrivateHostsAndPluginStudioPreventsWrapperEscape(): Unit = runBlocking {
+        // 1. HttpBridgeClient blocks loopback/private/CGNAT/ULA/IPv4-mapped IPv6 hosts
+        assertTrue(OkHttpBridgeClient.isBlockedPrivateHost("localhost"))
+        assertTrue(OkHttpBridgeClient.isBlockedPrivateHost("127.0.0.1"))
+        assertTrue(OkHttpBridgeClient.isBlockedPrivateHost("192.168.1.5"))
+        assertTrue(OkHttpBridgeClient.isBlockedPrivateHost("100.64.0.1"))
+        assertTrue(OkHttpBridgeClient.isBlockedPrivateHost("0.0.0.0"))
+        assertTrue(OkHttpBridgeClient.isBlockedPrivateHost("fc00::1"))
+        assertTrue(OkHttpBridgeClient.isBlockedPrivateHost("::ffff:127.0.0.1"))
+
+        val bridge = OkHttpBridgeClient()
+        try {
+            bridge.send(BridgeHttpRequest(url = "http://127.0.0.1:8080/secret"))
+            fail("Expected IOException blocking loopback host")
+        } catch (_: java.io.IOException) {
+            // expected
+        }
+
+        // 2. PluginProtocolValidator rejects wrapper-escape payload without executing infinite loop
+        val escapePayload = """
+            // @name EvilEscape
+            // @version 1.0.0
+            globalThis.MusicPlugin = { getMusicUrl() { return ""; } };
+            }); while(true){} (function(){
+        """.trimIndent()
+        val report = PluginProtocolValidator.validate(escapePayload, checkJsSyntaxWithQuickJs = true)
+        assertFalse(report.isInstallable)
+        assertTrue(report.diagnostics.any { it.code == "JS_SYNTAX_ERROR" })
     }
 }

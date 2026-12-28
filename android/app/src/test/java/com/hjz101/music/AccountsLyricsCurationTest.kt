@@ -6,6 +6,7 @@ import com.hjz101.music.account.PlatformAccountSession
 import com.hjz101.music.account.PlatformAccountStore
 import com.hjz101.music.account.PlatformCookieVault
 import com.hjz101.music.account.PlatformPlaylistImporter
+import com.hjz101.music.account.isAllowedPlatformLoginUrl
 import com.hjz101.music.curation.BundleTrackItem
 import com.hjz101.music.curation.CreditRole
 import com.hjz101.music.curation.LibraryDeduplicator
@@ -598,5 +599,59 @@ class AccountsLyricsCurationTest {
             out[4 + i] = ((compressed[i].toInt() and 0xFF) xor xorKey[i % xorKey.size]).toByte()
         }
         return Base64.getEncoder().encodeToString(out)
+    }
+
+    @Test
+    fun playlistImporter_blocksDomainSpoofingIdInjectionAndSpecialIps() {
+        // Domain suffix collision MUST NOT match official platforms
+        assertNull(PlatformPlaylistImporter.parseUrl("https://evil163.com/playlist?id=123456"))
+        assertNull(PlatformPlaylistImporter.parseUrl("https://163.com.attacker.com/playlist?id=123456"))
+        assertNull(PlatformPlaylistImporter.parseUrl("https://notqq.com/playlist?id=123456"))
+        assertNull(PlatformPlaylistImporter.parseUrl("https://myqishui.evil.org/playlist?id=123456"))
+
+        // Playlist ID injection MUST be rejected
+        assertNull(PlatformPlaylistImporter.parseUrl("https://music.163.com/playlist?id=12345%26admin%3D1"))
+        assertNull(PlatformPlaylistImporter.parseUrl("https://y.qq.com/playlist?disstid=12345/../../etc"))
+        assertFalse(PlatformPlaylistImporter.isValidPlaylistId("123&extra=1"))
+        assertTrue(PlatformPlaylistImporter.isValidPlaylistId("2829883282"))
+        assertTrue(PlatformPlaylistImporter.isValidPlaylistId("12345_67890"))
+
+        // Special IPv4/IPv6 ranges blocked: IPv6 ULA, CGNAT, 0.0.0.0/8, IPv4-mapped IPv6
+        assertFalse(PlatformPlaylistImporter.isSafePublicUrl("http://[fc00::1]/playlist".toHttpUrl()))
+        assertFalse(PlatformPlaylistImporter.isSafePublicUrl("http://[fd12:3456::1]/playlist".toHttpUrl()))
+        assertFalse(PlatformPlaylistImporter.isSafePublicUrl("http://100.64.0.1/playlist".toHttpUrl()))
+        assertFalse(PlatformPlaylistImporter.isSafePublicUrl("http://0.0.0.0/playlist".toHttpUrl()))
+        assertFalse(PlatformPlaylistImporter.isSafePublicUrl("http://[::ffff:127.0.0.1]/playlist".toHttpUrl()))
+        assertFalse(PlatformPlaylistImporter.isSafePublicUrl("http://[::ffff:192.168.1.1]/playlist".toHttpUrl()))
+    }
+
+    @Test
+    fun accountStore_surfacesKeystoreFailureAndWebLoginRestrictsDomains() = runTest {
+        val dir = tempFolder.newFolder("accounts_corrupt")
+        val vault = PlatformCookieVault()
+        val store = PlatformAccountStore(dir, vault)
+        store.saveAccount(
+            session = PlatformAccountSession(platformCode = "wy", userId = "1", nickname = "Alice"),
+            cookieHeader = "MUSIC_U=secret_val"
+        )
+
+        // Corrupt encrypted cookies file to simulate keystore invalidation / decryption failure
+        File(dir, "platform_cookies.enc").writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30))
+
+        val vault2 = PlatformCookieVault()
+        val reloaded = PlatformAccountStore(dir, vault2)
+        assertNotNull(reloaded.keystoreLoadError.value)
+        assertTrue(reloaded.sessions.value.isEmpty())
+        assertTrue(reloaded.loggedInPlatforms().isEmpty())
+        assertTrue(reloaded.redactedStatusSummary().contains("解密失败"))
+
+        // WebView login domain & HTTPS restriction
+        assertTrue(isAllowedPlatformLoginUrl("https://music.163.com/m/login", OfficialPlatform.WY))
+        assertTrue(isAllowedPlatformLoginUrl("https://graph.qq.com/oauth2.0/authorize", OfficialPlatform.TX))
+        assertTrue(isAllowedPlatformLoginUrl("https://open.weixin.qq.com/connect/qrconnect", OfficialPlatform.TX))
+        assertFalse(isAllowedPlatformLoginUrl("http://music.163.com/m/login", OfficialPlatform.WY))
+        assertFalse(isAllowedPlatformLoginUrl("javascript:alert(1)", OfficialPlatform.WY))
+        assertFalse(isAllowedPlatformLoginUrl("https://evil.example.com/phish", OfficialPlatform.WY))
+        assertFalse(isAllowedPlatformLoginUrl("https://evil163.com/login", OfficialPlatform.WY))
     }
 }

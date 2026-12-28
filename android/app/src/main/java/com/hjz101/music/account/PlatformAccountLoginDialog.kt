@@ -70,6 +70,33 @@ import coil.compose.AsyncImage
 import com.hjz101.music.model.RemotePlaylist
 import com.hjz101.music.ui.theme.LocalXinranColors
 import kotlinx.coroutines.launch
+import java.net.URI
+
+/**
+ * Validates that a WebView navigation URL stays on HTTPS and within expected platform / OAuth login domains.
+ */
+fun isAllowedPlatformLoginUrl(url: String?, platform: OfficialPlatform): Boolean {
+    val raw = url?.trim().orEmpty()
+    if (raw.isEmpty()) return false
+    val uri = runCatching { URI(raw) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    val host = uri.host?.lowercase()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return false
+    val allowedDomains = buildList {
+        addAll(platform.cookieDomains)
+        when (platform) {
+            OfficialPlatform.WY -> addAll(listOf("126.com", "126.net", "netease.com"))
+            OfficialPlatform.TX -> addAll(listOf("weixin.qq.com", "open.weixin.qq.com", "graph.qq.com", "ptlogin2.qq.com", "gtimg.cn"))
+            OfficialPlatform.KG -> addAll(listOf("kugou.com"))
+            OfficialPlatform.KW -> addAll(listOf("kuwo.cn"))
+            OfficialPlatform.MG -> addAll(listOf("migu.cn", "cmpassport.com"))
+            OfficialPlatform.QS -> addAll(listOf("qishui.com", "douyin.com", "bytedance.com", "snssdk.com"))
+        }
+    }
+    return allowedDomains.any { domain ->
+        val d = domain.lowercase().trimEnd('.')
+        host == d || host.endsWith(".$d")
+    }
+}
 
 /**
  * 6-platform official account management hub UI with avatar preview, VIP badge,
@@ -89,6 +116,7 @@ fun PlatformAccountHubSheet(
     val sessions by accountStore.sessions.collectAsState()
     val preferOfficial by accountStore.preferOfficialPlayback.collectAsState()
     val syncLikes by accountStore.syncLikesBack.collectAsState()
+    val keystoreError by accountStore.keystoreLoadError.collectAsState()
 
     var webLoginPlatform by remember { mutableStateOf<OfficialPlatform?>(null) }
     var manualCookiePlatform by remember { mutableStateOf<OfficialPlatform?>(null) }
@@ -130,9 +158,14 @@ fun PlatformAccountHubSheet(
                 }
             }
 
-            if (statusMessage != null) {
+            val displayStatus = statusMessage ?: keystoreError
+            if (displayStatus != null) {
                 Surface(
-                    color = colors.accentSecondary.copy(alpha = 0.14f),
+                    color = if (keystoreError != null && statusMessage == null) {
+                        colors.accentPrimary.copy(alpha = 0.16f)
+                    } else {
+                        colors.accentSecondary.copy(alpha = 0.14f)
+                    },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -150,13 +183,15 @@ fun PlatformAccountHubSheet(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = statusMessage.orEmpty(),
+                            text = displayStatus,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textPrimary,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = { statusMessage = null }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                        if (statusMessage != null) {
+                            IconButton(onClick = { statusMessage = null }, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                            }
                         }
                     }
                 }
@@ -583,8 +618,7 @@ fun PlatformWebLoginDialog(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean {
-                                    val scheme = request?.url?.scheme?.lowercase()
-                                    return scheme != "http" && scheme != "https"
+                                    return !isAllowedPlatformLoginUrl(request?.url?.toString(), platform)
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -607,6 +641,10 @@ fun PlatformWebLoginDialog(
                             webView.tag = selectedUrl
                             webView.loadUrl(selectedUrl)
                         }
+                    },
+                    onRelease = { webView ->
+                        webView.stopLoading()
+                        webView.destroy()
                     }
                 )
             }

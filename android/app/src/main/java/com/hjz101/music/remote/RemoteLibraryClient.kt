@@ -1,7 +1,7 @@
 package com.hjz101.music.remote
 
-import android.util.Base64
 import com.hjz101.music.model.Track
+import com.hjz101.music.security.CredentialVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,6 +25,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -55,6 +57,7 @@ data class RemoteEntry(
 
 class RemoteLibraryManager(storageDir: File) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val credentialVault = CredentialVault(storageDir)
     private val file = File(storageDir, "remote_sources.json")
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -68,7 +71,15 @@ class RemoteLibraryManager(storageDir: File) {
         storageDir.mkdirs()
         if (file.exists()) {
             runCatching {
-                _sources.value = json.decodeFromString(file.readText())
+                val rawList = json.decodeFromString<List<RemoteSourceConfig>>(file.readText(Charsets.UTF_8))
+                val needsMigration = rawList.any { it.password.isNotEmpty() && !credentialVault.isEncrypted(it.password) }
+                val decrypted = rawList.map { cfg ->
+                    cfg.copy(password = credentialVault.decryptSecret(cfg.password))
+                }
+                _sources.value = decrypted
+                if (needsMigration) {
+                    persist(decrypted)
+                }
             }
         }
     }
@@ -97,15 +108,67 @@ class RemoteLibraryManager(storageDir: File) {
     fun authHeadersFor(source: RemoteSourceConfig): Map<String, String> {
         if (source.kind != RemoteSourceKind.WEBDAV || source.username.isBlank()) return emptyMap()
         val raw = "${source.username}:${source.password}".toByteArray(Charsets.UTF_8)
-        val encoded = Base64.encodeToString(raw, Base64.NO_WRAP)
+        val encoded = Base64.getEncoder().encodeToString(raw)
         return mapOf("Authorization" to "Basic $encoded")
     }
 
     fun resolveRemoteHeaders(url: String): Map<String, String> {
         val match = _sources.value.firstOrNull { src ->
-            src.kind == RemoteSourceKind.WEBDAV && url.startsWith(src.baseUrl)
+            src.kind == RemoteSourceKind.WEBDAV && matchesBaseUrl(url, src.baseUrl)
         } ?: return emptyMap()
         return authHeadersFor(match)
+    }
+
+    /**
+     * Builds an OpenSubsonic stream URL honoring the active [RemoteTranscodePolicyStore] setting.
+     */
+    fun buildTranscodedSubsonicStreamUrl(
+        source: RemoteSourceConfig,
+        songId: String,
+        transcodePolicyStore: RemoteTranscodePolicyStore,
+        isCellularOverride: Boolean? = null
+    ): String {
+        require(source.kind == RemoteSourceKind.OPENSUBSONIC) { "仅 OpenSubsonic 源支持服务端转码流地址" }
+        val salt = UUID.randomUUID().toString().take(8)
+        val token = md5Hex(source.password + salt)
+        val authParams = listOf(
+            "u" to source.username,
+            "t" to token,
+            "s" to salt,
+            "v" to "1.16.1",
+            "c" to "XinranAndroid",
+            "f" to "json"
+        )
+        val active = transcodePolicyStore.activeTranscodeSetting(isCellularOverride)
+        val codec = active?.codec ?: RemoteAudioCodec.ORIGINAL
+        val bitrate = active?.clampedBitrateKbps ?: 320
+        return RemoteTranscodeUrlBuilder.buildSubsonicStreamUrl(
+            baseUrl = source.baseUrl,
+            authQueryParams = authParams,
+            songId = songId,
+            codec = codec,
+            bitrateKbps = bitrate
+        )
+    }
+
+    /**
+     * Applies [RemoteTranscodePolicyStore] parameters to an existing OpenSubsonic stream URL when applicable.
+     * Returns the original [streamUrl] unchanged for non-Subsonic sources or when transcoding is inactive.
+     */
+    fun resolveTranscodedStreamUrl(
+        streamUrl: String,
+        transcodePolicyStore: RemoteTranscodePolicyStore,
+        isCellularOverride: Boolean? = null
+    ): String {
+        val active = transcodePolicyStore.activeTranscodeSetting(isCellularOverride) ?: return streamUrl
+        val matched = _sources.value.firstOrNull { src ->
+            src.kind == RemoteSourceKind.OPENSUBSONIC && matchesBaseUrl(streamUrl, src.baseUrl)
+        } ?: return streamUrl
+        val httpUrl = streamUrl.toHttpUrlOrNull() ?: return streamUrl
+        val path = httpUrl.encodedPath
+        if (!path.endsWith("/rest/stream") && !path.endsWith("/rest/stream.view")) return streamUrl
+        val songId = httpUrl.queryParameter("id")?.takeIf { it.isNotBlank() } ?: return streamUrl
+        return buildTranscodedSubsonicStreamUrl(matched, songId, transcodePolicyStore, isCellularOverride)
     }
 
     suspend fun browse(source: RemoteSourceConfig, relativePath: String = source.rootPath): List<RemoteEntry> =
@@ -224,12 +287,10 @@ class RemoteLibraryManager(storageDir: File) {
     }
 
     private fun persist(configs: List<RemoteSourceConfig>) {
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(json.encodeToString(configs))
-        if (!tmp.renameTo(file)) {
-            file.writeText(tmp.readText())
-            tmp.delete()
+        val encrypted = configs.map { cfg ->
+            cfg.copy(password = credentialVault.encryptSecret(cfg.password))
         }
+        CredentialVault.writeAtomicOwnerOnlyText(file, json.encodeToString(encrypted))
     }
 
     companion object {
@@ -237,6 +298,34 @@ class RemoteLibraryManager(storageDir: File) {
         private val responseRegex = Regex("<(?:[a-zA-Z0-9_-]+:)?response\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?response>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         private val hrefRegex = Regex("<(?:[a-zA-Z0-9_-]+:)?href\\b[^>]*>(.*?)</(?:[a-zA-Z0-9_-]+:)?href>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         private val collectionRegex = Regex("<(?:[a-zA-Z0-9_-]+:)?collection\\b[^>]*/?>", RegexOption.IGNORE_CASE)
+
+        /**
+         * Strict URI origin + path-boundary matching to prevent prefix collisions
+         * (e.g., `https://nas.local.evil.com/dav` or `https://nas.local/dav2`) from matching `https://nas.local/dav`.
+         */
+        fun matchesBaseUrl(candidateUrl: String, baseUrl: String): Boolean {
+            val candidate = runCatching { URI(candidateUrl.trim()) }.getOrNull() ?: return false
+            val base = runCatching { URI(baseUrl.trim()) }.getOrNull() ?: return false
+            val cScheme = candidate.scheme?.lowercase() ?: return false
+            val bScheme = base.scheme?.lowercase() ?: return false
+            if (cScheme != bScheme || (cScheme != "http" && cScheme != "https")) return false
+            val cHost = candidate.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+            val bHost = base.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+            if (cHost != bHost) return false
+            val cPort = if (candidate.port > 0) candidate.port else if (cScheme == "https") 443 else 80
+            val bPort = if (base.port > 0) base.port else if (bScheme == "https") 443 else 80
+            if (cPort != bPort) return false
+
+            val cPath = normalizePathForBoundary(candidate.rawPath)
+            val bPath = normalizePathForBoundary(base.rawPath)
+            if (bPath == "/") return true
+            return cPath == bPath || cPath.startsWith("$bPath/")
+        }
+
+        private fun normalizePathForBoundary(rawPath: String?): String {
+            val segments = rawPath.orEmpty().split('/').filter { it.isNotEmpty() }
+            return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
+        }
 
         fun parseWebDavXml(
             xml: String,
@@ -256,6 +345,12 @@ class RemoteLibraryManager(storageDir: File) {
             for (match in responseRegex.findAll(xml)) {
                 val block = match.groupValues[1]
                 val rawHref = hrefRegex.find(block)?.groupValues?.get(1)?.trim() ?: continue
+                val isAbsoluteHref = rawHref.startsWith("http://", ignoreCase = true) ||
+                    rawHref.startsWith("https://", ignoreCase = true)
+                if (isAbsoluteHref && !matchesBaseUrl(rawHref, source.baseUrl)) {
+                    // Reject cross-origin or prefix-colliding hrefs to prevent credential leakage / SSRF
+                    continue
+                }
                 val hrefPath = runCatching { URI(rawHref).rawPath ?: rawHref }.getOrDefault(rawHref)
                 val decodedPath = runCatching { URLDecoder.decode(hrefPath, "UTF-8") }.getOrDefault(hrefPath)
                 if (decodedPath.trimEnd('/') == normalizedCurrent) continue
@@ -267,11 +362,12 @@ class RemoteLibraryManager(storageDir: File) {
                 } else {
                     val ext = name.substringAfterLast('.', "").lowercase()
                     if (ext in AUDIO_EXTS) {
-                        val streamUrl = if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) {
+                        val streamUrl = if (isAbsoluteHref) {
                             rawHref
                         } else {
                             baseOrigin + hrefPath
                         }
+                        if (!matchesBaseUrl(streamUrl, source.baseUrl)) continue
                         val cleanTitle = name.substringBeforeLast('.')
                         val track = Track(
                             id = streamUrl,

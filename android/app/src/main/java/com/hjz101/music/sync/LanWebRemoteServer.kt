@@ -23,6 +23,7 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.Semaphore
 
 @Serializable
 data class WebRemotePlaybackSnapshot(
@@ -57,7 +58,7 @@ data class LanWebRemoteState(
     val lyricsUrl: String? = null,
     val boundPort: Int? = null,
     val pinCode: String = "",
-    val requirePin: Boolean = false,
+    val requirePin: Boolean = true,
     val handledRequests: Int = 0,
     val lastCommand: String? = null,
     val lastError: String? = null
@@ -86,6 +87,7 @@ class LanWebRemoteServer(
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val clientSemaphore = Semaphore(MAX_CONCURRENT_CLIENTS)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -132,7 +134,17 @@ class LanWebRemoteServer(
             acceptJob = scope.launch {
                 while (isActive && !socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
-                    launch { handleClient(client) }
+                    if (!clientSemaphore.tryAcquire()) {
+                        runCatching { client.close() }
+                        continue
+                    }
+                    launch {
+                        try {
+                            handleClient(client)
+                        } finally {
+                            clientSemaphore.release()
+                        }
+                    }
                 }
             }
         }.onFailure { err ->
@@ -168,10 +180,10 @@ class LanWebRemoteServer(
                 if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
             }
 
-            // DNS-rebinding defense: validate Host header is a private LAN / loopback host
+            // DNS-rebinding defense: reject missing, empty, or non-private Host headers
             val rawHost = headers["host"]?.trim().orEmpty()
             val hostOnly = LanDeviceHandoffProtocol.extractHostFromHeader(rawHost)
-            if (hostOnly.isNotEmpty() && !LanDeviceHandoffProtocol.isPrivateLanHost(hostOnly)) {
+            if (hostOnly.isEmpty() || !LanDeviceHandoffProtocol.isPrivateLanHost(hostOnly)) {
                 writeResponse(output, 403, "Forbidden", "text/plain; charset=utf-8", "Forbidden Host".toByteArray())
                 return
             }
@@ -200,6 +212,14 @@ class LanWebRemoteServer(
                     writeResponse(output, 200, "OK", "application/json; charset=utf-8", json.encodeToString(resp).toByteArray(Charsets.UTF_8))
                 }
                 method == "POST" && path == "/api/control" -> {
+                    if (!LanDeviceHandoffProtocol.isAllowedSameOrigin(headers["origin"], rawHost)) {
+                        writeResponse(output, 403, "Forbidden", "application/json; charset=utf-8", """{"ok":false,"error":"cross_origin_forbidden"}""".toByteArray())
+                        return
+                    }
+                    if (!LanDeviceHandoffProtocol.isJsonContentType(headers["content-type"])) {
+                        writeResponse(output, 415, "Unsupported Media Type", "application/json; charset=utf-8", """{"ok":false,"error":"unsupported_content_type"}""".toByteArray())
+                        return
+                    }
                     val token = extractAuthToken(headers, rawTarget)
                     when (val auth = verifyPin(token)) {
                         PinCheckResult.Valid -> Unit
@@ -447,5 +467,6 @@ class LanWebRemoteServer(
     companion object {
         const val DEFAULT_PORT = 8099
         private const val MAX_CONTROL_BODY_BYTES = 16 * 1024
+        private const val MAX_CONCURRENT_CLIENTS = 16
     }
 }

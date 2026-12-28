@@ -31,6 +31,7 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -282,6 +283,7 @@ class ScrobbleService(
 ) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
     private val mutex = Mutex()
+    private val flushInProgress = AtomicBoolean(false)
     private val cipher = ScrobbleSecretCipher(storageDir)
 
     private val prefsFile = File(storageDir, "scrobble_prefs.json")
@@ -517,58 +519,77 @@ class ScrobbleService(
     }
 
     suspend fun flushPendingQueue(): Int {
-        val snapshot = mutex.withLock {
-            if (_state.value.pendingEntries.isEmpty()) return 0
-            _state.update { it.copy(isSyncing = true, lastError = null) }
-            _state.value.pendingEntries.toList()
-        }
+        if (!flushInProgress.compareAndSet(false, true)) return 0
+        try {
+            val snapshot = mutex.withLock {
+                if (_state.value.pendingEntries.isEmpty()) return 0
+                _state.update { it.copy(isSyncing = true, lastError = null) }
+                _state.value.pendingEntries.toList()
+            }
 
-        val remaining = mutableListOf<PendingScrobbleEntry>()
-        val succeededHistory = mutableListOf<ScrobbleHistoryEntry>()
-        var lastErr: String? = null
+            val succeededIds = hashSetOf<String>()
+            val failedUpdates = hashMapOf<String, PendingScrobbleEntry>()
+            val succeededHistory = mutableListOf<ScrobbleHistoryEntry>()
+            var lastErr: String? = null
 
-        for (entry in snapshot) {
-            val result = deliverEntry(entry)
-            if (result.succeeded) {
-                succeededHistory.add(
-                    ScrobbleHistoryEntry(
-                        title = entry.title,
-                        artist = entry.artist,
-                        album = entry.album,
-                        listenedAtEpoch = entry.listenedAtEpoch,
-                        services = result.services
+            for (entry in snapshot) {
+                val result = deliverEntry(entry)
+                if (result.succeeded) {
+                    succeededIds.add(entry.id)
+                    succeededHistory.add(
+                        ScrobbleHistoryEntry(
+                            title = entry.title,
+                            artist = entry.artist,
+                            album = entry.album,
+                            listenedAtEpoch = entry.listenedAtEpoch,
+                            services = result.services
+                        )
                     )
-                )
-            } else {
-                lastErr = result.errorMessage
-                remaining.add(entry.copy(attempts = entry.attempts + 1, lastError = result.errorMessage))
+                } else {
+                    lastErr = result.errorMessage
+                    failedUpdates[entry.id] = entry.copy(
+                        attempts = entry.attempts + 1,
+                        lastError = result.errorMessage
+                    )
+                }
             }
-        }
 
-        mutex.withLock {
-            persistPendingLocked(remaining)
-            if (succeededHistory.isNotEmpty()) {
-                val nextHistory = (succeededHistory.reversed() + _state.value.historyEntries).take(MAX_HISTORY_ENTRIES)
-                persistHistoryLocked(nextHistory)
-                _state.update { it.copy(historyEntries = nextHistory) }
+            mutex.withLock {
+                // Merge against current queue so entries appended while flushing are never lost.
+                val mergedPending = _state.value.pendingEntries.mapNotNull { current ->
+                    when {
+                        current.id in succeededIds -> null
+                        current.id in failedUpdates -> failedUpdates[current.id]
+                        else -> current
+                    }
+                }
+                persistPendingLocked(mergedPending)
+                if (succeededHistory.isNotEmpty()) {
+                    val nextHistory = (succeededHistory.reversed() + _state.value.historyEntries).take(MAX_HISTORY_ENTRIES)
+                    persistHistoryLocked(nextHistory)
+                    _state.update { it.copy(historyEntries = nextHistory) }
+                }
+                val msg = when {
+                    succeededHistory.isNotEmpty() && mergedPending.isEmpty() ->
+                        "已补传 ${succeededHistory.size} 条离线打卡记录"
+                    succeededHistory.isNotEmpty() ->
+                        "已补传 ${succeededHistory.size} 条，仍有 ${mergedPending.size} 条待重试"
+                    else -> _state.value.lastStatusMessage
+                }
+                _state.update {
+                    it.copy(
+                        pendingEntries = mergedPending,
+                        isSyncing = false,
+                        lastStatusMessage = msg,
+                        lastError = lastErr
+                    )
+                }
             }
-            val msg = when {
-                succeededHistory.isNotEmpty() && remaining.isEmpty() ->
-                    "已补传 ${succeededHistory.size} 条离线打卡记录"
-                succeededHistory.isNotEmpty() ->
-                    "已补传 ${succeededHistory.size} 条，仍有 ${remaining.size} 条待重试"
-                else -> _state.value.lastStatusMessage
-            }
-            _state.update {
-                it.copy(
-                    pendingEntries = remaining,
-                    isSyncing = false,
-                    lastStatusMessage = msg,
-                    lastError = lastErr
-                )
-            }
+            return succeededHistory.size
+        } finally {
+            _state.update { if (it.isSyncing) it.copy(isSyncing = false) else it }
+            flushInProgress.set(false)
         }
-        return succeededHistory.size
     }
 
     suspend fun clearPendingQueue() = mutex.withLock {

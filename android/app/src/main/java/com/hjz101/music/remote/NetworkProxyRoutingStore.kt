@@ -1,6 +1,7 @@
 package com.hjz101.music.remote
 
 import com.hjz101.music.plugin.LogRedactor
+import com.hjz101.music.security.CredentialVault
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -208,6 +209,7 @@ data class NetworkRoutingDecision(
 
 class NetworkProxyRoutingStore(storageDir: File) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val credentialVault = CredentialVault(storageDir)
     private val file = File(storageDir, "network_proxy_routing_rules.json")
 
     private val _rules = MutableStateFlow<List<NetworkRoutingRule>>(emptyList())
@@ -216,7 +218,17 @@ class NetworkProxyRoutingStore(storageDir: File) {
     init {
         storageDir.mkdirs()
         if (file.exists()) {
-            runCatching { _rules.value = json.decodeFromString(file.readText()) }
+            runCatching {
+                val rawList = json.decodeFromString<List<NetworkRoutingRule>>(file.readText(Charsets.UTF_8))
+                val needsMigration = rawList.any { it.password.isNotEmpty() && !credentialVault.isEncrypted(it.password) }
+                val decrypted = rawList.map { rule ->
+                    rule.copy(password = credentialVault.decryptSecret(rule.password))
+                }
+                _rules.value = decrypted
+                if (needsMigration) {
+                    persist(decrypted)
+                }
+            }
         }
     }
 
@@ -288,12 +300,10 @@ class NetworkProxyRoutingStore(storageDir: File) {
 
     private fun persist(list: List<NetworkRoutingRule>) {
         runCatching {
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(json.encodeToString(list))
-            if (!tmp.renameTo(file)) {
-                file.writeText(tmp.readText())
-                tmp.delete()
+            val encrypted = list.map { rule ->
+                rule.copy(password = credentialVault.encryptSecret(rule.password))
             }
+            CredentialVault.writeAtomicOwnerOnlyText(file, json.encodeToString(encrypted))
         }
     }
 

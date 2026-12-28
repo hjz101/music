@@ -7,6 +7,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -36,6 +39,7 @@ import java.net.URI
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -141,6 +145,9 @@ object SyncRoomProtocol {
     const val DRIFT_SEEK_THRESHOLD_SEC = 1.2
     const val MAX_TRANSIT_COMPENSATION_SEC = 3.0
     const val MAX_CHAT_LOG_SIZE = 80
+    const val MAX_ROOM_MEMBERS = 32
+    const val MAX_CHAT_TEXT_LENGTH = 200
+    const val MAX_MEMBER_NAME_LENGTH = 24
     const val MAX_HTTP_BODY_BYTES = 256 * 1024
 
     private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -222,11 +229,16 @@ object SyncRoomProtocol {
         }
         val mergedMembers = memberMap.values.sortedWith(
             compareByDescending<SyncRoomMember> { it.isHost }.thenBy { it.name.lowercase() }.thenBy { it.id }
-        )
+        ).take(MAX_ROOM_MEMBERS)
 
         val chatById = linkedMapOf<String, SyncRoomChatMessage>()
         for (msg in local.chatMessages) chatById[msg.id] = msg
-        for (msg in incoming.chatMessages) chatById[msg.id] = msg
+        for (msg in incoming.chatMessages) {
+            chatById[msg.id] = msg.copy(
+                senderName = msg.senderName.trim().take(MAX_MEMBER_NAME_LENGTH).ifEmpty { "好友" },
+                text = msg.text.trim().take(MAX_CHAT_TEXT_LENGTH)
+            )
+        }
         val mergedChat = chatById.values
             .sortedWith(compareBy<SyncRoomChatMessage> { it.timestampMs }.thenBy { it.id })
             .takeLast(MAX_CHAT_LOG_SIZE)
@@ -275,6 +287,10 @@ class SyncRoomService(
     private val localMemberId = UUID.randomUUID().toString().take(12)
 
     private val stateLock = Any()
+    private val authLock = Any()
+    private var consecutiveAuthFailures = 0
+    private var authLockedUntilMs = 0L
+    private val clientSemaphore = Semaphore(MAX_CONCURRENT_CLIENTS)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var guestJob: Job? = null
@@ -309,9 +325,9 @@ class SyncRoomService(
      */
     var localPositionProvider: () -> Double = { 0.0 }
 
-    private data class SseClientHandle(
+    private class SseClientHandle(
         val socket: Socket,
-        val output: OutputStream
+        val channel: Channel<ByteArray> = Channel(capacity = SSE_CHANNEL_CAPACITY, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     )
 
     fun updateDisplayName(name: String) {
@@ -372,10 +388,24 @@ class SyncRoomService(
                     lastError = null
                 )
             }
+            synchronized(authLock) {
+                consecutiveAuthFailures = 0
+                authLockedUntilMs = 0L
+            }
             acceptJob = scope.launch {
                 while (isActive && !socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
-                    launch { handleHostClient(client) }
+                    if (!clientSemaphore.tryAcquire()) {
+                        runCatching { client.close() }
+                        continue
+                    }
+                    launch {
+                        try {
+                            handleHostClient(client)
+                        } finally {
+                            clientSemaphore.release()
+                        }
+                    }
                 }
             }
             hostUrl
@@ -667,9 +697,14 @@ class SyncRoomService(
         runCatching { serverSocket?.close() }
         serverSocket = null
         for (client in sseClients) {
+            client.channel.close()
             runCatching { client.socket.close() }
         }
         sseClients.clear()
+        synchronized(authLock) {
+            consecutiveAuthFailures = 0
+            authLockedUntilMs = 0L
+        }
         webSocket?.close(1000, "leave")
         webSocket = null
         _state.update {
@@ -758,7 +793,11 @@ class SyncRoomService(
                 next = next.copy(playback = SyncRoomProtocol.pickNewerPlayback(next.playback, pb))
             }
             msg.chat?.let { c ->
-                val list = (next.chatMessages + c).distinctBy { it.id }.takeLast(SyncRoomProtocol.MAX_CHAT_LOG_SIZE)
+                val sanitizedChat = c.copy(
+                    senderName = c.senderName.trim().take(SyncRoomProtocol.MAX_MEMBER_NAME_LENGTH).ifEmpty { "好友" },
+                    text = c.text.trim().take(SyncRoomProtocol.MAX_CHAT_TEXT_LENGTH)
+                )
+                val list = (next.chatMessages + sanitizedChat).distinctBy { it.id }.takeLast(SyncRoomProtocol.MAX_CHAT_LOG_SIZE)
                 next = next.copy(chatMessages = list)
             }
             roomSnapshot = next
@@ -851,18 +890,43 @@ class SyncRoomService(
                 if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
             }
 
-            // DNS-rebinding defense: enforce private LAN / loopback Host header
-            val hostOnly = LanDeviceHandoffProtocol.extractHostFromHeader(headers["host"].orEmpty())
-            if (hostOnly.isNotEmpty() && !LanDeviceHandoffProtocol.isPrivateLanHost(hostOnly)) {
+            // DNS-rebinding defense: reject missing, empty, or non-private Host headers
+            val rawHost = headers["host"].orEmpty()
+            val hostOnly = LanDeviceHandoffProtocol.extractHostFromHeader(rawHost)
+            if (hostOnly.isEmpty() || !LanDeviceHandoffProtocol.isPrivateLanHost(hostOnly)) {
                 writeHttpResponse(output, 403, "Forbidden", "text/plain; charset=utf-8", "Forbidden Host".toByteArray())
                 return
             }
 
+            if (method == "POST") {
+                if (!LanDeviceHandoffProtocol.isAllowedSameOrigin(headers["origin"], rawHost)) {
+                    writeHttpResponse(output, 403, "Forbidden", "application/json; charset=utf-8", """{"error":"cross_origin_forbidden"}""".toByteArray())
+                    return
+                }
+                if (!LanDeviceHandoffProtocol.isJsonContentType(headers["content-type"])) {
+                    writeHttpResponse(output, 415, "Unsupported Media Type", "application/json; charset=utf-8", """{"error":"unsupported_content_type"}""".toByteArray())
+                    return
+                }
+            }
+
             val expectedCode = synchronized(stateLock) { roomSnapshot.roomCode }
             val suppliedCode = headers["x-room-code"]?.trim().orEmpty()
-            if (expectedCode.isNotEmpty() && !LanDeviceHandoffProtocol.constantTimeEquals(suppliedCode.uppercase(), expectedCode.uppercase())) {
-                writeHttpResponse(output, 403, "Forbidden", "application/json; charset=utf-8", """{"error":"invalid_room_code"}""".toByteArray())
-                return
+            when (val auth = verifyRoomCodeWithLockout(suppliedCode, expectedCode)) {
+                RoomCodeCheckResult.Valid -> Unit
+                RoomCodeCheckResult.Invalid -> {
+                    writeHttpResponse(output, 403, "Forbidden", "application/json; charset=utf-8", """{"error":"invalid_room_code"}""".toByteArray())
+                    return
+                }
+                is RoomCodeCheckResult.Locked -> {
+                    writeHttpResponse(
+                        output,
+                        429,
+                        "Too Many Requests",
+                        "application/json; charset=utf-8",
+                        """{"error":"locked","retryAfter":${auth.retryAfterSeconds}}""".toByteArray()
+                    )
+                    return
+                }
             }
 
             val contentLength = headers["content-length"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
@@ -886,53 +950,70 @@ class SyncRoomService(
                         append("Cache-Control: no-cache\r\n")
                         append("Connection: keep-alive\r\n\r\n")
                     }
-                    output.write(sseHeader.toByteArray(Charsets.ISO_8859_1))
                     val initialSnap = synchronized(stateLock) { roomSnapshot }
-                    output.write("data: ${json.encodeToString(initialSnap)}\n\n".toByteArray(Charsets.UTF_8))
-                    output.flush()
-                    val handle = SseClientHandle(socket, output)
-                    sseClients.add(handle)
-                    // Keep SSE connection alive with periodic comments until closed
-                    while (!socket.isClosed && _state.value.mode == SyncRoomMode.HOSTING_LAN) {
-                        delay(15_000L)
-                        val alive = runCatching {
-                            synchronized(handle) {
-                                handle.output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
-                                handle.output.flush()
-                            }
-                            true
-                        }.getOrDefault(false)
-                        if (!alive) break
+                    val initialBytes = sseHeader.toByteArray(Charsets.ISO_8859_1) +
+                        "data: ${json.encodeToString(initialSnap)}\n\n".toByteArray(Charsets.UTF_8)
+                    if (!writeFrameWithTimeout(socket, output, initialBytes)) {
+                        runCatching { socket.close() }
+                        return
                     }
-                    sseClients.remove(handle)
-                    runCatching { socket.close() }
+                    val handle = SseClientHandle(socket)
+                    sseClients.add(handle)
+                    try {
+                        while (!socket.isClosed && _state.value.mode == SyncRoomMode.HOSTING_LAN) {
+                            val receiveResult = withTimeoutOrNull(SSE_KEEPALIVE_INTERVAL_MS) {
+                                handle.channel.receiveCatching()
+                            }
+                            val payload = when {
+                                receiveResult == null -> ": keepalive\n\n".toByteArray(Charsets.UTF_8)
+                                receiveResult.isClosed -> break
+                                else -> receiveResult.getOrNull() ?: break
+                            }
+                            if (!writeFrameWithTimeout(socket, output, payload)) break
+                        }
+                    } finally {
+                        sseClients.remove(handle)
+                        handle.channel.close()
+                        runCatching { socket.close() }
+                    }
                 }
                 method == "POST" && path == "/api/sync/join" -> {
                     val req = json.decodeFromString<SyncRoomJoinRequest>(bodyBytes.toString(Charsets.UTF_8))
                     val now = System.currentTimeMillis()
+                    val cleanName = req.memberName.trim().take(SyncRoomProtocol.MAX_MEMBER_NAME_LENGTH).ifEmpty { "好友" }
                     val snap = synchronized(stateLock) {
-                        val member = SyncRoomMember(
-                            id = req.memberId,
-                            name = req.memberName.trim().take(24).ifEmpty { "好友" },
-                            isHost = false,
-                            lastSeenMs = now
-                        )
-                        val updatedMembers = (roomSnapshot.members.filterNot { it.id == member.id } + member)
-                        roomSnapshot = roomSnapshot.copy(members = updatedMembers, serverTimeMs = now)
-                        roomSnapshot
+                        val existingWithoutSelf = roomSnapshot.members.filterNot { it.id == req.memberId }
+                        if (existingWithoutSelf.size >= SyncRoomProtocol.MAX_ROOM_MEMBERS) {
+                            null
+                        } else {
+                            val member = SyncRoomMember(
+                                id = req.memberId,
+                                name = cleanName,
+                                isHost = false,
+                                lastSeenMs = now
+                            )
+                            val updatedMembers = existingWithoutSelf + member
+                            roomSnapshot = roomSnapshot.copy(members = updatedMembers, serverTimeMs = now)
+                            roomSnapshot
+                        }
                     }
-                    publishSnapshotToUi(snap, status = "${req.memberName} 加入了房间（当前 ${snap.members.size} 人）")
+                    if (snap == null) {
+                        writeHttpResponse(output, 403, "Forbidden", "application/json; charset=utf-8", """{"error":"room_full"}""".toByteArray())
+                        return
+                    }
+                    publishSnapshotToUi(snap, status = "$cleanName 加入了房间（当前 ${snap.members.size} 人）")
                     broadcastSse(snap)
                     writeHttpResponse(output, 200, "OK", "application/json; charset=utf-8", json.encodeToString(snap).toByteArray(Charsets.UTF_8))
                 }
                 method == "POST" && path == "/api/sync/leave" -> {
                     val req = json.decodeFromString<SyncRoomJoinRequest>(bodyBytes.toString(Charsets.UTF_8))
+                    val cleanName = req.memberName.trim().take(SyncRoomProtocol.MAX_MEMBER_NAME_LENGTH).ifEmpty { "好友" }
                     val snap = synchronized(stateLock) {
                         val updatedMembers = roomSnapshot.members.filterNot { it.id == req.memberId }
                         roomSnapshot = roomSnapshot.copy(members = updatedMembers, serverTimeMs = System.currentTimeMillis())
                         roomSnapshot
                     }
-                    publishSnapshotToUi(snap, status = "${req.memberName} 离开了房间")
+                    publishSnapshotToUi(snap, status = "$cleanName 离开了房间")
                     broadcastSse(snap)
                     writeHttpResponse(output, 200, "OK", "application/json; charset=utf-8", """{"ok":true}""".toByteArray())
                 }
@@ -948,9 +1029,17 @@ class SyncRoomService(
                     writeHttpResponse(output, 200, "OK", "application/json; charset=utf-8", json.encodeToString(snap).toByteArray(Charsets.UTF_8))
                 }
                 method == "POST" && path == "/api/sync/chat" -> {
-                    val msg = json.decodeFromString<SyncRoomChatMessage>(bodyBytes.toString(Charsets.UTF_8))
+                    val rawMsg = json.decodeFromString<SyncRoomChatMessage>(bodyBytes.toString(Charsets.UTF_8))
+                    val sanitizedMsg = rawMsg.copy(
+                        senderName = rawMsg.senderName.trim().take(SyncRoomProtocol.MAX_MEMBER_NAME_LENGTH).ifEmpty { "好友" },
+                        text = rawMsg.text.trim().take(SyncRoomProtocol.MAX_CHAT_TEXT_LENGTH)
+                    )
+                    if (sanitizedMsg.text.isEmpty()) {
+                        writeHttpResponse(output, 400, "Bad Request", "application/json; charset=utf-8", """{"error":"empty_message"}""".toByteArray())
+                        return
+                    }
                     val snap = synchronized(stateLock) {
-                        val nextLogs = (roomSnapshot.chatMessages + msg)
+                        val nextLogs = (roomSnapshot.chatMessages + sanitizedMsg)
                             .distinctBy { it.id }
                             .takeLast(SyncRoomProtocol.MAX_CHAT_LOG_SIZE)
                         roomSnapshot = roomSnapshot.copy(chatMessages = nextLogs, serverTimeMs = System.currentTimeMillis())
@@ -973,18 +1062,57 @@ class SyncRoomService(
         }
     }
 
+    private sealed interface RoomCodeCheckResult {
+        data object Valid : RoomCodeCheckResult
+        data object Invalid : RoomCodeCheckResult
+        data class Locked(val retryAfterSeconds: Int) : RoomCodeCheckResult
+    }
+
+    private fun verifyRoomCodeWithLockout(suppliedCode: String, expectedCode: String): RoomCodeCheckResult = synchronized(authLock) {
+        if (expectedCode.isEmpty()) return RoomCodeCheckResult.Valid
+        val now = System.currentTimeMillis()
+        if (authLockedUntilMs > now) {
+            val remaining = ((authLockedUntilMs - now + 999L) / 1000L).toInt().coerceAtLeast(1)
+            return RoomCodeCheckResult.Locked(remaining)
+        }
+        if (LanDeviceHandoffProtocol.constantTimeEquals(suppliedCode.uppercase(), expectedCode.uppercase())) {
+            consecutiveAuthFailures = 0
+            authLockedUntilMs = 0L
+            return RoomCodeCheckResult.Valid
+        }
+        consecutiveAuthFailures++
+        if (consecutiveAuthFailures >= MAX_ROOM_CODE_FAILURES) {
+            authLockedUntilMs = now + ROOM_CODE_LOCKOUT_MS
+            consecutiveAuthFailures = 0
+            return RoomCodeCheckResult.Locked((ROOM_CODE_LOCKOUT_MS / 1000L).toInt())
+        }
+        RoomCodeCheckResult.Invalid
+    }
+
+    private suspend fun writeFrameWithTimeout(socket: Socket, output: OutputStream, frame: ByteArray): Boolean {
+        val watchdog = scope.launch {
+            delay(SSE_WRITE_TIMEOUT_MS)
+            runCatching { socket.close() }
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                output.write(frame)
+                output.flush()
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            watchdog.cancel()
+        }
+    }
+
     private fun broadcastSse(snapshot: SyncRoomSnapshot) {
         if (sseClients.isEmpty()) return
         val frame = "data: ${json.encodeToString(snapshot)}\n\n".toByteArray(Charsets.UTF_8)
         for (client in sseClients) {
-            val ok = runCatching {
-                synchronized(client) {
-                    client.output.write(frame)
-                    client.output.flush()
-                }
-                true
-            }.getOrDefault(false)
-            if (!ok) {
+            val result = client.channel.trySend(frame)
+            if (result.isClosed) {
                 sseClients.remove(client)
                 runCatching { client.socket.close() }
             }
@@ -1036,5 +1164,14 @@ class SyncRoomService(
         output.write(header.toByteArray(Charsets.ISO_8859_1))
         output.write(body)
         output.flush()
+    }
+
+    companion object {
+        private const val MAX_CONCURRENT_CLIENTS = 32
+        private const val SSE_CHANNEL_CAPACITY = 16
+        private const val SSE_KEEPALIVE_INTERVAL_MS = 15_000L
+        private const val SSE_WRITE_TIMEOUT_MS = 5_000L
+        private const val MAX_ROOM_CODE_FAILURES = 5
+        private const val ROOM_CODE_LOCKOUT_MS = 30_000L
     }
 }

@@ -16,11 +16,14 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.InetAddress
+import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -57,10 +60,22 @@ class PlatformPlaylistImporter(
         private val builtInPlatforms = setOf("wy", "tx", "kg", "kw", "mg", "qs")
         private val urlExtractRegex = Regex("""https?://[^\s\u4e00-\u9fff"'<>《》【】（）()]+""", RegexOption.IGNORE_CASE)
         private val genericIdRegex = Regex("""(?:id|disstid|specialid|pid|playlist_id)\s*[:=]\s*(\d{4,})""", RegexOption.IGNORE_CASE)
+        private val validPlaylistIdRegex = Regex("""^[0-9_]{1,64}$""")
         private val trailingPunctuation = setOf('.', ',', ';', '!', '?', '。', '，', '；')
 
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        fun isValidPlaylistId(id: String): Boolean = validPlaylistIdRegex.matches(id.trim())
+
+        fun matchesDomainSuffix(host: String, domain: String): Boolean {
+            val cleanHost = host.trim().lowercase().trimEnd('.')
+            val cleanDomain = domain.trim().lowercase().trimEnd('.')
+            return cleanHost == cleanDomain || cleanHost.endsWith(".$cleanDomain")
+        }
+
+        private fun matchesAnyDomain(host: String, domains: List<String>): Boolean =
+            domains.any { matchesDomainSuffix(host, it) }
 
         fun extractFirstUrl(text: String): String? {
             val match = urlExtractRegex.find(text) ?: return null
@@ -113,56 +128,73 @@ class PlatformPlaylistImporter(
                 return null
             }
 
+            fun validatedId(candidate: String?): String? =
+                candidate?.trim()?.takeIf { isValidPlaylistId(it) }
+
             // 1. NetEase Cloud Music
-            if (host.contains("163.com") || host.contains("163cn.tv")) {
-                val id = queryParam(listOf("id"))
-                    ?: firstGroup(abs, """/playlist/(?:detail/)?(\d+)""")
-                    ?: firstGroup(abs, """playlist\?[^#]*id=(\d+)""")
+            if (matchesAnyDomain(host, listOf("163.com", "163cn.tv"))) {
+                val id = validatedId(
+                    queryParam(listOf("id"))
+                        ?: firstGroup(abs, """/playlist/(?:detail/)?(\d+)""")
+                        ?: firstGroup(abs, """playlist\?[^#]*id=(\d+)""")
+                )
                 if (id != null) return ParsedPlaylistLink("wy", id, abs)
             }
 
             // 2. QQ Music
-            if (host.contains("qq.com")) {
-                val id = queryParam(listOf("id", "disstid", "tid"))
-                    ?: firstGroup(abs, """/playlist/(\d+)""")
-                    ?: firstGroup(abs, """/details/(\d+)""")
+            if (matchesAnyDomain(host, listOf("qq.com"))) {
+                val id = validatedId(
+                    queryParam(listOf("id", "disstid", "tid"))
+                        ?: firstGroup(abs, """/playlist/(\d+)""")
+                        ?: firstGroup(abs, """/details/(\d+)""")
+                )
                 if (id != null) return ParsedPlaylistLink("tx", id, abs)
             }
 
             // 3. Kugou Music
-            if (host.contains("kugou.com")) {
-                val id = queryParam(listOf("specialid", "global_collection_id", "gcid", "id"))
-                    ?: firstGroup(abs, """/special/single/(\d+)""")
-                    ?: firstGroup(abs, """collection_([0-9_]+)""")
+            if (matchesAnyDomain(host, listOf("kugou.com"))) {
+                val id = validatedId(
+                    queryParam(listOf("specialid", "global_collection_id", "gcid", "id"))
+                        ?: firstGroup(abs, """/special/single/(\d+)""")
+                        ?: firstGroup(abs, """collection_([0-9_]+)""")
+                )
                 if (id != null) return ParsedPlaylistLink("kg", id, abs)
             }
 
             // 4. Kuwo Music
-            if (host.contains("kuwo.cn")) {
-                val id = queryParam(listOf("pid", "id"))
-                    ?: firstGroup(abs, """/playlist_detail/(\d+)""")
-                    ?: firstGroup(abs, """/playlist/(\d+)""")
+            if (matchesAnyDomain(host, listOf("kuwo.cn"))) {
+                val id = validatedId(
+                    queryParam(listOf("pid", "id"))
+                        ?: firstGroup(abs, """/playlist_detail/(\d+)""")
+                        ?: firstGroup(abs, """/playlist/(\d+)""")
+                )
                 if (id != null) return ParsedPlaylistLink("kw", id, abs)
             }
 
             // 5. Migu Music
-            if (host.contains("migu.cn")) {
-                val id = queryParam(listOf("id", "playlistId"))
-                    ?: firstGroup(abs, """/playlist/(\d+)""")
+            if (matchesAnyDomain(host, listOf("migu.cn"))) {
+                val id = validatedId(
+                    queryParam(listOf("id", "playlistId"))
+                        ?: firstGroup(abs, """/playlist/(\d+)""")
+                )
                 if (id != null) return ParsedPlaylistLink("mg", id, abs)
             }
 
             // 6. Qishui / Douyin Music
-            if (host.contains("douyin.com") || host.contains("qishui")) {
-                val id = queryParam(listOf("playlist_id", "id"))
-                    ?: firstGroup(abs, """/playlist/(\d+)""")
+            if (matchesAnyDomain(host, listOf("douyin.com", "qishui.com"))) {
+                val id = validatedId(
+                    queryParam(listOf("playlist_id", "id"))
+                        ?: firstGroup(abs, """/playlist/(\d+)""")
+                )
                 if (id != null) return ParsedPlaylistLink("qs", id, abs)
             }
 
             val normalizedHint = PlatformCode.normalize(hintPlatform)?.takeIf { it in builtInPlatforms }
             if (normalizedHint != null) {
-                val id = queryParam(listOf("id", "disstid", "pid", "specialid", "playlist_id"))
-                    ?: firstGroup(abs, """/(\d{5,})(?:[/?#.]|$)""")
+                val id = validatedId(
+                    queryParam(listOf("id", "disstid", "pid", "specialid", "playlist_id"))
+                        ?: firstGroup(abs, """/(\d{5,})(?:[/?#.]|$)""")
+                )
                 if (id != null) return ParsedPlaylistLink(normalizedHint, id, abs)
             }
             return null
@@ -209,22 +241,29 @@ class PlatformPlaylistImporter(
         }
 
         /**
-         * Validates that a redirect/target host is a public internet host (blocks SSRF to loopback/private/link-local).
+         * Validates that a redirect/target host resolves strictly to public internet addresses
+         * (blocking loopback, private RFC1918, link-local, 0.0.0.0/8, CGNAT 100.64.0.0/10,
+         * IPv6 ULA fc00::/7, IPv4-mapped IPv6 ::ffff:0:0/96, and multicast).
          */
-        fun isSafePublicUrl(url: HttpUrl): Boolean {
-            if (url.scheme != "http" && url.scheme != "https") return false
-            val host = url.host.lowercase()
-            if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false
+        fun isSafePublicUrl(url: HttpUrl): Boolean = resolveValidatedPublicAddresses(url) != null
+
+        fun isSafePublicAddress(addr: InetAddress): Boolean = !OkHttpBridgeClient.isBlockedPrivateAddress(addr)
+
+        fun resolveValidatedPublicAddresses(url: HttpUrl): List<InetAddress>? {
+            if (url.scheme != "http" && url.scheme != "https") return null
+            val host = url.host.lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+            if (host.isEmpty() ||
+                host == "localhost" ||
+                host.endsWith(".localhost") ||
+                host.endsWith(".local") ||
+                host.endsWith(".internal")
+            ) {
+                return null
+            }
             return runCatching {
-                val addrs = InetAddress.getAllByName(host)
-                addrs.isNotEmpty() && addrs.all { addr ->
-                    !addr.isAnyLocalAddress &&
-                        !addr.isLoopbackAddress &&
-                        !addr.isLinkLocalAddress &&
-                        !addr.isSiteLocalAddress &&
-                        !addr.isMulticastAddress
-                }
-            }.getOrDefault(false)
+                val addrs = InetAddress.getAllByName(host).toList()
+                if (addrs.isNotEmpty() && addrs.all { isSafePublicAddress(it) }) addrs else null
+            }.getOrNull()
         }
 
         private fun firstGroup(text: String, pattern: String): String? =
@@ -311,6 +350,8 @@ class PlatformPlaylistImporter(
     }
 
     private suspend fun fetchNeteasePlaylistDetail(playlistId: String): ImportedPlaylistResult? {
+        if (!isValidPlaylistId(playlistId)) return null
+        val encodedId = URLEncoder.encode(playlistId.trim(), "UTF-8")
         val cookie = vault.cookieHeader("wy").orEmpty()
         val headers = buildMap {
             put("Referer", "https://music.163.com/")
@@ -320,7 +361,7 @@ class PlatformPlaylistImporter(
         val resp = try {
             httpClient.send(
                 BridgeHttpRequest(
-                    url = "https://music.163.com/api/v6/playlist/detail?id=$playlistId&n=200",
+                    url = "https://music.163.com/api/v6/playlist/detail?id=$encodedId&n=200",
                     method = "GET",
                     headers = headers
                 )
@@ -371,6 +412,8 @@ class PlatformPlaylistImporter(
     }
 
     private suspend fun fetchQQPlaylistDetail(disstid: String): ImportedPlaylistResult? {
+        if (!isValidPlaylistId(disstid)) return null
+        val encodedId = URLEncoder.encode(disstid.trim(), "UTF-8")
         val cookie = vault.cookieHeader("tx").orEmpty()
         val headers = buildMap {
             put("Referer", "https://y.qq.com/")
@@ -380,7 +423,7 @@ class PlatformPlaylistImporter(
         val resp = try {
             httpClient.send(
                 BridgeHttpRequest(
-                    url = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid=$disstid&format=json&inCharset=utf8&outCharset=utf-8",
+                    url = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid=$encodedId&format=json&inCharset=utf8&outCharset=utf-8",
                     method = "GET",
                     headers = headers
                 )
@@ -435,9 +478,9 @@ class PlatformPlaylistImporter(
 
     private suspend fun defaultResolveRedirect(rawUrl: String): String? = withContext(Dispatchers.IO) {
         var current = rawUrl.toHttpUrlOrNull() ?: return@withContext null
-        if (!isSafePublicUrl(current)) return@withContext null
+        var pinnedAddrs = resolveValidatedPublicAddresses(current) ?: return@withContext null
 
-        val client = OkHttpClient.Builder()
+        val baseClient = OkHttpClient.Builder()
             .followRedirects(false)
             .followSslRedirects(false)
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -445,13 +488,26 @@ class PlatformPlaylistImporter(
             .build()
 
         repeat(5) {
+            val expectedHost = current.host
+            val expectedAddrs = pinnedAddrs
+            val hopClient = baseClient.newBuilder()
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        if (hostname.equals(expectedHost, ignoreCase = true)) {
+                            return expectedAddrs
+                        }
+                        throw UnknownHostException("Unexpected DNS lookup during pinned redirect: $hostname")
+                    }
+                })
+                .build()
+
             val req = Request.Builder()
                 .url(current)
                 .header("User-Agent", MOBILE_UA)
                 .get()
                 .build()
             val nextUrl = try {
-                client.newCall(req).execute().use { resp ->
+                hopClient.newCall(req).execute().use { resp ->
                     if (resp.code in setOf(301, 302, 303, 307, 308)) {
                         val loc = resp.header("Location") ?: return@use null
                         current.resolve(loc)
@@ -465,8 +521,9 @@ class PlatformPlaylistImporter(
 
             // Block HTTPS -> HTTP downgrade and private/loopback SSRF redirects
             if (current.scheme == "https" && nextUrl.scheme == "http") return@withContext null
-            if (!isSafePublicUrl(nextUrl)) return@withContext null
+            val nextAddrs = resolveValidatedPublicAddresses(nextUrl) ?: return@withContext null
             current = nextUrl
+            pinnedAddrs = nextAddrs
         }
         current.toString()
     }
