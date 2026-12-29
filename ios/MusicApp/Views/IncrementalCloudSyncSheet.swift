@@ -60,6 +60,7 @@ struct IncrementalCloudSyncSheet: View {
                         }
                     }
                 }
+                .scrollDismissesKeyboard(.immediately)
                 .scrollContentBackground(.hidden)
             }
             .navigationTitle("跨设备增量云同步")
@@ -69,7 +70,9 @@ struct IncrementalCloudSyncSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+            .onDisappear { env.editingCloudSettings = false }
             .onAppear {
+                env.editingCloudSettings = true
                 if store.webdavSourceId.isEmpty, let first = webDAVSources.first {
                     store.webdavSourceId = first.sourceId
                 }
@@ -347,7 +350,8 @@ struct IncrementalCloudSyncSheet: View {
                 }
                 .listRowBackground(AppTheme.surfaceRow)
                 .onChange(of: bearerTokenInput) { _, nextValue in
-                    try? store.saveCustomServerToken(nextValue)
+                    do { try store.saveCustomServerToken(nextValue) }
+                    catch { errorBanner = "未能保存到系统钥匙串：\(error.localizedDescription)" }
                 }
 
                 Text("兼容 Cloudflare Worker 及任意实现 GET/PUT /v1/sync/state 与 /v1/sync/playback 的自建服务，令牌仅存于 Keychain。")
@@ -390,19 +394,20 @@ struct IncrementalCloudSyncSheet: View {
                 }
                 .listRowBackground(AppTheme.surfaceRow)
                 .onChange(of: passphraseInput) { _, nextValue in
-                    try? store.saveEncryptionPassphrase(nextValue)
+                    do { try store.saveEncryptionPassphrase(nextValue) }
+                    catch { errorBanner = "未能保存到系统钥匙串：\(error.localizedDescription)" }
                 }
             }
 
             Toggle(isOn: $store.autoSyncEnabled) {
-                Label("启用后台定时自动同步", systemImage: "clock.arrow.2.circlepath")
+                Label("自动同步", systemImage: "clock.arrow.2.circlepath")
                     .font(.subheadline.weight(.medium))
             }
             .tint(AppTheme.accentPrimary)
             .listRowBackground(AppTheme.surfaceRow)
 
             if store.autoSyncEnabled {
-                Picker("同步间隔", selection: $store.syncIntervalMinutes) {
+                Picker("前台同步间隔", selection: $store.syncIntervalMinutes) {
                     Text("每 1 分钟").tag(1)
                     Text("每 5 分钟").tag(5)
                     Text("每 15 分钟").tag(15)
@@ -412,6 +417,16 @@ struct IncrementalCloudSyncSheet: View {
             }
         } header: {
             Text("安全与自动同步")
+        } footer: {
+            if store.autoSyncEnabled {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("前台按所选间隔同步。后台由 iOS 择机刷新，实际时间取决于系统设置、电量和使用情况。编辑连接信息或处于纯离线模式时暂停自动同步。")
+                    if !AppExperienceModesStore.isOffline, !store.canSyncAutomatically(remoteLibraryManager: env.remoteLibraryManager) {
+                        Text("自动同步尚未就绪，请检查同步通道、凭据和加密口令。")
+                    }
+                    if let message = env.cloudScheduleError { Text(message) }
+                }
+            }
         }
     }
 

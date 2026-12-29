@@ -6,6 +6,7 @@ import SwiftData
 @MainActor
 public final class RemoteLibraryManager {
     public private(set) var sources: [RemoteSourceRecord] = []
+    @ObservationIgnored public var onSourcesChanged: (@MainActor () -> Void)?
 
     private let modelContext: ModelContext
     private let secretStore: any SecretStore
@@ -64,6 +65,7 @@ public final class RemoteLibraryManager {
         }
 
         reloadSources()
+        onSourcesChanged?()
         return record
     }
 
@@ -121,6 +123,7 @@ public final class RemoteLibraryManager {
         try modelContext.save()
         try? secretStore.delete(forKey: Self.secretKey(for: id))
         reloadSources()
+        onSourcesChanged?()
     }
 
     public func updatePassword(_ password: String, forSourceId sourceId: String) throws {

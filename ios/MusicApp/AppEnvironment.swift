@@ -1,4 +1,5 @@
 import AVFoundation
+import BackgroundTasks
 import CoreSpotlight
 import Foundation
 import MusicCore
@@ -229,6 +230,16 @@ final class AppEnvironment {
     private var downloadSourcesReady = false
     private let dataSaverBox: DataSaverBox
     var isSceneActive: Bool = false
+    @ObservationIgnored private var isSceneBackground = false
+    nonisolated static let cloudRefreshIdentifier = "com.hjz101.music.incremental-sync"
+    @ObservationIgnored private var foregroundSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var foregroundSyncToken = 0
+    @ObservationIgnored private var pendingForegroundImport: Task<Void, Never>?
+    @ObservationIgnored private var handoffPushTask: Task<Void, Never>?
+    private(set) var cloudScheduleError: String?
+    var editingCloudSettings = false {
+        didSet { if editingCloudSettings != oldValue { updateCloudSchedule() } }
+    }
 
     private final class DataSaverBox {
         var value: DataSaverSettings
@@ -543,9 +554,16 @@ final class AppEnvironment {
         )
         envBox.env = self
         self.playerService.offlineModeEnabled = AppExperienceModesStore.shared.pureOfflineModeEnabled
+        IncrementalCloudSyncStore.shared.onAutomaticSyncSettingsChanged = { [weak self] in
+            self?.updateCloudSchedule()
+        }
+        self.remoteLibraryManager.onSourcesChanged = { [weak self] in
+            self?.updateCloudSchedule()
+        }
         AppExperienceModesStore.shared.onOfflineModeChanged = { [weak self] enabled in
             guard let self else { return }
             self.playerService.offlineModeEnabled = enabled
+            self.updateCloudSchedule()
             self.applyDownloadNetworkPolicy()
             if enabled {
                 ArtworkImageCache.shared.cancelPendingLoads()
@@ -701,6 +719,7 @@ final class AppEnvironment {
             RemoteTranscodePolicyStore.shared.updateNetworkState(isCellular: isCellular)
             self?.playerService.invalidatePreload()
             self?.applyDownloadNetworkPolicy()
+            if self?.isSceneActive == true { self?.updateCloudSchedule(restartForeground: false) }
             if isConnected { self?.flushPendingRemoteEvents() }
         }
         AppCommandCenter.shared.environment = self
@@ -1175,8 +1194,86 @@ final class AppEnvironment {
         UIApplication.shared.isIdleTimerDisabled = screenAwakePolicy.shouldDisableIdleTimer
     }
 
+    private func updateCloudSchedule(restartForeground: Bool = true) {
+        let store = IncrementalCloudSyncStore.shared
+        guard !editingCloudSettings, store.canSyncAutomatically(remoteLibraryManager: remoteLibraryManager) else {
+            foregroundSyncTask?.cancel()
+            foregroundSyncTask = nil
+            handoffPushTask?.cancel()
+            handoffPushTask = nil
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.cloudRefreshIdentifier)
+            cloudScheduleError = nil
+            return
+        }
+        if isSceneBackground {
+            foregroundSyncTask?.cancel()
+            foregroundSyncTask = nil
+            handoffPushTask?.cancel()
+            handoffPushTask = nil
+            scheduleBackgroundCloudSync()
+        } else if isSceneActive {
+            handoffPushTask?.cancel()
+            handoffPushTask = nil
+            guard networkMonitor.isConnected else {
+                foregroundSyncTask?.cancel()
+                foregroundSyncTask = nil
+                return
+            }
+            if !restartForeground && foregroundSyncTask != nil { return }
+            foregroundSyncTask?.cancel()
+            foregroundSyncToken &+= 1
+            let token = foregroundSyncToken
+            foregroundSyncTask = Task { [weak self] in
+                defer {
+                    if let self, self.foregroundSyncToken == token { self.foregroundSyncTask = nil }
+                }
+                guard let self else { return }
+                await self.pendingForegroundImport?.value
+                guard !Task.isCancelled, self.isSceneActive else { return }
+                await self.runCloudSync(repeating: true)
+            }
+        } else if restartForeground {
+            foregroundSyncTask?.cancel()
+            foregroundSyncTask = nil
+        }
+    }
+
+    private func runCloudSync(repeating: Bool) async {
+        let store = IncrementalCloudSyncStore.shared
+        await store.runAutomaticSync(remoteLibraryManager: remoteLibraryManager, repeating: repeating) {
+            try Task.checkCancellation()
+            _ = try await store.syncNow(
+                libraryStore: self.libraryStore, pluginManager: self.pluginManager,
+                remoteLibraryManager: self.remoteLibraryManager, customThemeStore: self.customThemeStore,
+                playlistFolderStore: PlaylistFolderStore.shared
+            )
+        }
+    }
+
+    private func scheduleBackgroundCloudSync() {
+        let request = BGAppRefreshTaskRequest(identifier: Self.cloudRefreshIdentifier)
+        request.earliestBeginDate = Date().addingTimeInterval(IncrementalCloudSyncStore.shared.automaticSyncInterval)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            cloudScheduleError = nil
+        } catch {
+            cloudScheduleError = "无法安排后台刷新，请检查系统后台 App 刷新设置。前台仍会按间隔同步。"
+        }
+    }
+
+    func handleBackgroundCloudSync() async {
+        guard !editingCloudSettings, !isSceneActive,
+              IncrementalCloudSyncStore.shared.canSyncAutomatically(remoteLibraryManager: remoteLibraryManager) else { return }
+        scheduleBackgroundCloudSync()
+        // SwiftUI cancels this task when iOS expires the refresh. Propagate cancellation to the transfer.
+        await runCloudSync(repeating: false)
+    }
+
     func handleScenePhaseChanged(isForegroundActive: Bool, isBackground: Bool) {
+        let wasActive = isSceneActive
+        let wasBackground = isSceneBackground
         isSceneActive = isForegroundActive
+        isSceneBackground = isBackground
         screenAwakePolicy.isSceneActive = isForegroundActive
         applyIdleTimerPolicy()
         playerService.spectrumVisualizerEnabled = spectrumVisualizerEnabled && isForegroundActive
@@ -1186,24 +1283,20 @@ final class AppEnvironment {
             applyDownloadNetworkPolicy()
             pomodoroManager.tick()
             flushPendingRemoteEvents()
-            Task { @MainActor [weak self] in
+            pendingForegroundImport = Task { @MainActor [weak self] in
                 guard let self else { return }
                 ControlCenterActionBridge.syncState(from: self)
                 await self.enqueueAndDrainSharedImportInbox(directURL: nil)
-                let syncStore = IncrementalCloudSyncStore.shared
-                if syncStore.autoSyncEnabled && !AppExperienceModesStore.isOffline {
-                    _ = try? await syncStore.pullLivePlaybackNow(remoteLibraryManager: self.remoteLibraryManager)
-                    _ = try? await syncStore.syncNow(
-                        libraryStore: self.libraryStore,
-                        pluginManager: self.pluginManager,
-                        remoteLibraryManager: self.remoteLibraryManager,
-                        customThemeStore: self.customThemeStore,
-                        playlistFolderStore: PlaylistFolderStore.shared
-                    )
-                }
             }
-        } else if isBackground {
-            if !AppExperienceModesStore.isOffline, IncrementalCloudSyncStore.shared.autoSyncEnabled,
+        }
+        if isBackground && !wasBackground {
+            updateCloudSchedule(restartForeground: true)
+        } else if isForegroundActive && !wasActive {
+            updateCloudSchedule(restartForeground: foregroundSyncTask == nil)
+        }
+        if isBackground {
+            if !editingCloudSettings, !IncrementalCloudSyncStore.shared.isSyncing,
+               IncrementalCloudSyncStore.shared.canSyncAutomatically(remoteLibraryManager: remoteLibraryManager),
                playerService.status == .playing,
                let current = playerService.currentTrack {
                 IncrementalCloudSyncStore.shared.recordLivePlayback(
@@ -1211,8 +1304,8 @@ final class AppEnvironment {
                     positionSeconds: playerService.currentTime,
                     isPlaying: playerService.status == .playing
                 )
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
+                handoffPushTask = Task { @MainActor [weak self] in
+                    guard let self, !Task.isCancelled else { return }
                     try? await IncrementalCloudSyncStore.shared.pushLivePlaybackNow(remoteLibraryManager: self.remoteLibraryManager)
                 }
             }

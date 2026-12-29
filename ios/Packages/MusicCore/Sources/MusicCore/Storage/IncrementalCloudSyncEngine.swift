@@ -1013,24 +1013,28 @@ public final class IncrementalCloudSyncStore {
     public var transportMode: SyncTransportMode {
         didSet {
             defaults.set(transportMode.rawValue, forKey: DefaultsKeys.transportMode)
+            if transportMode != oldValue { scheduleChanged(destinationChanged: true) }
         }
     }
 
     public var webdavSourceId: String {
         didSet {
             defaults.set(webdavSourceId, forKey: DefaultsKeys.webdavSourceId)
+            if webdavSourceId != oldValue { scheduleChanged(destinationChanged: true) }
         }
     }
 
     public var customServerURL: String {
         didSet {
             defaults.set(customServerURL, forKey: DefaultsKeys.customServerURL)
+            if customServerURL != oldValue { scheduleChanged(destinationChanged: true) }
         }
     }
 
     public var autoSyncEnabled: Bool {
         didSet {
             defaults.set(autoSyncEnabled, forKey: DefaultsKeys.autoSyncEnabled)
+            if autoSyncEnabled != oldValue { scheduleChanged(destinationChanged: false) }
         }
     }
 
@@ -1042,12 +1046,14 @@ public final class IncrementalCloudSyncStore {
                 return
             }
             defaults.set(clamped, forKey: DefaultsKeys.syncIntervalMinutes)
+            if clamped != oldValue { scheduleChanged(destinationChanged: false) }
         }
     }
 
     public var encryptionEnabled: Bool {
         didSet {
             defaults.set(encryptionEnabled, forKey: DefaultsKeys.encryptionEnabled)
+            if encryptionEnabled != oldValue { scheduleChanged(destinationChanged: true) }
         }
     }
 
@@ -1067,6 +1073,10 @@ public final class IncrementalCloudSyncStore {
         }
     }
 
+    @ObservationIgnored public var onAutomaticSyncSettingsChanged: (@MainActor () -> Void)?
+    @ObservationIgnored private var automaticSyncRevision = 0
+    private var destinationRevision = 0
+    private var lastAutomaticAttempt: Date?
     public private(set) var lastSyncDate: Date?
     public private(set) var lastMergeSummary: String?
     public private(set) var lastMergeResult: IncrementalSyncMergeResult?
@@ -1148,11 +1158,13 @@ public final class IncrementalCloudSyncStore {
 
     public func saveCustomServerToken(_ token: String) throws {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != (try secretStore.get(forKey: SecretKeys.customServerBearerToken) ?? "") else { return }
         if trimmed.isEmpty {
             try secretStore.delete(forKey: SecretKeys.customServerBearerToken)
         } else {
             try secretStore.set(trimmed, forKey: SecretKeys.customServerBearerToken)
         }
+        scheduleChanged(destinationChanged: true)
     }
 
     public func loadCustomServerToken() -> String {
@@ -1165,11 +1177,13 @@ public final class IncrementalCloudSyncStore {
 
     public func saveEncryptionPassphrase(_ passphrase: String) throws {
         let trimmed = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != (try secretStore.get(forKey: SecretKeys.encryptionPassphrase) ?? "") else { return }
         if trimmed.isEmpty {
             try secretStore.delete(forKey: SecretKeys.encryptionPassphrase)
         } else {
             try secretStore.set(trimmed, forKey: SecretKeys.encryptionPassphrase)
         }
+        scheduleChanged(destinationChanged: true)
     }
 
     public func loadEncryptionPassphrase() -> String {
@@ -1178,6 +1192,67 @@ public final class IncrementalCloudSyncStore {
 
     public func hasEncryptionPassphrase() -> Bool {
         !loadEncryptionPassphrase().isEmpty
+    }
+
+    // MARK: - Automatic sync
+
+    private func scheduleChanged(destinationChanged: Bool) {
+        if destinationChanged { destinationRevision &+= 1 }
+        automaticSyncRevision &+= 1
+        lastAutomaticAttempt = nil
+        onAutomaticSyncSettingsChanged?()
+    }
+
+    public var automaticSyncInterval: TimeInterval { TimeInterval(syncIntervalMinutes) * 60 }
+
+    public func canSyncAutomatically(remoteLibraryManager: RemoteLibraryManager?) -> Bool {
+        guard autoSyncEnabled, !AppExperienceModesStore.isOffline, !envelopeUnreadable,
+              !encryptionEnabled || hasEncryptionPassphrase() else { return false }
+        switch transportMode {
+        case .customServer:
+            return (try? resolveCustomServerCredentials()) != nil
+        case .webdav:
+            return !webdavSourceId.isEmpty && remoteLibraryManager?.webDAVProvider(forSourceId: webdavSourceId) != nil
+        }
+    }
+
+    private func automaticDelay(at now: Date) -> TimeInterval {
+        guard let previous = [lastAutomaticAttempt, lastSyncDate].compactMap({ $0 }).max(),
+              previous <= now else { return 0 }
+        return max(0, automaticSyncInterval - now.timeIntervalSince(previous))
+    }
+
+    /// Runs once for a system refresh or repeatedly while the foreground owner is active.
+    /// A cancellation or a settings change ends this loop without starting another transfer.
+    public func runAutomaticSync(
+        remoteLibraryManager: RemoteLibraryManager?, repeating: Bool,
+        now: @MainActor () -> Date = { Date() },
+        wait: @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        sync: @MainActor () async throws -> Void
+    ) async {
+        let revision = automaticSyncRevision
+        while !Task.isCancelled, revision == automaticSyncRevision,
+              canSyncAutomatically(remoteLibraryManager: remoteLibraryManager) {
+            let time = now()
+            let delay = automaticDelay(at: time)
+            if delay == 0 && !isSyncing {
+                let previousAttempt = lastAutomaticAttempt
+                lastAutomaticAttempt = time
+                do {
+                    try await sync()
+                } catch {
+                    if Task.isCancelled || error is CancellationError {
+                        lastAutomaticAttempt = previousAttempt
+                        return
+                    }
+                    lastError = LogRedactor.redact(error.localizedDescription)
+                }
+            }
+            guard repeating, !Task.isCancelled, revision == automaticSyncRevision else { return }
+            let next = automaticDelay(at: now())
+            do { try await wait(next > 0 ? next : automaticSyncInterval) }
+            catch { return }
+        }
     }
 
     // MARK: - Record Local CRDT Mutations
@@ -1761,6 +1836,7 @@ public final class IncrementalCloudSyncStore {
             }
             try writeEnvelope()
             let passphrase = try effectivePassphrase()
+            let destination = destinationRevision
             let (remoteState, remotePlayback) = try await fetchRemoteArtifacts(
                 remoteLibraryManager: remoteLibraryManager,
                 webDAVProviderOverride: webDAVProviderOverride,
@@ -1768,6 +1844,7 @@ public final class IncrementalCloudSyncStore {
             )
 
             try Task.checkCancellation()
+            guard destinationRevision == destination, !AppExperienceModesStore.isOffline else { throw CancellationError() }
             // Capture after the network suspension so edits during a slow GET are not overwritten.
             try libraryStore?.validateSyncSnapshot()
             if captureLocalStoresBeforeSync {
@@ -1853,6 +1930,7 @@ public final class IncrementalCloudSyncStore {
             )
 
             try Task.checkCancellation()
+            guard destinationRevision == destination else { throw CancellationError() }
             localState.lastSyncedAt = now
             do { try writeEnvelope() }
             catch {
@@ -1873,7 +1951,7 @@ public final class IncrementalCloudSyncStore {
             defaults.set(lastMergeSummary, forKey: DefaultsKeys.lastMergeSummary)
             return mergeResult
         } catch {
-            lastError = error.localizedDescription
+            if !Task.isCancelled && !(error is CancellationError) { lastError = LogRedactor.redact(error.localizedDescription) }
             throw error
         }
     }
@@ -1883,6 +1961,8 @@ public final class IncrementalCloudSyncStore {
         remoteLibraryManager: RemoteLibraryManager? = nil,
         webDAVProviderOverride: WebDAVProvider? = nil
     ) async throws {
+        try Task.checkCancellation()
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
         guard let playback = localState.livePlayback else { return }
         let passphrase = try effectivePassphrase()
         switch transportMode {
@@ -1904,6 +1984,8 @@ public final class IncrementalCloudSyncStore {
         remoteLibraryManager: RemoteLibraryManager? = nil,
         webDAVProviderOverride: WebDAVProvider? = nil
     ) async throws -> LivePlaybackHandoffState? {
+        try Task.checkCancellation()
+        guard !AppExperienceModesStore.isOffline else { throw URLError(.notConnectedToInternet) }
         let passphrase = try effectivePassphrase()
         let remotePlayback: LivePlaybackHandoffState?
         switch transportMode {
@@ -1967,13 +2049,7 @@ public final class IncrementalCloudSyncStore {
         override: WebDAVProvider?
     ) throws -> WebDAVProvider {
         if let override { return override }
-        if !webdavSourceId.isEmpty,
-           let provider = remoteLibraryManager?.webDAVProvider(forSourceId: webdavSourceId) {
-            return provider
-        }
-        if let first = remoteLibraryManager?.sources.first(where: { $0.kind == .webdav }),
-           let provider = remoteLibraryManager?.webDAVProvider(forSourceId: first.sourceId) {
-            webdavSourceId = first.sourceId
+        if !webdavSourceId.isEmpty, let provider = remoteLibraryManager?.webDAVProvider(forSourceId: webdavSourceId) {
             return provider
         }
         throw IncrementalSyncError.webDAVSourceNotConfigured
@@ -2000,11 +2076,13 @@ public final class IncrementalCloudSyncStore {
                 override: webDAVProviderOverride
             )
             let state = try await client.fetchState(from: provider, passphrase: passphrase)
+            try Task.checkCancellation()
             let playback = try await client.fetchLivePlayback(from: provider, passphrase: passphrase)
             return (state, playback)
         case .customServer:
             let (url, token) = try resolveCustomServerCredentials()
             let state = try await client.fetchState(fromServer: url, bearerToken: token, passphrase: passphrase)
+            try Task.checkCancellation()
             let playback = try await client.fetchLivePlayback(fromServer: url, bearerToken: token, passphrase: passphrase)
             return (state, playback)
         }
@@ -2025,12 +2103,14 @@ public final class IncrementalCloudSyncStore {
             )
             try await client.pushState(state, to: provider, passphrase: passphrase)
             if let playback {
+                try Task.checkCancellation()
                 try await client.pushLivePlayback(playback, to: provider, passphrase: passphrase)
             }
         case .customServer:
             let (url, token) = try resolveCustomServerCredentials()
             try await client.pushState(state, toServer: url, bearerToken: token, passphrase: passphrase)
             if let playback {
+                try Task.checkCancellation()
                 try await client.pushLivePlayback(playback, toServer: url, bearerToken: token, passphrase: passphrase)
             }
         }

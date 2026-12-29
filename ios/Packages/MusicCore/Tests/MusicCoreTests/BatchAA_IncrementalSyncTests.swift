@@ -20,6 +20,7 @@ struct BatchAA_IncrementalSyncTests {
         private var storage: [String: (data: Data, contentType: String)] = [:]
         var mkcolStatusCode: Int = 201
         var requiredBearerToken: String?
+        var onGet: (@Sendable (URL) async -> Void)?
 
         var requests: [RecordedRequest] {
             lock.withLock { _requests }
@@ -30,7 +31,10 @@ struct BatchAA_IncrementalSyncTests {
         }
 
         func send(_ request: HTTPBridgeRequest) async throws -> HTTPBridgeResponse {
-            lock.withLock {
+            if request.method == "GET", let hook = lock.withLock({ onGet }) {
+                await hook(request.url)
+            }
+            return lock.withLock {
                 _requests.append(RecordedRequest(
                     method: request.method,
                     url: request.url,
@@ -117,6 +121,100 @@ struct BatchAA_IncrementalSyncTests {
             client: syncClient
         )
         return (container, libraryStore, themeStore, folderStore, secretStore, syncStore, defaults)
+    }
+
+    @Test @MainActor func clampedSyncIntervalPersistsAcrossRelaunch() throws {
+        let (_, _, _, _, _, store, defaults) = try makeIsolatedStore(httpClient: MockSyncHTTPClient())
+        let key = "com.hjz101.music.incrementalSync.syncIntervalMinutes"
+        store.syncIntervalMinutes = 0
+        #expect(store.syncIntervalMinutes == 1)
+        #expect(defaults.integer(forKey: key) == 1)
+        store.syncIntervalMinutes = 121
+        #expect(store.syncIntervalMinutes == 120)
+        #expect(defaults.integer(forKey: key) == 120)
+    }
+
+    @Test @MainActor func automaticSyncAwaitsIntervalAndStopsOnConfigurationChange() async throws {
+        let client = MockSyncHTTPClient()
+        let (_, _, _, _, _, store, defaults) = try makeIsolatedStore(httpClient: client)
+        store.autoSyncEnabled = true
+        #expect(!store.canSyncAutomatically(remoteLibraryManager: nil))
+        await store.runAutomaticSync(remoteLibraryManager: nil, repeating: true) { Issue.record("No source selected") }
+        try connect(store)
+        store.encryptionEnabled = true
+        #expect(!store.canSyncAutomatically(remoteLibraryManager: nil))
+        try store.saveEncryptionPassphrase("fixture")
+        #expect(store.canSyncAutomatically(remoteLibraryManager: nil))
+        store.syncIntervalMinutes = 1
+        var current = Date(timeIntervalSince1970: 1_800_000_000)
+        var dates = [Date]()
+        var delays = [Double]()
+        var notifications = 0
+        store.onAutomaticSyncSettingsChanged = { notifications += 1 }
+        await store.runAutomaticSync(remoteLibraryManager: nil, repeating: true, now: { current }, wait: { delay in
+            delays.append(delay)
+            current.addTimeInterval(delay)
+            if delays.count == 2 { store.syncIntervalMinutes = 15 }
+        }) {
+            dates.append(current)
+            _ = try await store.syncNow(lyricOffsetsDefaults: defaults, now: current)
+        }
+        #expect(delays == [60, 60])
+        #expect(dates.count == 2)
+        #expect(notifications == 1)
+        #expect(client.requests.filter { $0.method == "PUT" && $0.url.path == "/v1/sync/state" }.count == 2)
+        await store.runAutomaticSync(remoteLibraryManager: nil, repeating: false, now: { current }) {
+            Issue.record("Foreground and system refresh must not double-submit")
+        }
+        current.addTimeInterval(840)
+        await store.runAutomaticSync(remoteLibraryManager: nil, repeating: false, now: { current }) {
+            dates.append(current)
+        }
+        #expect(dates.count == 3)
+        store.autoSyncEnabled = false
+        #expect(notifications == 2)
+        await store.runAutomaticSync(remoteLibraryManager: nil, repeating: false) { Issue.record("Disabled") }
+    }
+
+    @Test @MainActor func automaticSyncCancellationAndFailureDoNotLoopOrOverlap() async throws {
+        let (_, _, _, _, _, store, _) = try makeIsolatedStore(httpClient: MockSyncHTTPClient())
+        try connect(store)
+        store.autoSyncEnabled = true
+        var runs = 0
+        var waited = 0.0
+        await store.runAutomaticSync(remoteLibraryManager: nil, repeating: true, wait: { delay in
+            waited = delay
+            throw CancellationError()
+        }) {
+            runs += 1
+            await store.runAutomaticSync(remoteLibraryManager: nil, repeating: false) { Issue.record("Overlap") }
+            throw URLError(.timedOut)
+        }
+        #expect(runs == 1)
+        #expect(waited > 295 && waited <= 300)
+        #expect(store.lastError != nil)
+        let expired = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await store.runAutomaticSync(remoteLibraryManager: nil, repeating: false,
+                                         now: { Date().addingTimeInterval(9999) }) { Issue.record("Expired") }
+        }
+        await expired.value
+    }
+
+    @Test @MainActor func missingSelectedWebDAVDoesNotSwitchToUnrelatedSource() async throws {
+        let client = MockSyncHTTPClient()
+        let (container, _, _, _, secrets, store, _) = try makeIsolatedStore(httpClient: client)
+        let manager = RemoteLibraryManager(modelContext: container.mainContext, secretStore: secrets, httpClient: client)
+        let record = try manager.addSource(name: "B", kind: .webdav, baseURL: URL(string: "https://mock.invalid")!)
+        store.webdavSourceId = "removed-A"
+        store.autoSyncEnabled = true
+        #expect(!store.canSyncAutomatically(remoteLibraryManager: manager))
+        await #expect(throws: IncrementalSyncError.webDAVSourceNotConfigured) {
+            _ = try await store.syncNow(remoteLibraryManager: manager)
+        }
+        #expect(client.requests.isEmpty)
+        store.webdavSourceId = record.sourceId
+        #expect(store.canSyncAutomatically(remoteLibraryManager: manager))
     }
 
     // MARK: - CRDT Algebraic Laws
@@ -683,5 +781,48 @@ struct BatchAA_IncrementalSyncTests {
             try await seed.syncNow(libraryStore: library, lyricOffsetsDefaults: defaults)
         }
         #expect(client.requests.isEmpty)
+    }
+
+    @Test("Cancelled automatic sync preserves retry eligibility, mid-GET destination change blocks PUT, and RemoteLibraryManager notifies source changes")
+    @MainActor func cancelledSyncRetryDestinationChangeAndSourceNotifications() async throws {
+        let client = MockSyncHTTPClient()
+        let (container, library, _, _, secrets, store, defaults) = try makeIsolatedStore(httpClient: client)
+        try connect(store)
+        store.autoSyncEnabled = true
+        store.syncIntervalMinutes = 60
+
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var attempts = 0
+        await store.runAutomaticSync(remoteLibraryManager: nil, repeating: false, now: { t0 }) {
+            attempts += 1
+            throw CancellationError()
+        }
+        #expect(attempts == 1)
+
+        // Immediately after a cancellation (1s later, well inside 60m interval), retry must run without waiting.
+        await store.runAutomaticSync(remoteLibraryManager: nil, repeating: false, now: { t0.addingTimeInterval(1) }) {
+            attempts += 1
+        }
+        #expect(attempts == 2)
+
+        // Changing destination during a suspended GET must abort syncNow before writing/uploading any PUT.
+        client.onGet = { _ in
+            await MainActor.run {
+                store.customServerURL = "https://other.invalid/"
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await store.syncNow(libraryStore: library, lyricOffsetsDefaults: defaults, now: t0)
+        }
+        #expect(client.requests.filter { $0.method == "PUT" }.isEmpty)
+
+        // RemoteLibraryManager must notify observers when sources are added or deleted.
+        let manager = RemoteLibraryManager(modelContext: container.mainContext, secretStore: secrets, httpClient: client)
+        var changeEvents = 0
+        manager.onSourcesChanged = { changeEvents += 1 }
+        let added = try manager.addSource(name: "NAS", kind: .webdav, baseURL: URL(string: "https://nas.invalid")!)
+        #expect(changeEvents == 1)
+        try manager.deleteSource(id: added.sourceId)
+        #expect(changeEvents == 2)
     }
 }

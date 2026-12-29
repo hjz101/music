@@ -74,5 +74,8 @@ struct MusicApp: App {
                 }
         }
         .modelContainer(env.modelContainer)
+        .backgroundTask(.appRefresh(AppEnvironment.cloudRefreshIdentifier)) {
+            await AppEnvironment.shared.handleBackgroundCloudSync()
+        }
     }
 }
