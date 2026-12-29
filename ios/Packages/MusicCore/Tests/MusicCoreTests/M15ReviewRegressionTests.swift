@@ -69,10 +69,10 @@ struct M15ReviewRegressionTests {
             originProviderLookup: { _ in nil },
             resolversProvider: { [] },
             localMediaLookup: { track, quality in
-                ResolvedMediaSource(url: URL(string: "https://example.com/\(track.id).mp3")!, quality: quality, resolverId: "mock")
+                ResolvedMediaSource(url: URL(fileURLWithPath: "/tmp/\(track.id).mp3"), quality: quality, isLocalFile: true, resolverId: "mock")
             },
             cachedMediaLookup: { track, quality in
-                ResolvedMediaSource(url: URL(string: "https://example.com/\(track.id).mp3")!, quality: quality, resolverId: "mock")
+                ResolvedMediaSource(url: URL(fileURLWithPath: "/tmp/\(track.id).mp3"), quality: quality, isLocalFile: true, resolverId: "mock")
             }
         )
         service.nextTrackPreloadEnabled = true
